@@ -136,3 +136,14 @@ def test_recorded_answer_falls_back(backend):
         result = post(c).json()
         assert result["raw"] == result["text"] == raw
         assert result["warnings"] == ["polish_failed"]
+
+
+def test_compressed_upload(backend):
+    import subprocess
+    encoded = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-i", "pipe:0", "-f", "mp3", "pipe:1"],
+        input=wav(b"\0\x40" * 8000), capture_output=True, check=True).stdout
+    with connect(backend) as c:
+        result = post(c, data=encoded).json()
+        assert result["text"] == "Hi there."
+        assert b"RIFF" in backend[1][0].content

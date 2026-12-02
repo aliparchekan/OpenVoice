@@ -76,6 +76,7 @@ async def decode(source, seconds):
     finally:
         if proc.returncode is None:
             proc.kill()
+            await proc.stdout.read()
             await proc.wait()
         writer.cancel()
         await asyncio.gather(writer, return_exceptions=True)
