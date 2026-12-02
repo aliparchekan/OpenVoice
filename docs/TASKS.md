@@ -125,3 +125,19 @@ Architecture we are testing (three layers):
   - what you did not test
   
   Scripts and results go in `spikes/t13_models/`. One PR, branch `task/T13-local-models`.
+
+
+## Supervisor priorities (2 Dec) and the work they set
+
+- **Stage 1: ASR and translation, solid and fast.** Done in the gateway (contract 0.3): dictation with `polish`, `translate` mode for speech, `/v1/translate` for text. Next: serve **Hy-MT2-7B** (FP8, on GN100 809a) as the translation model (`OPENVOICE_MT_URL`/`_MODEL`), and compare it with Qwen3-4B on the T3/T13 clips.
+- **Stage 2: TTS and full-duplex with interruptions.** `/v1/speak` (Qwen3-TTS) and `/v1/converse` (MiniCPM-o 4.5) are working; see T11.
+- **Deployment:** local only for now (Ali, 2 Dec). Every model is configurable by environment variables.
+- The supervisor builds the frontend against `docs/contract.md`. `/demo` on the gateway is a working reference.
+
+### T15: Stage 2 checks and candidates (Astra)
+
+1. **Live interruption.** Point your duplex page at the gateway (`ws://127.0.0.1:8765/v1/converse`), not straight at vLLM-Omni. Use the browser's `echoCancellation: true`, stop playback the moment the user speaks, and report playback as the protocol asks. Check with Ali: talk over a long answer. Record: did it stop, how fast, and did it answer the interruption.
+2. **Haru-4B as a second duplex model** (Ali, 2 Dec: keep MiniCPM-o as default, try Haru). Can vLLM-Omni or vllm-metal serve it locally? Measure it with `spikes/t11_duplex/duplex_probe.py` on the same 8 clips, and through `/v1/converse`.
+3. **Expressive TTS.** Which local model follows emotion and style instructions? Try Qwen3-TTS 1.7B CustomVoice/VoiceDesign against the 0.6B now served. Use the same sentence in 3 styles, plus Chinese. Is the difference audible? What is the latency?
+
+Results go in `docs/results/T15.md`; one PR.

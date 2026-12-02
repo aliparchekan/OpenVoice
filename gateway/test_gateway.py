@@ -276,3 +276,9 @@ def test_speak_forwards_text_and_style(backend, monkeypatch):
 def test_speak_off_without_config(backend):
     with connect(backend) as c:
         assert c.post("/v1/speak", json={"input": "Hello"}).json()["error"]["code"] == "backend_unavailable"
+
+
+def test_demo_page_served_on_loopback(backend):
+    with connect(backend) as c:
+        r = c.get("/demo")
+        assert r.status_code == 200 and "OpenVoice gateway demo" in r.text

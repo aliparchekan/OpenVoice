@@ -17,6 +17,8 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 
 from . import prompts
+from pathlib import Path
+
 from .options import Options, SpeakRequest, TranslateRequest
 
 
@@ -24,6 +26,9 @@ class Fault(Exception):
     def __init__(self, status, code, message):
         self.status = status
         self.detail = dict(code=code, message=message, retryable=status >= 500 or status == 429)
+
+
+DEMO = Path(__file__).with_name("demo.html")
 
 
 def invalid():
@@ -153,6 +158,11 @@ def create_app(transport=None):
     @app.exception_handler(Exception)
     async def internal(request, exc):
         return JSONResponse({"error": Fault(500, "internal", "Gateway error.").detail}, status_code=500)
+
+    @app.get("/demo")
+    async def demo(request: Request):
+        auth(request)  # same rule as the API: open on 127.0.0.1, token elsewhere
+        return Response(DEMO.read_bytes(), media_type="text/html")
 
     @app.get("/v1/health")
     async def health(request: Request):

@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenVoice gateway demo</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 860px; margin: 32px auto; padding: 0 16px; color: #1d2433; background: #f7f6f2; }
+  h1 { font-size: 26px; margin: 0 0 4px; } h2 { font-size: 18px; margin: 28px 0 8px; }
+  section { background: #fffefb; border: 1px solid #d9d6cc; border-radius: 12px; padding: 16px 20px; }
+  button { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid #14213d; background: #14213d; color: #f7f6f2; cursor: pointer; }
+  button.rec { background: #a34e0e; border-color: #a34e0e; }
+  select, input, textarea { font: inherit; padding: 6px 8px; border: 1px solid #b9b5aa; border-radius: 6px; }
+  textarea { width: 100%; box-sizing: border-box; }
+  .out { white-space: pre-wrap; margin-top: 10px; } .raw { color: #5b6475; } .meta { color: #5b6475; font-size: 14px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<h1>OpenVoice gateway demo</h1>
+<p class="meta" id="health">Checking backends…</p>
+
+<h2>Speak → text (dictate or translate)</h2>
+<section>
+  <div class="row">
+    <label>Mode <select id="mode"><option value="polish">Dictate (clean up)</option><option value="transcribe">Transcribe only</option><option value="translate">Translate</option></select></label>
+    <label>Into <select id="target"></select></label>
+    <button id="rec">Hold to talk</button>
+  </div>
+  <div class="out" id="dictOut" aria-live="polite"></div>
+</section>
+
+<h2>Text → translation</h2>
+<section>
+  <textarea id="src" rows="3">我们明天下午三点开会，记得带上 WorkSwarm 的 demo。</textarea>
+  <div class="row"><label>Into <select id="target2"></select></label><button id="tr">Translate</button></div>
+  <div class="out" id="trOut" aria-live="polite"></div>
+</section>
+
+<h2>Text → speech</h2>
+<section>
+  <textarea id="say" rows="2">Hello! Your meeting moved to three thirty this afternoon.</textarea>
+  <div class="row">
+    <label>Voice <select id="voice"><option>Ryan</option><option>Vivian</option></select></label>
+    <label>Style <input id="style" placeholder="e.g. cheerful, calm" size="18"></label>
+    <button id="speak">Speak</button>
+  </div>
+  <div class="out" id="spOut" aria-live="polite"></div>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+const fail = async r => { const j = await r.json().catch(() => ({})); return (j.error && j.error.message) || r.statusText; };
+
+fetch("/v1/capabilities").then(r => r.json()).then(c => {
+  for (const sel of [$("target"), $("target2")]) {
+    for (const code of c.output_languages || []) sel.add(new Option(code, code, false, code === "en"));
+  }
+  $("speak").disabled = !(c.speak && c.speak.available);
+});
+fetch("/v1/health").then(r => r.json()).then(h => {
+  $("health").textContent = "Backends: " + Object.entries(h.backends).map(([k, v]) => `${k} ${v.ok ? "ok" : "DOWN"}`).join(" · ");
+});
+
+// Hold-to-talk with the browser's own echo cancellation and noise suppression.
+let recorder, chunks = [];
+async function start() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  recorder = new MediaRecorder(stream); chunks = [];
+  recorder.ondataavailable = e => chunks.push(e.data);
+  recorder.onstop = () => { stream.getTracks().forEach(t => t.stop()); send(new Blob(chunks, { type: recorder.mimeType })); };
+  recorder.start(); $("rec").classList.add("rec"); $("rec").textContent = "Listening… release to send";
+}
+function stop() { if (recorder && recorder.state === "recording") recorder.stop(); $("rec").classList.remove("rec"); $("rec").textContent = "Hold to talk"; }
+async function send(blob) {
+  const mode = $("mode").value, opts = { mode };
+  if (mode === "translate") opts.output_language = $("target").value;
+  const form = new FormData(); form.append("audio", blob, "speech.webm"); form.append("options", JSON.stringify(opts));
+  $("dictOut").textContent = "Working…";
+  const t0 = performance.now(), r = await fetch("/v1/dictate", { method: "POST", body: form });
+  if (!r.ok) { $("dictOut").textContent = "Error: " + await fail(r); return; }
+  const j = await r.json(), ms = Math.round(performance.now() - t0);
+  $("dictOut").innerHTML = "";
+  $("dictOut").append(Object.assign(document.createElement("div"), { textContent: j.text }),
+    Object.assign(document.createElement("div"), { className: "raw", textContent: "heard: " + j.raw }),
+    Object.assign(document.createElement("div"), { className: "meta", textContent: `${ms} ms round trip · ${JSON.stringify(j.timings_ms)} · ${j.warnings.join(", ")}` }));
+}
+for (const [down, up] of [["mousedown", "mouseup"], ["touchstart", "touchend"]]) {
+  $("rec").addEventListener(down, e => { e.preventDefault(); start(); });
+  $("rec").addEventListener(up, stop);
+}
+$("rec").addEventListener("keydown", e => { if (e.key === " " && !e.repeat) { e.preventDefault(); start(); } });
+$("rec").addEventListener("keyup", e => { if (e.key === " ") stop(); });
+
+$("tr").onclick = async () => {
+  $("trOut").textContent = "Working…";
+  const r = await fetch("/v1/translate", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: $("src").value, output_language: $("target2").value, dictionary: [{ term: "WorkSwarm" }] }) });
+  const j = await r.json();
+  $("trOut").textContent = r.ok ? `${j.text}\n(${j.timings_ms.total} ms, ${j.models.mt})` : "Error: " + j.error.message;
+};
+
+$("speak").onclick = async () => {
+  $("spOut").textContent = "Working…";
+  const body = { input: $("say").value, voice: $("voice").value };
+  if ($("style").value) body.instructions = $("style").value;
+  const t0 = performance.now(), r = await fetch("/v1/speak", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) { $("spOut").textContent = "Error: " + await fail(r); return; }
+  const audio = new Audio(URL.createObjectURL(await r.blob())); audio.play();
+  $("spOut").textContent = `Playing (${Math.round(performance.now() - t0)} ms to audio)`;
+};
+</script>
+</body>
+</html>
