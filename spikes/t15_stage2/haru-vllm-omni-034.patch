@@ -1,0 +1,15 @@
+--- a/vllm_omni/worker_v2/omni_ar_model_runner.py
++++ b/vllm_omni/worker_v2/omni_ar_model_runner.py
+@@ -316,6 +316,12 @@
+         num_sampled, num_rejected = sampling_output.num_sampled, sampling_output.num_rejected
+         if sampling_output.multimodal_outputs is not None:
+             multimodal_outputs = sampling_output.multimodal_outputs
++        # Haru advances its recurrent audio state once per sampled frame.
++        if getattr(self.model_config.hf_config, "model_type", None) == "haru" and self.model.runtime.has_rows:
++            self.model.consume_sampled_token_ids_cpu_override(sampler_output.sampled_token_ids)
++            multimodal_outputs = self.model.post_sample_multimodal_outputs(
++                req_ids=input_batch.req_ids, invalid_req_indices=[], multimodal_outputs=multimodal_outputs
++            )
+         post_sample = getattr(self.model_state, "post_sample", None)
+         if post_sample is not None:
+             post_sample(
