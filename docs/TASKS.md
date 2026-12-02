@@ -94,7 +94,7 @@ Architecture we are testing (three layers):
 ## Phase 3: beyond dictation (after the MVP)
 
 - **T10: Task execution through MCP.** The gateway (or the app) is an MCP client. Spoken commands ("remind me…", "email this to…") become MCP tool calls to Mac-local MCP servers (Reminders, Calendar, files, Shortcuts). Confirm before any action that sends something.
-- **T11: Full-duplex mode** (if D1 says yes). MiniCPM-o 4.5 through vLLM-Omni's `/v1/realtime`, on a GPU server, and through vllm-metal on Mac once it is good enough.
+- **T11: Full-duplex mode** (if D1 says yes). MiniCPM-o 4.5 through vLLM-Omni's `/v1/realtime`, on a GPU server, and through vllm-metal on Mac once it is good enough. **Team priority (2 Dec). First slice done: `docs/results/T11.md`.**
 - **T12: iOS and Android apps.** Built on T5's findings and the same contract.
 
 ## T13: Best speech model to run locally (team request, 2 Dec)
