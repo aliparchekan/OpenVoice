@@ -1,0 +1,12 @@
+[package]
+name = "openvoice-t6"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+cc = "1"
