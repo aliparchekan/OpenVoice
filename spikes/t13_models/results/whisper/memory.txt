@@ -1,0 +1,2 @@
+    phys_footprint: 4725 MB
+    phys_footprint_peak: 4725 MB
