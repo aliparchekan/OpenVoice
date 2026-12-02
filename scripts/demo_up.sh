@@ -1,7 +1,7 @@
 #!/bin/bash
 # Start the OpenVoice demo stack. Idempotent: anything already answering is left alone.
-#   Mac:          Qwen3-ASR-1.7B (8100), Qwen3-4B-Instruct 4-bit polish/translate (8101), gateway (8765)
-#   GN100 809a:   Qwen3-TTS (8091) [+ Hy-MT2 translation when served]   GN100 702c: MiniCPM-o duplex (8097)
+#   Mac:          Qwen3-ASR-1.7B (8100), Qwen3-4B-Instruct 4-bit polish (8101), Hy-MT2-7B 4-bit translate (8102), gateway (8765)
+#   GN100 809a:   Qwen3-TTS (8091)   GN100 702c: MiniCPM-o duplex (8097)
 # Env: VLLM_METAL (vllm-metal venv bin), GW_PY (gateway venv python), GN_TTS / GN_DUPLEX (ssh hosts).
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -23,10 +23,17 @@ up 127.0.0.1:8100/v1/models || OPENVOICE_MLX_CACHE_MIB=128 PYTHONPATH="$PWD/spik
   nohup "$VLLM_METAL/vllm" serve Qwen/Qwen3-ASR-1.7B --host 127.0.0.1 --port 8100 > "$LOGS/asr.log" 2>&1 < /dev/null &
 up 127.0.0.1:8101/v1/models || nohup "$VLLM_METAL/vllm" serve mlx-community/Qwen3-4B-Instruct-2507-4bit --host 127.0.0.1 --port 8101 \
   --max-model-len 4096 --max-num-seqs 1 --kv-cache-memory-bytes 1073741824 > "$LOGS/llm.log" 2>&1 < /dev/null &
-for i in $(seq 1 60); do up 127.0.0.1:8100/v1/models && up 127.0.0.1:8101/v1/models && break; sleep 3; done
+# Translation model on the Mac (Hy-MT2-7B 4-bit, ~5.4 GB). MT_MODEL=none uses the polish LLM instead (no extra memory).
+MT_MODEL=${MT_MODEL:-mlx-community/Hy-MT2-7B-4bit}
+if [ "$MT_MODEL" != none ]; then
+  up 127.0.0.1:8102/v1/models || nohup "$VLLM_METAL/vllm" serve "$MT_MODEL" --host 127.0.0.1 --port 8102 \
+    --max-model-len 4096 --max-num-seqs 1 --kv-cache-memory-bytes 1073741824 > "$LOGS/mt.log" 2>&1 < /dev/null &
+  MT_ENV="OPENVOICE_MT_URL=http://127.0.0.1:8102 OPENVOICE_MT_MODEL=$MT_MODEL"
+fi
+for i in $(seq 1 80); do up 127.0.0.1:8100/v1/models && up 127.0.0.1:8101/v1/models && { [ "$MT_MODEL" = none ] || up 127.0.0.1:8102/v1/models; } && break; sleep 3; done
 
 # Gateway. Every model is configurable here (OPENVOICE_*_URL / *_MODEL); see docs/contract.md.
-up 127.0.0.1:8765/v1/capabilities || OPENVOICE_LLM_MODEL=mlx-community/Qwen3-4B-Instruct-2507-4bit \
+up 127.0.0.1:8765/v1/capabilities || env ${MT_ENV:-} OPENVOICE_LLM_MODEL=mlx-community/Qwen3-4B-Instruct-2507-4bit \
   OPENVOICE_DUPLEX_URL='ws://127.0.0.1:18097/v1/realtime?duplex=1' OPENVOICE_TTS_URL=http://127.0.0.1:18091 \
   nohup "$GW_PY" -m gateway > "$LOGS/gateway.log" 2>&1 < /dev/null &
 for i in $(seq 1 20); do up 127.0.0.1:8765/v1/capabilities && break; sleep 1; done

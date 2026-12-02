@@ -17,7 +17,7 @@ Everything runs on our own machines (no cloud). About 8 minutes.
 | 2 | **Dictation on the Mac**: in Notes, hold **right Option**, say "Um, so tomorrow we review the WorkSwarm demo at three, then lunch", release | Speech to clean text at the cursor in about 0.5 s, all on the Mac (Qwen3-ASR-1.7B + Qwen3-4B) | Demo page, *Dictate* mode |
 | 3 | **Mixed Chinese-English**: "我们明天 meeting 改到三点半" | Mixed speech is the hard case: 8% error vs 24% for Whisper on 320 clips (T13) | Same, on the page |
 | 4 | **Translate speech**: page, mode *Translate*, into `en`, hold to talk in Chinese | Raw transcript plus translation; questions stay questions; names kept | *Text → translation* box (pre-filled) |
-| 5 | **Translate text** into `ja` or `ko` | 35 target languages; Hy-MT2 can replace the model by config | – |
+| 5 | **Translate text** into `ja` or `ko` | 35 target languages; Hy-MT2-7B on the Mac, about 0.4 s; swappable by config | – |
 | 6 | **Speech output** (stage 2): *Speak* with Voice Vivian or Ryan, Style "cheerful" | TTS from the same gateway, about 1.5 s to audio | Play `tts_excited_sample.wav` |
 | 7 | **Full-duplex** (stage 2): live conversation page; ask a question, then **interrupt** while it answers | One model listens and speaks at once (MiniCPM-o 4.5); answer starts about 1.4 s after you stop on a good link | Read out results from `docs/results/T11.md` |
 
