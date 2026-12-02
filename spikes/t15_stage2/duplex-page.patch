@@ -1,0 +1,71 @@
+--- a/app/static/app.js
++++ b/app/static/app.js
+@@ -113,6 +113,9 @@
+   let playbackRate = OUTPUT_RATE;
+   let pendingCapture = [];
+   let currentResponseId = null;
++  let onsetSamples = 0;
++  let onsetTime = 0;
++  const pendingStops = new Map();
+   let responseHasAudio = false;
+   let logCount = 0;
+   let liveUserTurn = null;
+@@ -230,7 +233,7 @@
+   }
+
+   function realtimeUrl() {
+-    return profile.url(config, window.location.href);
++    return new URL('ws://127.0.0.1:8765/v1/converse');
+   }
+
+   function setConnection(label, kind) {
+@@ -939,6 +942,13 @@
+       if (playbackNode !== currentPlaybackNode) return;
+       if (message.data.type === 'playback-started') setPlayback('Playing');
+       else if (message.data.type === 'playback-stopped') {
++        const id = message.data.responseId;
++        if (pendingStops.has(id)) {
++          const ms = Math.round(performance.now() - pendingStops.get(id));
++          runtimeDetail.textContent = 'Mic onset to playback stop: ' + ms + ' ms';
++          appendLog('Mic onset to playback stop: ' + ms + ' ms');
++          pendingStops.delete(id);
++        }
+         // The old response may report after the next one has started. ACK its
+         // own cursor without changing the current response's UI state.
+         if (profile.playbackAck) sendPlaybackAck(message.data.responseId, Number(message.data.playedMs) || 0);
+@@ -974,6 +984,26 @@
+     captureNode.port.onmessage = (message) => {
+       const pcm = new Int16Array(message.data);
+       updateMeter(pcm);
++      // Use post-echo-cancellation audio; keep uploading during the interruption.
++      if (!microphoneUploadEnabled() || playbackComplete || !currentResponseId) {
++        onsetSamples = 0;
++      } else {
++        let energy = 0;
++        for (const sample of pcm) energy += sample * sample;
++        const rms = Math.sqrt(energy / pcm.length) / 32768;
++        if (rms < 0.018) onsetSamples = 0;
++        else {
++          if (!onsetSamples) onsetTime = performance.now() - pcm.length * 1000 / captureRate;
++          onsetSamples += pcm.length;
++          if (onsetSamples >= captureRate * 0.024) {
++            const id = currentResponseId;
++            pendingStops.set(id, onsetTime);
++            onsetSamples = 0;
++            void handleEvent({type: 'local.speech_started'}, {kind: 'interrupt', responseId: id});
++            socket.send(JSON.stringify({type: 'response.cancel', response_id: id}));
++          }
++        }
++      }
+       if (microphoneUploadEnabled()) pendingCapture.push(pcm);
+     };
+     const silentSink = captureContext.createGain();
+@@ -1088,6 +1118,8 @@
+       sessionGeneration += 1;
+       audioChain = Promise.resolve();
+       interruptedResponses.clear();
++      pendingStops.clear();
++      onsetSamples = 0;
+       pendingEvents.clear();
+       await openPlayback();
+       if (!profile.videoOnly) await openCapture();
