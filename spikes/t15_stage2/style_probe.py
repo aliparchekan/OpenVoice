@@ -25,7 +25,7 @@ if __name__ == "__main__":
     task = args.model.rsplit("-", 1)[1]
     def render(lang, style):
         payload = dict(model=args.model, input=LINES[lang], language=lang,
-                       task_type=task, instructions=STYLES[style], response_format="wav")
+                       task_type=task, instructions=STYLES[style], response_format="wav", seed=42)
         if task == "CustomVoice":
             payload["voice"] = "Vivian"
         req = Request(args.url.rstrip("/") + "/v1/audio/speech", data=json.dumps(payload).encode(),
