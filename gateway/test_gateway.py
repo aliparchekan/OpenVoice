@@ -24,6 +24,8 @@ def backend(monkeypatch):
             if b"broken" in body:
                 return httpx.Response(500)
             return httpx.Response(200, json={"text": "language English<asr_text>hi there"})
+        if req.url.path == "/v1/audio/speech":
+            return httpx.Response(200, content=b"RIFFfake", headers={"content-type": "audio/wav"})
         assert req.url.path == "/v1/chat/completions"
         if b"fail-polish" in body:
             return httpx.Response(200, json={"choices": []})
@@ -215,3 +217,62 @@ def test_converse_reports_unreachable_model(backend, monkeypatch):
     monkeypatch.setenv("OPENVOICE_DUPLEX_URL", "ws://127.0.0.1:9/v1/realtime")
     with connect(backend).websocket_connect("ws://127.0.0.1/v1/converse") as ws:
         assert ws.receive_json()["error"]["code"] == "backend_unavailable"
+
+
+# --- translate (stage 1) ---
+
+def test_dictate_translate_returns_translation_and_keeps_source(backend):
+    with connect(backend) as c:
+        r = post(c, {"mode": "translate", "output_language": "zh"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["raw"] == "hi there" and body["text"] == "Hi there." and body["models"]["mt"]
+    assert "translate" in body["timings_ms"] and body["warnings"] == []
+    prompt = json.loads(backend[1][-1].read())["messages"][0]["content"]
+    assert "into Simplified Chinese" in prompt and prompt.endswith(":hi there")
+
+
+def test_translate_needs_supported_language_and_only_in_translate_mode(backend):
+    with connect(backend) as c:
+        assert post(c, {"mode": "translate"}).json()["error"]["code"] == "unsupported_option"
+        assert post(c, {"mode": "translate", "output_language": "xx"}).json()["error"]["code"] == "unsupported_option"
+        assert post(c, {"mode": "polish", "output_language": "en"}).json()["error"]["code"] == "unsupported_option"
+
+
+def test_translate_failure_keeps_the_transcript(backend):
+    with connect(backend) as c:
+        r = post(c, {"mode": "translate", "output_language": "en", "dictionary": [{"term": "fail-polish"}]})
+    assert r.json()["text"] == "hi there" and "translate_failed" in r.json()["warnings"]
+
+
+def test_translate_text_endpoint(backend):
+    with connect(backend) as c:
+        _translate_text_checks(c, backend)
+
+
+def _translate_text_checks(c, backend):
+    r = c.post("/v1/translate", json={"text": "你好", "output_language": "en", "dictionary": [{"term": "WorkSwarm"}]})
+    assert r.status_code == 200 and r.json()["text"] == "Hi there." and r.json()["source"] == "你好"
+    assert "WorkSwarm translates to WorkSwarm" in json.loads(backend[1][-1].read())["messages"][0]["content"]
+    assert c.post("/v1/translate", json={"text": "x", "output_language": "xx"}).status_code == 400
+    assert c.post("/v1/translate", json={"text": "fail-polish", "output_language": "en"}).json()["error"]["code"] == "mt_failed"
+    assert "translate" in c.get("/v1/capabilities").json()["modes"]
+
+
+
+# --- speak (stage 2 TTS) ---
+
+def test_speak_forwards_text_and_style(backend, monkeypatch):
+    monkeypatch.setenv("OPENVOICE_TTS_URL", "http://tts")
+    with connect(backend) as c:
+        r = c.post("/v1/speak", json={"input": "Hello", "voice": "Ryan", "instructions": "cheerful"})
+        assert r.status_code == 200 and r.content == b"RIFFfake" and r.headers["content-type"] == "audio/wav"
+        sent = json.loads(backend[1][-1].read())
+        assert sent["input"] == "Hello" and sent["instructions"] == "cheerful" and "language" not in sent
+        assert c.post("/v1/speak", json={"input": ""}).status_code == 400
+        assert c.get("/v1/capabilities").json()["speak"]["available"] is True
+
+
+def test_speak_off_without_config(backend):
+    with connect(backend) as c:
+        assert c.post("/v1/speak", json={"input": "Hello"}).json()["error"]["code"] == "backend_unavailable"

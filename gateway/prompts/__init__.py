@@ -47,3 +47,28 @@ def accepted(raw, candidate, dictionary=()):
                 and (not raw.rstrip().endswith(("?", "？")) or candidate.rstrip().endswith(("?", "？"))))
     # Catch unrelated completions even when ASR omits interrogative markers.
     return bool(after) and SequenceMatcher(None, before, after).ratio() >= 0.70
+
+
+# Target languages for translate (Hy-MT2's documented set, by name, so any chat model can follow the prompt too).
+LANGUAGES = {
+    "en": "English", "zh": "Simplified Chinese", "zh-Hans": "Simplified Chinese", "zh-Hant": "Traditional Chinese",
+    "yue": "Cantonese", "ja": "Japanese", "ko": "Korean", "fr": "French", "de": "German", "es": "Spanish",
+    "pt": "Portuguese", "it": "Italian", "ru": "Russian", "ar": "Arabic", "tr": "Turkish", "nl": "Dutch",
+    "pl": "Polish", "cs": "Czech", "uk": "Ukrainian", "vi": "Vietnamese", "th": "Thai", "id": "Indonesian",
+    "ms": "Malay", "tl": "Filipino", "hi": "Hindi", "bn": "Bengali", "ur": "Urdu", "fa": "Persian", "he": "Hebrew",
+    "km": "Khmer", "my": "Burmese", "ta": "Tamil", "te": "Telugu", "mr": "Marathi", "gu": "Gujarati",
+}
+
+
+def translation(text, target, dictionary=()):
+    """Hy-MT2's documented English prompt (terminology variant when the dictionary has terms); no system prompt."""
+    name = LANGUAGES[target]
+    terms = "".join(f"{e.term} translates to {e.term}" for e in dictionary if e.term)
+    prefix = f"Reference the following translations:{terms}" if terms else ""
+    return [{"role": "user", "content": f"{prefix}Translate the following text into {name}. Note that you must ONLY output "
+                                        f"the translated result without any additional explanation:{text}"}]
+
+
+def translated(source, candidate):
+    """Reject empty or runaway output; translation length varies too much across scripts for a tighter check."""
+    return isinstance(candidate, str) and bool(candidate.strip()) and len(candidate) <= 4 * len(source) + 40

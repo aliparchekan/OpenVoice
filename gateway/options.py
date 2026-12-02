@@ -26,9 +26,25 @@ class Context(Fields):
 
 class Options(Fields):
     request_id: str = Field(default="", max_length=64)
-    mode: Literal["transcribe", "polish"] = "polish"
+    mode: Literal["transcribe", "polish", "translate"] = "polish"
     language: str = Field(default="auto", pattern=r"^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$")
+    output_language: str = Field(default="", pattern=r"^([a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*)?$")
     style: Literal["as_is", "casual", "neutral", "formal"] = "neutral"
     instructions: str = Field(default="", max_length=2000)
     dictionary: list[Term] = Field(default_factory=list, max_length=500)
     context: Context = Field(default_factory=Context)
+
+
+class TranslateRequest(Fields):
+    request_id: str = Field(default="", max_length=64)
+    text: str = Field(min_length=1, max_length=8000)
+    output_language: str = Field(pattern=r"^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$")
+    dictionary: list[Term] = Field(default_factory=list, max_length=500)
+
+
+class SpeakRequest(Fields):
+    input: str = Field(min_length=1, max_length=4000)
+    voice: str = Field(default="", max_length=64)
+    language: str = Field(default="", max_length=32)
+    instructions: str = Field(default="", max_length=500)  # style or emotion, e.g. "cheerful", "calm and slow"
+    response_format: Literal["wav", "mp3", "pcm"] = "wav"

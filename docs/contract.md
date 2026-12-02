@@ -30,9 +30,9 @@ Machine-readable form of the HTTP part: [`openapi.yaml`](openapi.yaml). The WebS
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `request_id` | string (≤ 64) | generated | Client-generated id. Repeating a finished id within 10 minutes returns the same result (safe retry). |
-| `mode` | `"transcribe"` \| `"polish"` | `"polish"` | `transcribe` = recognition only. `polish` = recognition, then LLM clean-up (fillers, false starts, punctuation, formatting). Reserved for later: `"translate"`, `"rewrite"`, `"command"`. |
+| `mode` | `"transcribe"` \| `"polish"` \| `"translate"` | `"polish"` | `transcribe` = recognition only. `polish` = recognition, then LLM clean-up (fillers, false starts, punctuation, formatting). `translate` (contract 0.3) = recognition, then translation of the **raw** transcript into `output_language`; `raw` keeps what was said. Reserved for later: `"rewrite"`, `"command"`. |
 | `language` | string | `"auto"` | BCP-47 hint (`en`, `zh`, `zh-Hant`, `yue`, ...) or `auto`. Mixed Chinese-English is normal and needs no flag. |
-| `output_language` | string | same as spoken | For `polish` only: write the result in this language. Reserved: v0 gateways may reject it with `400 unsupported_option`. |
+| `output_language` | string | none | Required for `translate`, rejected for other modes (`400 unsupported_option`). One of `capabilities.output_languages` (`en`, `zh`, `zh-Hant`, `yue`, `ja`, `ko`, `fr`, `de`, `es`, …). |
 | `style` | `"as_is"` \| `"casual"` \| `"neutral"` \| `"formal"` | `"neutral"` | Tone for `polish`. `as_is` keeps the wording and only fixes fillers and punctuation. |
 | `instructions` | string (≤ 2000) | none | The user's own rule for this app or for all apps ("use British spelling", "bullets for lists"). Added to the polish prompt. |
 | `dictionary` | `DictTerm[]` (≤ 500) | `[]` | Names and jargon. Sent to the speech model as context where it supports that, and always to the LLM. |
@@ -67,7 +67,7 @@ Machine-readable form of the HTTP part: [`openapi.yaml`](openapi.yaml). The WebS
 ```
 
 - `text` is what the app inserts. `raw` is the recognizer's output, kept for history and retry.
-- `warnings` values: `polish_failed` (`text` equals `raw`), `polish_skipped_empty`, `dictionary_truncated`, `context_truncated`, `language_uncertain`.
+- `warnings` values: `polish_failed` (`text` equals `raw`), `translate_failed` (`text` equals `raw`), `polish_skipped_empty`, `dictionary_truncated`, `context_truncated`, `language_uncertain`.
 - `timings_ms` is measured on the gateway. Apps add their own upload and insert times for end-to-end numbers.
 - An empty recording gives `200` with `text: ""` and `raw: ""`, never an error.
 
@@ -89,6 +89,8 @@ Every non-2xx response has this body:
 | 429 | `rate_limited` | yes | Too many concurrent sessions. `Retry-After` header set. |
 | 502 | `asr_failed` | yes | The speech model returned an error. |
 | 503 | `backend_unavailable` | yes | The speech model is not reachable or still loading. |
+| 502 | `mt_failed` | yes | `/v1/translate`: the translation model gave no usable output. |
+| 502 | `tts_failed` | yes | `/v1/speak`: the TTS model returned an error. |
 | 500 | `internal` | yes | Anything else. |
 
 The LLM never causes an error response; its failures become `warnings: ["polish_failed"]`.
@@ -122,6 +124,14 @@ Apps read this at start and hide what is not available.
 - `options`: `DictateOptions` as a JSON string (optional; defaults apply).
 
 Response: `200 DictateResult`, or an error as above. This is the whole MVP: record until the hotkey is released, send, insert `text`.
+
+### `POST /v1/translate` (contract 0.3)
+
+Translate typed, pasted or selected text. JSON body `{"text": "...", "output_language": "en", "dictionary": [DictTerm], "request_id": "..."}` (text ≤ 8000 characters). Returns `{"request_id", "source", "text", "output_language", "warnings", "timings_ms", "models"}`. Dictionary terms are kept as spelled. If the model gives no usable translation, the response is `502 mt_failed` (retryable): there is no recording to keep here.
+
+### `POST /v1/speak` (contract 0.3, stage 2)
+
+Text to speech. JSON body `{"input": "...", "voice": "Ryan", "language": "English", "instructions": "calm, warm", "response_format": "wav"}`; only `input` is required (≤ 4000 characters). `instructions` carries style or emotion for models that support it. Returns the audio bytes (`audio/wav` by default). Errors: `503 backend_unavailable` (TTS not configured or unreachable), `502 tts_failed`. `capabilities.speak.available` says whether it is on.
 
 ## WebSocket: `GET /v1/dictate/stream`
 
