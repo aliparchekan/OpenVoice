@@ -1,0 +1,1 @@
+{"model": "OpenVoice/Qwen3-ASR-1.7B-q8", "api": "file", "clips": 320, "errors": 0, "first_ms": 277, "median_ms": 233, "p90_ms": 374, "median_rtf": 0.089, "total_audio_s": 992.2}
