@@ -1,0 +1,180 @@
+openapi: 3.1.0
+info:
+  title: OpenVoice gateway
+  version: 0.1.0
+  description: >
+    HTTP part of the OpenVoice gateway contract v0. Prose, principles and the
+    WebSocket stream (/v1/dictate/stream) are in contract.md.
+servers:
+  - url: http://127.0.0.1:8765
+    description: Local gateway on the same Mac
+security:
+  - bearer: []
+  - {}
+paths:
+  /v1/health:
+    get:
+      summary: Gateway and backend status
+      responses:
+        "200":
+          description: Status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /v1/capabilities:
+    get:
+      summary: What this gateway supports
+      responses:
+        "200":
+          description: Capabilities
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Capabilities" }
+  /v1/dictate:
+    post:
+      summary: Recognise (and optionally polish) one recording
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [audio]
+              properties:
+                audio:
+                  type: string
+                  format: binary
+                  description: WAV PCM16 16 kHz mono preferred; any ffmpeg-decodable format accepted.
+                options:
+                  type: string
+                  description: DictateOptions as a JSON string.
+                  contentMediaType: application/json
+                  contentSchema: { $ref: "#/components/schemas/DictateOptions" }
+            encoding:
+              options: { contentType: application/json }
+      responses:
+        "200":
+          description: Result (also for empty audio, with empty text)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DictateResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    DictateOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        request_id: { type: string, maxLength: 64 }
+        mode: { type: string, enum: [transcribe, polish], default: polish }
+        language: { type: string, default: auto, description: "BCP-47 hint or 'auto'" }
+        output_language: { type: string, description: "Reserved; v0 may reject with unsupported_option" }
+        style: { type: string, enum: [as_is, casual, neutral, formal], default: neutral }
+        instructions: { type: string, maxLength: 2000 }
+        dictionary:
+          type: array
+          maxItems: 500
+          items: { $ref: "#/components/schemas/DictTerm" }
+        context: { $ref: "#/components/schemas/AppContext" }
+    DictTerm:
+      type: object
+      required: [term]
+      additionalProperties: false
+      properties:
+        term: { type: string, maxLength: 100 }
+        aliases:
+          type: array
+          maxItems: 10
+          items: { type: string, maxLength: 100 }
+    AppContext:
+      type: object
+      additionalProperties: false
+      properties:
+        app_id: { type: string }
+        app_name: { type: string }
+        field_kind: { type: string, enum: [chat, email, document, code, search, terminal, other] }
+        text_before: { type: string, maxLength: 2000 }
+        selected_text: { type: string, maxLength: 8000 }
+        url_host: { type: string }
+    DictateResult:
+      type: object
+      required: [request_id, text, raw, mode, warnings, timings_ms, models]
+      properties:
+        request_id: { type: string }
+        text: { type: string }
+        raw: { type: string }
+        language: { type: string }
+        mode: { type: string, enum: [transcribe, polish] }
+        warnings:
+          type: array
+          items:
+            type: string
+            enum: [polish_failed, polish_skipped_empty, dictionary_truncated, context_truncated, language_uncertain]
+        timings_ms:
+          type: object
+          properties:
+            decode: { type: integer }
+            asr: { type: integer }
+            polish: { type: integer }
+            total: { type: integer }
+        models:
+          type: object
+          properties:
+            asr: { type: string }
+            llm: { type: string }
+    Health:
+      type: object
+      required: [status, version]
+      properties:
+        status: { type: string, enum: [ok, degraded, down] }
+        version: { type: string }
+        backends:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              ok: { type: boolean }
+              model: { type: string }
+    Capabilities:
+      type: object
+      required: [contract, modes, streaming, max_audio_seconds]
+      properties:
+        contract: { type: string }
+        modes: { type: array, items: { type: string } }
+        languages: { type: array, items: { type: string } }
+        streaming:
+          type: object
+          properties:
+            available: { type: boolean }
+            partials: { type: boolean }
+        max_audio_seconds: { type: integer }
+        max_dictionary_terms: { type: integer }
+        audio_formats: { type: array, items: { type: string } }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, retryable]
+          properties:
+            code:
+              type: string
+              enum: [bad_request, unsupported_option, unauthorized, audio_too_long, bad_audio, rate_limited, asr_failed, backend_unavailable, internal]
+            message: { type: string }
+            retryable: { type: boolean }
