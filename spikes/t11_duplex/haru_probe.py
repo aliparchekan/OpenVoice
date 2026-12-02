@@ -6,13 +6,20 @@ import aiohttp
 import numpy as np
 import soundfile as sf
 from haru.audio import decode_audio
+from haru.prompt import card_templates, render_card
 from haru.backends import FRAME_SAMPLES, SAMPLE_RATE, SessionSettings, VllmConversation
 
 
 async def ask_haru(url, wav_path, out_wav, realtime, reference):
     pcm = decode_audio(wav_path.read_bytes(), SAMPLE_RATE)
+    card = render_card({
+        "name": "Vivian", "gender": "female", "other_name": "Sam",
+        "persona": "Vivian is a bilingual university student. She speaks English and Mandarin.",
+        "relationship": "Two students getting to know each other.",
+        "situation": "A conversation about their studies and interests. Vivian responds in the speaker's language.",
+    }, card_templates()["templates"]["en"])
     settings = SessionSettings(
-        system_prompt="You are a helpful voice assistant. Reply briefly in the speaker's language.",
+        system_prompt=card,
         reference=decode_audio(reference.read_bytes(), SAMPLE_RATE), seed=42,
     )
     period = FRAME_SAMPLES / SAMPLE_RATE
