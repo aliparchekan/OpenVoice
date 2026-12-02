@@ -155,3 +155,63 @@ def test_dictionary_in_question():
     terms = [Term(term="WorkSwarm", aliases=["work swarm"])]
     assert accepted("Can work swarm do this?", "Can WorkSwarm do this?", terms)
     assert not accepted("Um, can work swarm do this", "Can WorkSwarm do this? Yes.", terms)
+
+
+# --- /v1/converse: full-duplex relay to a vLLM-Omni realtime server (faked here) ---
+
+import threading
+
+from websockets.sync.server import serve
+
+
+@pytest.fixture
+def duplex(monkeypatch):
+    """A fake realtime server that answers each text frame with an echo event, and closes on {"type":"bye"}."""
+    def handler(conn):
+        for message in conn:
+            event = json.loads(message)
+            if event["type"] == "bye":
+                conn.close()
+                return
+            conn.send(json.dumps({"type": "echo", "of": event}))
+    server = serve(handler, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("OPENVOICE_DUPLEX_URL", f"ws://127.0.0.1:{server.socket.getsockname()[1]}/v1/realtime?duplex=1")
+    yield
+    server.shutdown()
+
+
+def test_converse_relays_both_ways_and_ends_with_the_model(backend, duplex):
+    with connect(backend).websocket_connect("ws://127.0.0.1/v1/converse") as ws:
+        ws.send_text(json.dumps({"type": "session.update", "session": {"instructions": "hi"}}))
+        assert ws.receive_json() == {"type": "echo", "of": {"type": "session.update", "session": {"instructions": "hi"}}}
+        ws.send_text(json.dumps({"type": "bye"}))
+        assert ws.receive()["type"] == "websocket.close"
+
+
+def test_converse_capability_follows_config(backend, duplex, monkeypatch):
+    assert connect(backend).get("/v1/capabilities").json()["converse"]["available"] is True
+    monkeypatch.delenv("OPENVOICE_DUPLEX_URL")
+    with connect(backend).websocket_connect("ws://127.0.0.1/v1/converse") as ws:
+        assert ws.receive_json()["error"]["code"] == "backend_unavailable"
+
+
+def test_converse_rejects_binary_frames(backend, duplex):
+    with connect(backend).websocket_connect("ws://127.0.0.1/v1/converse") as ws:
+        ws.send_bytes(b"\0\0")
+        assert ws.receive_json()["error"]["code"] == "bad_request"
+
+
+def test_converse_needs_token(backend, duplex, monkeypatch):
+    monkeypatch.setenv("OPENVOICE_TOKEN", "secret")
+    with connect(backend).websocket_connect("ws://127.0.0.1/v1/converse") as ws:
+        assert ws.receive_json()["error"]["code"] == "unauthorized"
+    with connect(backend).websocket_connect("ws://127.0.0.1/v1/converse?token=secret") as ws:
+        ws.send_text(json.dumps({"type": "ping"}))
+        assert ws.receive_json()["type"] == "echo"
+
+
+def test_converse_reports_unreachable_model(backend, monkeypatch):
+    monkeypatch.setenv("OPENVOICE_DUPLEX_URL", "ws://127.0.0.1:9/v1/realtime")
+    with connect(backend).websocket_connect("ws://127.0.0.1/v1/converse") as ws:
+        assert ws.receive_json()["error"]["code"] == "backend_unavailable"

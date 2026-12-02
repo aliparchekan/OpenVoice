@@ -153,9 +153,27 @@ Rules:
 - **Streaming partials:** either repeated recognition of the growing buffer, or the backend's realtime endpoint where it exists. This is an internal choice behind the same WebSocket.
 - **Local Mac:** the same gateway runs against vllm-metal on `127.0.0.1`.
 
-## Out of scope for v0 (reserved)
+## WebSocket: `GET /v1/converse` (full-duplex, contract 0.2)
 
-- Full-duplex voice conversation. Later this will use vLLM-Omni `/v1/realtime` (MiniCPM-o) behind a new `/v1/converse` endpoint.
+A live spoken conversation: the user and the assistant can talk at the same time, and the model decides when to speak.
+
+- **Protocol:** the gateway relays the [vLLM-Omni realtime duplex protocol](https://github.com/vllm-project/vllm-omni/blob/main/docs/serving/realtime_duplex_api.md) unchanged, in both directions. That protocol is the OpenAI Realtime event vocabulary plus duplex extensions: one JSON object per text frame, audio as base64 inside it. Apps use any client for that protocol, for example `vllm_omni.clients.duplex.DuplexClient` pointed at the gateway's URL.
+- **What the gateway adds:** auth (the same bearer header, or `?token=` as for `/v1/dictate/stream`), the shared session limit, and one place to hold context, instructions and tools later.
+- **Errors before or during relaying** use this contract's shape (`{"type": "error", "error": {code, message, retryable}}`), then the gateway closes the socket:
+  - `backend_unavailable` (close code 1011): duplex not configured, the model is unreachable, or it dropped the connection.
+  - `bad_request` (1008): a binary frame (the protocol is text frames only).
+  - `unauthorized` (1008).
+  
+  Errors the model sends arrive as its own realtime `error` events.
+- **Capabilities:** `GET /v1/capabilities` has `converse: {"available": bool, "protocol": "openai-realtime+vllm-omni-duplex"}`. `GET /v1/health` lists a `duplex` backend when one is configured.
+- **Apps must:**
+  - cancel their own echo (Apple voice processing, Android `AcousticEchoCanceler`), since the microphone stays open while the answer plays
+  - stop playback the moment the user starts talking
+  - report playback as the protocol describes
+- **Server config:** `OPENVOICE_DUPLEX_URL`, for example `ws://127.0.0.1:8097/v1/realtime?duplex=1`. Unset means `/v1/converse` is off.
+
+## Out of scope (reserved)
+
 - Actions and task execution (`mode: "command"`). Later these will go through MCP tools on the device; the gateway returns a proposed tool call, and the app confirms and runs it.
 - Translate and rewrite modes.
 - User accounts, sync and history on the server.
