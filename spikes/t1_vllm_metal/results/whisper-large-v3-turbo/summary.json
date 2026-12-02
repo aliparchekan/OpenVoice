@@ -1,0 +1,1 @@
+{"model": "openai/whisper-large-v3-turbo", "api": "file", "clips": 30, "errors": 0, "first_ms": 1030, "median_ms": 671, "p90_ms": 689, "median_rtf": 0.215, "total_audio_s": 108.3}

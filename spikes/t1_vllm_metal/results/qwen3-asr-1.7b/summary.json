@@ -1,0 +1,1 @@
+{"model": "Qwen/Qwen3-ASR-1.7B", "api": "file", "clips": 30, "errors": 0, "first_ms": 563, "median_ms": 276, "p90_ms": 429, "median_rtf": 0.087, "total_audio_s": 108.3}
