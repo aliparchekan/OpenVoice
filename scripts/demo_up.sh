@@ -6,7 +6,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 VLLM_METAL=${VLLM_METAL:-$HOME/openvoice-work/vllm-metal/.venv-vllm-metal/bin}
-GW_PY=${GW_PY:-python3}
+GW_PY=${GW_PY:-$HOME/openvoice-work/gw/bin/python}
 GN_TTS=${GN_TTS:-admin@10.1.1.22}
 GN_DUPLEX=${GN_DUPLEX:-admin@10.1.1.47}
 LOGS=${LOGS:-/tmp/openvoice-demo}; mkdir -p "$LOGS"
@@ -15,8 +15,8 @@ up() { curl -s -m 2 -o /dev/null -w '%{http_code}' "$1" | grep -q 200; }
 # Remote models (started with the serve scripts kept on each box, see docs/results/T11.md).
 ssh -o BatchMode=yes "$GN_DUPLEX" 'curl -s -m 2 localhost:8097/health >/dev/null || (cd ~/openvoice && nohup bash serve_duplex.sh > duplex.log 2>&1 < /dev/null &)'
 ssh -o BatchMode=yes "$GN_TTS" 'curl -s -m 2 localhost:8091/health >/dev/null || (cd ~/openvoice && nohup bash serve_tts.sh > tts.log 2>&1 < /dev/null &)'
-pgrep -f "18097:127.0.0.1:8097" >/dev/null || ssh -o BatchMode=yes -f -N -L 18097:127.0.0.1:8097 "$GN_DUPLEX"
-pgrep -f "18091:127.0.0.1:8091" >/dev/null || ssh -o BatchMode=yes -f -N -L 18091:127.0.0.1:8091 "$GN_TTS"
+pgrep -f "18097:127.0.0.1:8097" >/dev/null || ssh -o BatchMode=yes -f -N -L 18097:127.0.0.1:8097 "$GN_DUPLEX" >/dev/null 2>&1
+pgrep -f "18091:127.0.0.1:8091" >/dev/null || ssh -o BatchMode=yes -f -N -L 18091:127.0.0.1:8091 "$GN_TTS" >/dev/null 2>&1
 
 # Local models on the Mac. The ASR cache cap (T13) needs PR #9's cache_profile; without it ASR still runs, using more memory.
 up 127.0.0.1:8100/v1/models || OPENVOICE_MLX_CACHE_MIB=128 PYTHONPATH="$PWD/spikes/t13_models/cache_profile" \
