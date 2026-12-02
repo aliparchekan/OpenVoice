@@ -4,8 +4,8 @@ import hashlib
 import io
 import json
 import random
-import re
-import urllib.request
+import subprocess
+import tempfile
 import wave
 from pathlib import Path
 
@@ -31,8 +31,16 @@ def main():
     p.add_argument("root", type=Path)
     args = p.parse_args()
     if not args.shard.exists():
-        urllib.request.urlretrieve(SOURCE, args.shard)
-    assert hashlib.file_digest(args.shard.open("rb"), "sha256").hexdigest() == SHA
+        with tempfile.TemporaryDirectory(dir=args.shard.parent) as staging:
+            download = Path(staging) / "test.parquet"
+            subprocess.run(["curl", "-fLsS", "--retry", "3", SOURCE, "-o", download], check=True)
+            with download.open("rb") as source:
+                if hashlib.file_digest(source, "sha256").hexdigest() != SHA:
+                    raise ValueError("Downloaded ASCEND shard checksum mismatch")
+            download.rename(args.shard)
+    with args.shard.open("rb") as source:
+        if hashlib.file_digest(source, "sha256").hexdigest() != SHA:
+            raise ValueError("ASCEND shard checksum mismatch")
     rows = pq.read_table(args.shard).to_pylist()
     original = [int(json.loads(line)["id"].split("-")[-1]) for line in
                 (Path(__file__).resolve().parents[2]/"eval/manifest.jsonl").read_text().splitlines()]
