@@ -147,3 +147,11 @@ def test_compressed_upload(backend):
         result = post(c, data=encoded).json()
         assert result["text"] == "Hi there."
         assert b"RIFF" in backend[1][0].content
+
+
+def test_dictionary_in_question():
+    from .options import Term
+    from .prompts import accepted
+    terms = [Term(term="WorkSwarm", aliases=["work swarm"])]
+    assert accepted("Can work swarm do this?", "Can WorkSwarm do this?", terms)
+    assert not accepted("Um, can work swarm do this", "Can WorkSwarm do this? Yes.", terms)

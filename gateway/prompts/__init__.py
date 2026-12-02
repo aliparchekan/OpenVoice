@@ -28,11 +28,19 @@ def words(s):
     return re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)*|[^\W_]", normalized)
 
 
-def accepted(raw, candidate):
+def accepted(raw, candidate, dictionary=()):
     if not isinstance(candidate, str) or not candidate.strip():
         return False
-    before, after = words(raw), words(candidate)
-    if QUESTION.search(raw):
+    comparable = raw
+    for entry in dictionary:
+        if entry.term and entry.term.casefold() in candidate.casefold():
+            for alias in entry.aliases:
+                if alias:
+                    comparable = re.sub(r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])",
+                                        lambda _: entry.term, comparable, flags=re.I)
+    before, after = words(comparable), words(candidate)
+    question = re.sub(r"^(?:(?:um|uh|erm|so|well)\b[\s,.]*)+", "", raw, flags=re.I)
+    if QUESTION.search(question):
         # A question may lose hesitation or gain punctuation, never acquire an answer.
         fillers = {"um", "uh", "erm", "呃", "嗯"}
         return ([w for w in before if w not in fillers] == [w for w in after if w not in fillers]

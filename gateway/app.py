@@ -207,7 +207,7 @@ def create_app(transport=None):
                 r.raise_for_status()
                 choice = r.json()["choices"][0]
                 candidate = choice["message"]["content"]
-                if choice.get("finish_reason", "stop") != "stop" or not prompts.accepted(raw, candidate):
+                if choice.get("finish_reason", "stop") != "stop" or not prompts.accepted(raw, candidate, opts.dictionary):
                     raise ValueError
                 text = candidate.strip()
             except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
