@@ -1,0 +1,50 @@
+[
+  {
+    "language": "English",
+    "style": "calm",
+    "latency_s": 2.205,
+    "audio_s": 3.2,
+    "sha256": "6396aab24472388982f36e52a88a95dbed2022519fe5ce5ebf9f93dbee40f4cf",
+    "median_voiced_hz": 191.6
+  },
+  {
+    "language": "English",
+    "style": "excited",
+    "latency_s": 1.845,
+    "audio_s": 2.48,
+    "sha256": "e0a356fb7c66758c0000ff44fea4d86a7d0e7a60588d39092d42fd02c87d633e",
+    "median_voiced_hz": 392.1
+  },
+  {
+    "language": "English",
+    "style": "stern",
+    "latency_s": 1.228,
+    "audio_s": 2.0,
+    "sha256": "25642f73ba7f2528d6db650a93449439a2abd86be05166536fe55f11b2492271",
+    "median_voiced_hz": 225.9
+  },
+  {
+    "language": "Chinese",
+    "style": "calm",
+    "latency_s": 2.482,
+    "audio_s": 3.76,
+    "sha256": "570f3ef643c882704675c5cfc3a6bf3effb1ff249fcbf0a48cb3bbb8c0dae29e",
+    "median_voiced_hz": 215.1
+  },
+  {
+    "language": "Chinese",
+    "style": "excited",
+    "latency_s": 1.8,
+    "audio_s": 2.4,
+    "sha256": "45c04d08a0244d75793a26bb864a447b19121ae45f701220293ce90ed047d271",
+    "median_voiced_hz": 329.7
+  },
+  {
+    "language": "Chinese",
+    "style": "stern",
+    "latency_s": 1.752,
+    "audio_s": 2.32,
+    "sha256": "566c0b52fd07cc1c6934676f0dc46c11c1a32f0ce951a54226388d8f3ac1f9c1",
+    "median_voiced_hz": 205.3
+  }
+]

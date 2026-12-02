@@ -19,6 +19,15 @@
    }
 
    function setConnection(label, kind) {
+@@ -705,7 +708,7 @@
+   }
+
+   function sendPlaybackAck(responseId, playedMs) {
+-    if (!responseId || !socket || socket.readyState !== WebSocket.OPEN || playedMs <= 0) {
++    if (!responseId || !socket || socket.readyState !== WebSocket.OPEN || !Number.isFinite(playedMs) || playedMs < 0) {
+       if (!responseId && playedMs > 0) appendLog('playback ack skipped: missing response id', true);
+       return;
+     }
 @@ -939,6 +942,13 @@
        if (playbackNode !== currentPlaybackNode) return;
        if (message.data.type === 'playback-started') setPlayback('Playing');
@@ -33,7 +42,7 @@
          // The old response may report after the next one has started. ACK its
          // own cursor without changing the current response's UI state.
          if (profile.playbackAck) sendPlaybackAck(message.data.responseId, Number(message.data.playedMs) || 0);
-@@ -974,6 +984,26 @@
+@@ -974,6 +984,27 @@
      captureNode.port.onmessage = (message) => {
        const pcm = new Int16Array(message.data);
        updateMeter(pcm);
@@ -50,17 +59,18 @@
 +          onsetSamples += pcm.length;
 +          if (onsetSamples >= captureRate * 0.024) {
 +            const id = currentResponseId;
++            const cancelGeneration = !responseComplete;
 +            pendingStops.set(id, onsetTime);
 +            onsetSamples = 0;
 +            void handleEvent({type: 'local.speech_started'}, {kind: 'interrupt', responseId: id});
-+            socket.send(JSON.stringify({type: 'response.cancel', response_id: id}));
++            if (cancelGeneration) socket.send(JSON.stringify({type: 'response.cancel', response_id: id}));
 +          }
 +        }
 +      }
        if (microphoneUploadEnabled()) pendingCapture.push(pcm);
      };
      const silentSink = captureContext.createGain();
-@@ -1088,6 +1118,8 @@
+@@ -1088,6 +1119,8 @@
        sessionGeneration += 1;
        audioChain = Promise.resolve();
        interruptedResponses.clear();
