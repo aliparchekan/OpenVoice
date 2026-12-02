@@ -9,6 +9,8 @@ import wave
 from contextlib import asynccontextmanager, contextmanager
 
 import httpx
+from websockets.asyncio.client import connect as ws_connect
+from websockets.exceptions import WebSocketException
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile
@@ -96,6 +98,8 @@ def create_app(transport=None):
             for k, port in (("asr", 8100), ("llm", 8101))}
     models = {"asr": os.getenv("OPENVOICE_ASR_MODEL", "Qwen/Qwen3-ASR-1.7B"),
               "llm": os.getenv("OPENVOICE_LLM_MODEL", "Qwen/Qwen3-4B-Instruct-2507")}
+    # Full-duplex model (vLLM-Omni /v1/realtime). Empty: /v1/converse is off.
+    duplex_url = os.getenv("OPENVOICE_DUPLEX_URL", "").rstrip("/")
     limit = int(os.getenv("OPENVOICE_MAX_AUDIO_SECONDS", "600"))
     capacity = int(os.getenv("OPENVOICE_MAX_SESSIONS", "4"))
     if min(limit, capacity) < 1:
@@ -151,16 +155,26 @@ def create_app(transport=None):
                 return any(row["id"] == models[k] for row in response.json()["data"])
             except (httpx.HTTPError, KeyError, TypeError, ValueError):
                 return False
+        async def probe_duplex():
+            # ws(s)://host:port/... -> http(s)://host:port/health
+            base = duplex_url.replace("ws", "http", 1).split("/v1/")[0]
+            try:
+                return (await app.state.client.get(base + "/health", timeout=3)).status_code == 200
+            except httpx.HTTPError:
+                return False
         asr, llm = await asyncio.gather(probe("asr"), probe("llm"))
-        return dict(status=("down" if not asr else "ok" if llm else "degraded"), version="0.1.0",
-                    backends={k: dict(ok=ok, model=models[k]) for k, ok in (("asr", asr), ("llm", llm))})
+        backends = {k: dict(ok=ok, model=models[k]) for k, ok in (("asr", asr), ("llm", llm))}
+        if duplex_url:
+            backends["duplex"] = dict(ok=await probe_duplex())
+        return dict(status=("down" if not asr else "ok" if llm else "degraded"), version="0.1.0", backends=backends)
 
     @app.get("/v1/capabilities")
     async def capabilities(request: Request):
         auth(request)
         return dict(contract="0.1", modes=["transcribe", "polish"], languages=["auto", "en", "zh"],
                     streaming=dict(available=True, partials=False), max_audio_seconds=limit,
-                    max_dictionary_terms=500, audio_formats=["wav", "pcm_s16le", "m4a", "webm", "mp3"])
+                    max_dictionary_terms=500, audio_formats=["wav", "pcm_s16le", "m4a", "webm", "mp3"],
+                    converse=dict(available=bool(duplex_url), protocol="openai-realtime+vllm-omni-duplex"))
 
     async def process(opts, pcm, start, decode_ms):
         warnings = []
@@ -300,12 +314,63 @@ def create_app(transport=None):
         except WebSocketDisconnect:
             return
         except Exception as exc:
-            if isinstance(exc, Fault):
-                fault = exc
-            elif isinstance(exc, (TimeoutError, ValueError, TypeError)):
-                fault = invalid()
-            else:
-                fault = Fault(500, "internal", "Gateway error.")
+            await ws_fail(ws, exc)
+
+    @app.websocket("/v1/converse")
+    async def converse(ws: WebSocket):
+        """Full-duplex conversation: relays the vLLM-Omni realtime protocol (JSON text frames) both ways.
+
+        The gateway adds auth and session limits; message contents pass through unchanged (contract v0.2).
+        """
+        await ws.accept()
+        try:
+            auth(ws, query=True)
+            if not duplex_url:
+                raise Fault(503, "backend_unavailable", "Full-duplex is not configured on this gateway.")
+            with slot():
+                try:
+                    upstream = await ws_connect(duplex_url, max_size=8 * 2**20, open_timeout=10)
+                except (OSError, TimeoutError, WebSocketException):
+                    raise Fault(503, "backend_unavailable", "The full-duplex model is not reachable.")
+                async with upstream:
+                    async def client_to_model():
+                        while True:
+                            frame = await ws.receive()
+                            if frame["type"] == "websocket.disconnect":
+                                return
+                            if frame.get("text") is None:
+                                raise invalid()  # the realtime protocol is JSON text frames only
+                            await upstream.send(frame["text"])
+
+                    async def model_to_client():
+                        async for message in upstream:
+                            await ws.send_text(message if isinstance(message, str) else message.decode())
+
+                    tasks = [asyncio.create_task(client_to_model()), asyncio.create_task(model_to_client())]
+                    done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    for task in pending:
+                        task.cancel()
+                    await asyncio.gather(*pending, return_exceptions=True)
+                    for task in done:
+                        task.result()  # re-raise a relay failure
+            await ws.close()
+        except WebSocketDisconnect:
+            return
+        except WebSocketException:
+            await ws_fail(ws, Fault(503, "backend_unavailable", "The full-duplex model closed the connection."))
+        except Exception as exc:
+            await ws_fail(ws, exc)
+
+    async def ws_fail(ws, exc):
+        if isinstance(exc, Fault):
+            fault = exc
+        elif isinstance(exc, (TimeoutError, ValueError, TypeError)):
+            fault = invalid()
+        else:
+            fault = Fault(500, "internal", "Gateway error.")
+        try:
             await ws.send_json(dict(type="error", error=fault.detail))
             await ws.close(code=1011 if fault.status >= 500 else 1008)
+        except (RuntimeError, WebSocketDisconnect):
+            pass  # the client is already gone
     return app
