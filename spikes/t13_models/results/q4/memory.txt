@@ -1,0 +1,2 @@
+    phys_footprint: 15 GB
+    phys_footprint_peak: 15 GB
