@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>NSMicrophoneUsageDescription</key><string>Count microphone frames while right Option is held for the OpenVoice test.</string>
+</dict></plist>

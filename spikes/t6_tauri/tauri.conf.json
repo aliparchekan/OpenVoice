@@ -1,0 +1,8 @@
+{
+  "productName": "OpenVoice T6",
+  "version": "0.1.0",
+  "identifier": "org.openvoice.t6spike",
+  "build": { "frontendDist": "ui" },
+  "app": { "windows": [{ "title": "OpenVoice T6", "width": 420, "height": 180 }] },
+  "bundle": { "active": true, "targets": ["app"], "macOS": { "minimumSystemVersion": "11.0" } }
+}
