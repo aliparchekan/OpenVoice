@@ -1,0 +1,66 @@
+"""Probe a vLLM-Omni full-duplex server (MiniCPM-o 4.5): stream a spoken question, time the spoken answer.
+
+Measures, per clip: response delay (end of the user's audio -> first answer audio), total time, answer length, transcript.
+Usage (in an env with vllm_omni): python duplex_probe.py --url ws://127.0.0.1:8097/v1/realtime?duplex=1 --manifest eval/manifest.jsonl --ids a,b --out out.jsonl
+"""
+import argparse, asyncio, json, statistics, time, wave
+from pathlib import Path
+
+from vllm_omni.clients.duplex import DuplexClient, read_pcm16_wav
+from vllm_omni.clients.minicpmo_4_5 import create_duplex_session_config
+
+
+async def ask(url, model, wav_path, out_wav, realtime):
+    async with asyncio.timeout(120), DuplexClient(url, model=model, config=create_duplex_session_config()) as client:
+        pcm = read_pcm16_wav(Path(wav_path))
+        t0 = time.perf_counter()
+        if realtime:  # pace like a live microphone: 200 ms of audio every 200 ms
+            for i in range(0, len(pcm), 6400):
+                await client.stream_pcm(pcm[i:i + 6400], chunk_ms=200)
+                await asyncio.sleep(0.2)
+        else:
+            await client.stream_pcm(pcm, chunk_ms=200)
+        await client.commit(create_response=False)
+        t_end = time.perf_counter()
+        async for response in client.responses():
+            if response.decision == "listen":
+                continue
+            first, frames = None, 0
+            with wave.open(str(out_wav), "wb") as w:
+                w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)
+                async for chunk in response.audio():
+                    first = first or time.perf_counter()
+                    w.writeframes(chunk); frames += len(chunk) // 2
+            await response.wait()
+            t_done = time.perf_counter()
+            return {"send_s": round(t_end - t0, 2), "first_audio_ms": round((first - t_end) * 1000) if first else None,
+                    "total_s": round(t_done - t_end, 2), "answer_audio_s": round(frames / 24000, 2), "transcript": response.transcript}
+
+
+async def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--url", required=True)
+    ap.add_argument("--model", default="openbmb/MiniCPM-o-4_5")
+    ap.add_argument("--manifest", type=Path, required=True)
+    ap.add_argument("--ids", required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--realtime", action="store_true")
+    a = ap.parse_args()
+    rows = {r["id"]: r for r in map(json.loads, a.manifest.open())}
+    root, results = a.manifest.parent.parent, []
+    for cid in a.ids.split(","):
+        r = rows[cid]
+        try:
+            res = await ask(a.url, a.model, root / r["path"], a.out.with_name(f"{cid}.reply.wav"), a.realtime)
+        except Exception as e:  # keep going; report the failure per clip
+            res = {"error": repr(e)[:300]}
+        results.append({"id": cid, "question": r["ref"], **res})
+        print(json.dumps(results[-1], ensure_ascii=False), flush=True)
+    a.out.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in results))
+    firsts = [x["first_audio_ms"] for x in results if x.get("first_audio_ms") is not None]
+    if firsts:
+        print(json.dumps({"answered": len(firsts), "of": len(results), "median_first_audio_ms": round(statistics.median(firsts))}))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
