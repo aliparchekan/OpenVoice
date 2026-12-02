@@ -1,0 +1,30 @@
+{"id": "ascend-test-00002", "raw": "What's your major and your hobbies?", "polished": "My major is artificial intelligence. My hobbies include playing chess, reading, and coding.", "ms": 823, "tokens": 18}
+{"id": "ascend-test-00043", "raw": "Um. Actually, I found a job in last semester.", "polished": "Um. Actually, I found a job last semester.", "ms": 572, "tokens": 12}
+{"id": "ascend-test-00051", "raw": "But it's not that technical, actually. So it's more related to business and.", "polished": "But it's not that technical, actually. It's more related to business and.", "ms": 841, "tokens": 18}
+{"id": "ascend-test-00077", "raw": "A some programming language like Python.", "polished": "A some programming language like Python.", "ms": 402, "tokens": 8}
+{"id": "ascend-test-00465", "raw": "It's hard for me to decide which sports is.", "polished": "It's hard for me to decide which sport is.", "ms": 573, "tokens": 12}
+{"id": "ascend-test-00509", "raw": "So, do you think this will happen?", "polished": "So, do you think this will happen?", "ms": 490, "tokens": 10}
+{"id": "ascend-test-00530", "raw": "Live electronic game.", "polished": "Live electronic game.", "ms": 267, "tokens": 5}
+{"id": "ascend-test-00610", "raw": "Man can do better sports. What do you mean, like better sports?", "polished": "Man can do better sports. What do you mean by \"better sports\"?", "ms": 759, "tokens": 16}
+{"id": "ascend-test-00779", "raw": "But my parents prefer me to study in Hong Kong because it's close to my hometown.", "polished": "But my parents prefer me to study in Hong Kong because it's close to my hometown.", "ms": 883, "tokens": 19}
+{"id": "ascend-test-00854", "raw": "Talking about Shenzhen and talking about high school in Shenzhen.", "polished": "Talking about Shenzhen and high school in Shenzhen.", "ms": 574, "tokens": 12}
+{"id": "ascend-test-00007", "raw": "我们专业专业课上有一些人是那个你们那个专业的。", "polished": "In our major's professional courses, there are some students from your major.", "ms": 753, "tokens": 16}
+{"id": "ascend-test-00097", "raw": "嗯，更具有一点。", "polished": "Yes, a bit more.", "ms": 357, "tokens": 7}
+{"id": "ascend-test-00336", "raw": "然后你需要模仿。", "polished": "Then you need to imitate.", "ms": 398, "tokens": 8}
+{"id": "ascend-test-00408", "raw": "我原本就打算。", "polished": "I originally intended to.", "ms": 309, "tokens": 6}
+{"id": "ascend-test-00491", "raw": "我踏进去看了一眼，它就出来了。", "polished": "I stepped in and looked, and it came out.", "ms": 582, "tokens": 12}
+{"id": "ascend-test-00688", "raw": "当然是，就是比较简单的蛙泳。", "polished": "Of course, it's just a simple freestyle swim.", "ms": 621, "tokens": 13}
+{"id": "ascend-test-00746", "raw": "因为小学生的自制力比较差嘛。", "polished": "Because elementary school students have relatively poor self-discipline.", "ms": 580, "tokens": 12}
+{"id": "ascend-test-00864", "raw": "不写个深圳中学什么的吗？", "polished": "Why not write about Shenzhen High School?", "ms": 490, "tokens": 10}
+{"id": "ascend-test-00925", "raw": "但是我第一次考的非常的差，非常差。", "polished": "But my first time was very bad, very bad.", "ms": 573, "tokens": 12}
+{"id": "ascend-test-01077", "raw": "就是很多人，他就开始沉迷于网络。", "polished": "Many people start becoming addicted to the internet.", "ms": 491, "tokens": 10}
+{"id": "ascend-test-00009", "raw": "那我专业是那个ISM，Information Systems Management。", "polished": "My major is ISM, Information Systems Management.", "ms": 530, "tokens": 11}
+{"id": "ascend-test-00226", "raw": "对，所以我们以后可以一起 play basketball。", "polished": "Yes, so we can play basketball together in the future.", "ms": 623, "tokens": 13}
+{"id": "ascend-test-00258", "raw": "对，带我们认识 new friends 之类的。", "polished": "Yes, to introduce us to new friends.", "ms": 486, "tokens": 10}
+{"id": "ascend-test-00347", "raw": "我觉得香港这样比较in between，就是Western还有Eastern的的那种。", "polished": "I think Hong Kong is kind of in between, like Western and Eastern.", "ms": 757, "tokens": 16}
+{"id": "ascend-test-00412", "raw": "我原本是想要做 robotics 相关的事情。", "polished": "I originally wanted to do things related to robotics.", "ms": 531, "tokens": 11}
+{"id": "ascend-test-00485", "raw": "那你现在会不会去 gym 打那个壁球？", "polished": "Will you go to the gym and play squash now?", "ms": 572, "tokens": 12}
+{"id": "ascend-test-00718", "raw": "他当时也在那个Houston Rockets跟team up with McGrady。", "polished": "He was also with the Houston Rockets at that time, teaming up with McGrady.", "ms": 885, "tokens": 19}
+{"id": "ascend-test-00233", "raw": "对，台湾的台湾大学，National Taiwan University，念。", "polished": "Yes, Taiwan University, National Taiwan University, read.", "ms": 574, "tokens": 12}
+{"id": "ascend-test-00402", "raw": "所以那是跟那跟major没关系的。你说的major可能是哦，我接下来apply到graduate school的时候，我要往computer science，我要往electrical engineering。", "polished": "So that has nothing to do with major. You might be referring to major—when I apply to graduate school next, I want to go into computer science or electrical engineering.", "ms": 1661, "tokens": 36}
+{"id": "ascend-test-00990", "raw": "AI做出了一个错误的判断。", "polished": "AI made a wrong judgment.", "ms": 357, "tokens": 7}
