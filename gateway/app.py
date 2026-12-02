@@ -1,0 +1,311 @@
+import asyncio
+import hmac
+import io
+import json
+import os
+import time
+import uuid
+import wave
+from contextlib import asynccontextmanager, contextmanager
+
+import httpx
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
+from starlette.datastructures import UploadFile
+from starlette.exceptions import HTTPException
+
+from . import prompts
+from .options import Options
+
+
+class Fault(Exception):
+    def __init__(self, status, code, message):
+        self.status = status
+        self.detail = dict(code=code, message=message, retryable=status >= 500 or status == 429)
+
+
+def invalid():
+    return Fault(400, "bad_request", "Invalid request or options.")
+
+
+def options(data):
+    if isinstance(data, dict) and (data.get("mode", "polish") not in ("polish", "transcribe") or "output_language" in data):
+        raise Fault(400, "unsupported_option", "Unsupported mode or output language.")
+    try:
+        opts = Options.model_validate(data)
+    except ValueError:
+        raise invalid() from None
+    if not opts.request_id:
+        opts.request_id = uuid.uuid4().hex
+    return opts
+
+
+def wav(pcm):
+    out = io.BytesIO()
+    with wave.open(out, "wb") as stream:
+        stream.setparams((1, 2, 16000, 0, "NONE", ""))
+        stream.writeframes(pcm)
+    return out.getvalue()
+
+
+async def decode(source, seconds):
+    # Only pipe input is permitted, including for nested FFmpeg protocols.
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "pipe",
+        "-i", "pipe:0", "-map", "0:a:0", "-t", str(seconds + 1), "-ac", "1", "-ar",
+        "16000", "-f", "s16le", "pipe:1", stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    async def feed():
+        try:
+            while chunk := await source.read(65536):
+                proc.stdin.write(chunk)
+                await proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            proc.stdin.close()
+
+    writer = asyncio.create_task(feed())
+    try:
+        async with asyncio.timeout(max(30, seconds)):
+            pcm = await proc.stdout.read()
+            await proc.wait()
+            await writer
+    except TimeoutError:
+        raise Fault(415, "bad_audio", "Audio decoding timed out.") from None
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.stdout.read()
+            await proc.wait()
+        writer.cancel()
+        await asyncio.gather(writer, return_exceptions=True)
+    if len(pcm) > seconds * 32000:
+        raise Fault(413, "audio_too_long", "Audio exceeds the configured duration.")
+    if proc.returncode:
+        raise Fault(415, "bad_audio", "Cannot decode audio.")
+    return pcm
+
+
+def create_app(transport=None):
+    host = os.getenv("OPENVOICE_HOST", "127.0.0.1")
+    token = os.getenv("OPENVOICE_TOKEN", "")
+    if host != "127.0.0.1" and not token:
+        raise ValueError("Set OPENVOICE_TOKEN for a non-loopback listener.")
+    urls = {k: os.getenv(f"OPENVOICE_{k.upper()}_URL", f"http://127.0.0.1:{port}").rstrip("/")
+            for k, port in (("asr", 8100), ("llm", 8101))}
+    models = {"asr": os.getenv("OPENVOICE_ASR_MODEL", "Qwen/Qwen3-ASR-1.7B"),
+              "llm": os.getenv("OPENVOICE_LLM_MODEL", "Qwen/Qwen3-4B-Instruct-2507")}
+    limit = int(os.getenv("OPENVOICE_MAX_AUDIO_SECONDS", "600"))
+    capacity = int(os.getenv("OPENVOICE_MAX_SESSIONS", "4"))
+    if min(limit, capacity) < 1:
+        raise ValueError("Duration and session limits must be positive.")
+    cache, pending = {}, {}
+    active = 0
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with httpx.AsyncClient(transport=transport, timeout=60, trust_env=False) as client:
+            app.state.client = client
+            yield
+        cache.clear()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    def auth(conn, query=False):
+        header = conn.headers.get("authorization", "")
+        supplied = header[7:] if header[:7].lower() == "bearer " else ""
+        if query and not supplied:
+            supplied = conn.query_params.get("token", "")
+        local = conn.scope.get("server", (None,))[0] == "127.0.0.1"
+        if (token and not hmac.compare_digest(supplied.encode(), token.encode())) or (not token and not local):
+            raise Fault(401, "unauthorized", "Bearer token required.")
+
+    @contextmanager
+    def slot():
+        nonlocal active
+        if active >= capacity:
+            raise Fault(429, "rate_limited", "Too many active sessions.")
+        active += 1
+        try:
+            yield
+        finally:
+            active -= 1
+
+    @app.exception_handler(Fault)
+    async def failure(request, exc):
+        return JSONResponse({"error": exc.detail}, status_code=exc.status,
+                            headers={"Retry-After": "1"} if exc.status == 429 else {})
+
+    @app.exception_handler(Exception)
+    async def internal(request, exc):
+        return JSONResponse({"error": Fault(500, "internal", "Gateway error.").detail}, status_code=500)
+
+    @app.get("/v1/health")
+    async def health(request: Request):
+        auth(request)
+        async def probe(k):
+            try:
+                response = await app.state.client.get(urls[k] + "/v1/models", timeout=3)
+                response.raise_for_status()
+                return any(row["id"] == models[k] for row in response.json()["data"])
+            except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                return False
+        asr, llm = await asyncio.gather(probe("asr"), probe("llm"))
+        return dict(status=("down" if not asr else "ok" if llm else "degraded"), version="0.1.0",
+                    backends={k: dict(ok=ok, model=models[k]) for k, ok in (("asr", asr), ("llm", llm))})
+
+    @app.get("/v1/capabilities")
+    async def capabilities(request: Request):
+        auth(request)
+        return dict(contract="0.1", modes=["transcribe", "polish"], languages=["auto", "en", "zh"],
+                    streaming=dict(available=True, partials=False), max_audio_seconds=limit,
+                    max_dictionary_terms=500, audio_formats=["wav", "pcm_s16le", "m4a", "webm", "mp3"])
+
+    async def process(opts, pcm, start, decode_ms):
+        warnings = []
+        raw, text, language = "", "", opts.language
+        timings = dict(decode=decode_ms, asr=0, polish=0)
+        used = {"asr": models["asr"]}
+        if pcm and pcm.count(0) != len(pcm):
+            t = time.monotonic()
+            data = {"model": models["asr"]}
+            if opts.language != "auto":
+                data["language"] = opts.language
+            if opts.dictionary:
+                data["prompt"] = ", ".join(item.term for item in opts.dictionary)
+            try:
+                r = await app.state.client.post(urls["asr"] + "/v1/audio/transcriptions", data=data,
+                                                files={"file": ("audio.wav", wav(pcm), "audio/wav")})
+                if r.status_code == 503:
+                    raise Fault(503, "backend_unavailable", "Recognizer is unavailable.")
+                r.raise_for_status()
+                body = r.json()
+                raw = body["text"]
+                if not isinstance(raw, str):
+                    raise ValueError
+                if "<asr_text>" in raw and raw.startswith("language "):
+                    prefix, raw = raw.split("<asr_text>", 1)
+                    language = {"English": "en", "Chinese": "zh"}.get(prefix[9:].strip(), language)
+                raw = raw.strip()
+                if isinstance(body.get("language"), str):
+                    language = body["language"]
+            except httpx.RequestError:
+                raise Fault(503, "backend_unavailable", "Recognizer could not be reached.") from None
+            except (httpx.HTTPStatusError, ValueError, KeyError, TypeError):
+                raise Fault(502, "asr_failed", "Recognizer returned an invalid response.") from None
+            timings["asr"] = round((time.monotonic()-t)*1000)
+            if language == "auto":
+                warnings.append("language_uncertain")
+        text = raw
+        if opts.mode == "polish" and raw:
+            t = time.monotonic()
+            used["llm"] = models["llm"]
+            try:
+                r = await app.state.client.post(urls["llm"] + "/v1/chat/completions", json={
+                    "model": models["llm"], "messages": prompts.messages(raw, opts), "temperature": 0})
+                r.raise_for_status()
+                choice = r.json()["choices"][0]
+                candidate = choice["message"]["content"]
+                if choice.get("finish_reason", "stop") != "stop" or not prompts.accepted(raw, candidate, opts.dictionary):
+                    raise ValueError
+                text = candidate.strip()
+            except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
+                warnings.append("polish_failed")
+            timings["polish"] = round((time.monotonic()-t)*1000)
+        elif opts.mode == "polish":
+            warnings.append("polish_skipped_empty")
+        timings["total"] = round((time.monotonic()-start)*1000)
+        return dict(request_id=opts.request_id, mode=opts.mode, raw=raw, text=text, language=language,
+                    warnings=warnings, timings_ms=timings, models=used)
+
+    async def finish(opts, audio, start):
+        key = opts.request_id
+        if key in cache:
+            return cache[key]
+        if key in pending:
+            await pending[key].wait()
+            return await finish(opts, audio, start)
+        done = pending[key] = asyncio.Event()
+        try:
+            t = time.monotonic()
+            if isinstance(audio, bytearray):
+                pcm = bytes(audio)
+            elif audio.size == 0:
+                pcm = b""
+            else:
+                pcm = await decode(audio, limit)
+            result = await process(opts, pcm, start, round((time.monotonic()-t)*1000))
+            cache[key] = result
+            asyncio.get_running_loop().call_later(600, cache.pop, key, None)
+            return result
+        finally:
+            pending.pop(key)
+            done.set()
+
+    @app.post("/v1/dictate")
+    async def dictate(request: Request):
+        auth(request)
+        start = time.monotonic()
+        with slot():
+            try:
+                async with request.form(max_files=1, max_fields=1) as form:
+                    audio = form.get("audio")
+                    if not isinstance(audio, UploadFile):
+                        raise invalid()
+                    opts = options(json.loads(form.get("options", "{}")))
+                    return await finish(opts, audio, start)
+            except (ValueError, TypeError, HTTPException):
+                raise invalid() from None
+
+    @app.websocket("/v1/dictate/stream")
+    async def stream(ws: WebSocket):
+        await ws.accept()
+        try:
+            auth(ws, query=True)
+            with slot():
+                async with asyncio.timeout(30):
+                    first = await ws.receive()
+                if first["type"] == "websocket.disconnect":
+                    return
+                msg = json.loads(first.get("text") or "null")
+                if not isinstance(msg, dict) or msg.get("type") != "start" or msg.get("audio") != dict(
+                        encoding="pcm_s16le", sample_rate=16000, channels=1):
+                    raise invalid()
+                opts = options(msg.get("options", {}))
+                await ws.send_json(dict(type="ready", request_id=opts.request_id))
+                pcm = bytearray()
+                while True:
+                    frame = await asyncio.wait_for(ws.receive(), timeout=30)
+                    if frame["type"] == "websocket.disconnect":
+                        return
+                    chunk = frame.get("bytes")
+                    if chunk is not None:
+                        if not 640 <= len(chunk) <= 6400 or len(chunk) % 2:
+                            raise invalid()
+                        if len(pcm) + len(chunk) > limit * 32000:
+                            raise Fault(413, "audio_too_long", "Audio exceeds the configured duration.")
+                        pcm.extend(chunk)
+                        continue
+                    msg = json.loads(frame.get("text") or "null")
+                    if msg == {"type": "cancel"}:
+                        await ws.send_json(dict(type="cancelled"))
+                    elif msg == {"type": "stop"}:
+                        result = await finish(opts, pcm, time.monotonic())
+                        await ws.send_json(dict(type="final", result=result))
+                    else:
+                        raise invalid()
+                    await ws.close()
+                    return
+        except WebSocketDisconnect:
+            return
+        except Exception as exc:
+            if isinstance(exc, Fault):
+                fault = exc
+            elif isinstance(exc, (TimeoutError, ValueError, TypeError)):
+                fault = invalid()
+            else:
+                fault = Fault(500, "internal", "Gateway error.")
+            await ws.send_json(dict(type="error", error=fault.detail))
+            await ws.close(code=1011 if fault.status >= 500 else 1008)
+    return app
