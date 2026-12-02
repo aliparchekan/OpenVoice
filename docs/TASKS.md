@@ -96,3 +96,32 @@ Architecture we are testing (three layers):
 - **T10: Task execution through MCP.** The gateway (or the app) is an MCP client. Spoken commands ("remind me…", "email this to…") become MCP tool calls to Mac-local MCP servers (Reminders, Calendar, files, Shortcuts). Confirm before any action that sends something.
 - **T11: Full-duplex mode** (if D1 says yes). MiniCPM-o 4.5 through vLLM-Omni's `/v1/realtime`, on a GPU server, and through vllm-metal on Mac once it is good enough.
 - **T12: iOS and Android apps.** Built on T5's findings and the same contract.
+
+## T13: Best speech model to run locally (team request, 2 Dec)
+
+- **Owner:** Astra. Ali is building the backend; this task picks the model it serves.
+- **Question:** which speech-recognition model gives the best Chinese, English and mixed Chinese-English dictation running **locally on an Apple-silicon Mac**? A second, smaller question: which LLM is best for the polish step.
+- **Hard constraints** (a model failing one is out, or listed separately with what it would cost):
+  1. Runs on Ali's M1 Max (32 GB) alongside the polish LLM: about 8 GB or less for speech recognition.
+  2. Can be served by our backend: vLLM / vLLM-Omni through `vllm-metal`. A clearly better model that needs another runtime (MLX, ONNX, whisper.cpp, sherpa-onnx, FunASR) goes in a separate "needs another runtime" table, with the extra work it would cost.
+  3. Its licence allows use in an open-source product. Quote the licence and link the model card.
+- **Already measured; don't repeat** (`docs/results/T1.md`, `T2.md`, `T9.md`):
+  - Qwen3-ASR-0.6B: 154 ms, mixed MER 13.3%.
+  - Qwen3-ASR-1.7B: 276 ms, mixed 7.3%, 8.5 GB. **The model to beat.**
+  - Whisper large-v3-turbo: 671 ms, mixed 21.8%.
+  - Polish: Qwen3-4B-Instruct (4-bit), 204 ms.
+- **Step 1, desk research (shortlist of at most 6).** For each candidate, give: size, languages, licence, vLLM or vllm-metal support (yes, no, or how), streaming or partial-results support, context or hotword biasing, and published WER/CER on Chinese, English and code-switch sets (AISHELL-1/2, WenetSpeech, LibriSpeech, ASCEND or other code-switch data), with links. Start from the models Voxt ships (Qwen3-ASR 8/6/4-bit, Nemotron 3.5 ASR 0.6B, Parakeet TDT 0.6B v3, SenseVoice Small, Cohere Transcribe 03-2026, MOSS-Transcribe-Diarize, Whisper), the Hugging Face Open ASR Leaderboard, and recent Chinese releases. Every claim needs a source. Unverified numbers are marked as such.
+- **Step 2, measure the shortlist** on Ali's Mac with the existing harness (`spikes/t1_vllm_metal/run_mac.sh`, `bench.py`, `eval/score.py`), the same way T1 did, so the numbers compare:
+  - Accuracy per language, median and p90 latency, peak memory, cold start.
+  - 30 clips are too few to separate close models. Grow the set to about 100 per language from the same licensed sources (keep T3's rules: licence per clip, nothing over 1 MB per file, or a download script). Add 20 clips heavy in names and jargon.
+  - Re-run Qwen3-ASR-1.7B on the bigger set as the baseline.
+  - For models with context biasing (Qwen3-ASR), also run with the dictionary terms passed in.
+- **Step 3, polish LLM (smaller).** Compare 2–3 small instruct models against Qwen3-4B-Instruct (4-bit) with `gateway/prompts/evaluate.py` from T9: quality, and latency on the Mac.
+- **Disk and memory rules:** Ali's Mac has about 40 GB free. One model downloaded at a time, deleted after it is measured, unless it is the winner. Stop every server you start. Don't stop servers you didn't start.
+- **Output:** `docs/results/T13.md` with:
+  - a recommendation in the first three lines
+  - the comparison table
+  - the "needs another runtime" table
+  - what you did not test
+  
+  Scripts and results go in `spikes/t13_models/`. One PR, branch `task/T13-local-models`.
