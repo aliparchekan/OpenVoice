@@ -30,6 +30,7 @@ class Options(Fields):
     language: str = Field(default="auto", pattern=r"^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$")
     output_language: str = Field(default="", pattern=r"^([a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*)?$")
     style: Literal["as_is", "casual", "neutral", "formal"] = "neutral"
+    speed: Literal["accurate", "fast"] = "accurate"  # fast: the 4-bit speech model, when the gateway has one
     instructions: str = Field(default="", max_length=2000)
     dictionary: list[Term] = Field(default_factory=list, max_length=500)
     context: Context = Field(default_factory=Context)

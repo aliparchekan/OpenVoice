@@ -25,6 +25,7 @@
   <div class="row">
     <label>Mode <select id="mode"><option value="polish">Dictate (clean up)</option><option value="transcribe">Transcribe only</option><option value="translate">Translate</option></select></label>
     <label>Into <select id="target"></select></label>
+    <label id="speedBox" hidden>Speech model <select id="speed"><option value="accurate">Accurate (full)</option><option value="fast">Fast (4-bit)</option></select></label>
     <button id="rec">Hold to talk</button>
     <button id="free">Start hands-free</button>
     <span class="meta" id="freeState"></span>
@@ -58,7 +59,9 @@ fetch("/v1/capabilities").then(r => r.json()).then(c => {
   for (const sel of [$("target"), $("target2")]) {
     for (const code of c.output_languages || []) sel.add(new Option(code, code, false, code === "en"));
   }
-  $("speak").disabled = !(c.speak && c.speak.available);
+  const speakSection = $("speak").closest("section");  // hide speech output when the gateway has no TTS
+  speakSection.hidden = speakSection.previousElementSibling.hidden = !(c.speak && c.speak.available);
+  $("speedBox").hidden = !(c.speeds || []).includes("fast");
 });
 fetch("/v1/health").then(r => r.json()).then(h => {
   $("health").textContent = "Backends: " + Object.entries(h.backends).map(([k, v]) => `${k} ${v.ok ? "ok" : "DOWN"}`).join(" · ");
@@ -76,6 +79,7 @@ async function start() {
 function stop() { if (recorder && recorder.state === "recording") recorder.stop(); $("rec").classList.remove("rec"); $("rec").textContent = "Hold to talk"; }
 async function send(blob, box = $("dictOut")) {
   const mode = $("mode").value, opts = { mode };
+  if (!$("speedBox").hidden) opts.speed = $("speed").value;
   if (mode === "translate") opts.output_language = $("target").value;
   const form = new FormData(); form.append("audio", blob, "speech.webm"); form.append("options", JSON.stringify(opts));
   box.textContent = "Working…";

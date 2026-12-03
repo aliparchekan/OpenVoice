@@ -119,6 +119,10 @@ def create_app(transport=None):
             for k, port in (("asr", 8100), ("llm", 8101))}
     models = {"asr": os.getenv("OPENVOICE_ASR_MODEL", "Qwen/Qwen3-ASR-1.7B"),
               "llm": os.getenv("OPENVOICE_LLM_MODEL", "Qwen/Qwen3-4B-Instruct-2507")}
+    # Optional faster speech model, chosen per request with speed="fast" (e.g. a 4-bit Qwen3-ASR, T17).
+    if os.getenv("OPENVOICE_ASR_FAST_URL"):
+        urls["asr_fast"] = os.environ["OPENVOICE_ASR_FAST_URL"].rstrip("/")
+        models["asr_fast"] = os.getenv("OPENVOICE_ASR_FAST_MODEL", "Qwen3-ASR-1.7B-4bit")
     # Translation model (e.g. tencent/Hy-MT2-7B); defaults to the polish LLM so translate works with one LLM.
     urls["mt"] = os.getenv("OPENVOICE_MT_URL", urls["llm"]).rstrip("/")
     models["mt"] = os.getenv("OPENVOICE_MT_MODEL", models["llm"])
@@ -204,6 +208,8 @@ def create_app(transport=None):
                 return False
         asr, llm = await asyncio.gather(probe("asr"), probe("llm"))
         backends = {k: dict(ok=ok, model=models[k]) for k, ok in (("asr", asr), ("llm", llm))}
+        if "asr_fast" in urls:
+            backends["asr_fast"] = dict(ok=await probe("asr_fast"), model=models["asr_fast"])
         if (urls["mt"], models["mt"]) != (urls["llm"], models["llm"]):
             backends["mt"] = dict(ok=await probe("mt"), model=models["mt"])
         if duplex_url:
@@ -214,6 +220,7 @@ def create_app(transport=None):
     async def capabilities(request: Request):
         auth(request)
         return dict(contract="0.3", modes=["transcribe", "polish", "translate"],
+                    speeds=["accurate", "fast"] if "asr_fast" in urls else ["accurate"],
                     output_languages=sorted(prompts.LANGUAGES), speak=dict(available=bool(tts_url)), languages=["auto", "en", "zh"],
                     streaming=dict(available=True, partials=False), max_audio_seconds=limit,
                     max_dictionary_terms=500, audio_formats=["wav", "pcm_s16le", "m4a", "webm", "mp3"],
@@ -235,19 +242,22 @@ def create_app(transport=None):
             return None, "translate_failed"
 
     async def process(opts, pcm, start, decode_ms):
+        if opts.speed == "fast" and "asr_fast" not in urls:
+            raise Fault(400, "unsupported_option", "This gateway has no fast speech model.")
         warnings = []
         raw, text, language = "", "", opts.language
         timings = dict(decode=decode_ms, asr=0, polish=0)
-        used = {"asr": models["asr"]}
+        asr = "asr_fast" if opts.speed == "fast" else "asr"
+        used = {"asr": models[asr]}
         if pcm and pcm.count(0) != len(pcm):
             t = time.monotonic()
-            data = {"model": models["asr"]}
+            data = {"model": models[asr]}
             if opts.language != "auto":
                 data["language"] = opts.language
             if opts.dictionary:
                 data["prompt"] = ", ".join(item.term for item in opts.dictionary)
             try:
-                r = await app.state.client.post(urls["asr"] + "/v1/audio/transcriptions", data=data,
+                r = await app.state.client.post(urls[asr] + "/v1/audio/transcriptions", data=data,
                                                 files={"file": ("audio.wav", wav(pcm), "audio/wav")})
                 if r.status_code == 503:
                     raise Fault(503, "backend_unavailable", "Recognizer is unavailable.")

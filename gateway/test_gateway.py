@@ -318,3 +318,23 @@ def test_clean_transcript_skips_the_model(backend, monkeypatch):
     with TestClient(create_app(httpx.MockTransport(serve)), base_url="http://127.0.0.1") as c:
         body = post(c).json()
     assert body["text"] == body["raw"] == "See you at three." and body["warnings"] == ["polish_not_needed"]
+
+
+
+# --- speed switch: accurate (default) or fast speech model (T17) ---
+
+def test_speed_switch_picks_the_fast_model(backend, monkeypatch):
+    monkeypatch.setenv("OPENVOICE_ASR_FAST_URL", "http://fast")
+    with connect(backend) as c:
+        assert c.get("/v1/capabilities").json()["speeds"] == ["accurate", "fast"]
+        body = post(c, {"speed": "fast", "mode": "transcribe"}).json()
+        asr_calls = [r for r in backend[1] if r.url.path.endswith("transcriptions")]
+        assert asr_calls[-1].url.host == "fast" and body["models"]["asr"] == "Qwen3-ASR-1.7B-4bit"
+        post(c, {"mode": "transcribe"})
+        assert [r for r in backend[1] if r.url.path.endswith("transcriptions")][-1].url.host == "127.0.0.1"
+
+
+def test_fast_without_a_fast_model_is_rejected(backend):
+    with connect(backend) as c:
+        assert c.get("/v1/capabilities").json()["speeds"] == ["accurate"]
+        assert post(c, {"speed": "fast"}).json()["error"]["code"] == "unsupported_option"

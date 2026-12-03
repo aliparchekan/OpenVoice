@@ -4,7 +4,7 @@ Everything runs on this Mac (no cloud, no GPU server). About 8 minutes.
 
 ## Before (10 min ahead)
 
-1. `GW_PY=<gateway venv>/bin/python scripts/demo_up.sh`. It starts or confirms every model and the gateway, then prints health. Every backend should say `ok`.
+1. `scripts/demo_up.sh` (stage 1: both speech models, clean-up/translation, gateway). Add `WITH_STAGE2=1` for TTS and Haru. It starts or confirms every model and the gateway, then prints health. Every backend should say `ok`.
 2. Open **http://127.0.0.1:8765/demo** in Chrome and allow the microphone. Press *Translate* and *Speak* once each to warm the models: the first call is slower.
 3. Close memory-heavy apps on the Mac. The local models need about 10 GB, and swap was nearly full during testing.
 4. Wired network or a strong signal. Full-duplex is sensitive to the link to the GN100 (see `docs/results/T11.md`).
@@ -16,6 +16,7 @@ Everything runs on this Mac (no cloud, no GPU server). About 8 minutes.
 | 1 | **Architecture slide**: thin apps → one gateway → vLLM-Omni models | One API for every app (Mac, iOS, Android, web); models are swappable by config, all local | – |
 | 2 | **Dictation on the Mac**: in Notes, hold **right Option**, say "Um, so tomorrow we review the WorkSwarm demo at three, then lunch", release | Speech to clean text at the cursor in about 0.5 s, all on the Mac (Qwen3-ASR-1.7B + Qwen3-4B) | Demo page, *Dictate* mode |
 | 2b | **Hands-free dictation**: demo page, *Start hands-free*, then just talk; pause between sentences | No button to hold: each sentence is detected and sent on its own while it keeps listening | Hold to talk |
+| 2c | **Speed switch**: on the demo page set *Speech model* to *Fast (4-bit)* and dictate the same sentence again | About 215 ms instead of about 320 ms; slightly more errors on mixed Chinese-English (8.5% vs 7.3% here) | Leave it on *Accurate* |
 | 3 | **Mixed Chinese-English**: "我们明天 meeting 改到三点半" | Mixed speech is the hard case: 8% error vs 24% for Whisper on 320 clips (T13) | Same, on the page |
 | 4 | **Translate speech**: page, mode *Translate*, into `en`, hold to talk in Chinese | Raw transcript plus translation; questions stay questions; names kept | *Text → translation* box (pre-filled) |
 | 5 | **Translate text** into `ja` or `ko` | 35 target languages; Hy-MT2-7B on the Mac, about 0.4 s; swappable by config | – |
