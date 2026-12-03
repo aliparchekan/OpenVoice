@@ -59,6 +59,19 @@ def wav(pcm):
 
 
 async def decode(source, seconds):
+    # Fast path: the contract's preferred format (PCM16, 16 kHz, mono WAV) needs no ffmpeg (~35 ms saved).
+    cap = seconds * 32000 + 65536
+    data = await source.read(cap + 1)
+    try:
+        with wave.open(io.BytesIO(data)) as stream:
+            if stream.getparams()[:3] == (1, 2, 16000) and stream.getcomptype() == "NONE":
+                pcm = stream.readframes(stream.getnframes())
+                if len(data) > cap or len(pcm) > seconds * 32000:
+                    raise Fault(413, "audio_too_long", "Audio exceeds the configured duration.")
+                return pcm
+    except (wave.Error, EOFError):
+        pass
+    await source.seek(0)
     # Only pipe input is permitted, including for nested FFmpeg protocols.
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "pipe",
@@ -257,7 +270,9 @@ def create_app(transport=None):
             if language == "auto":
                 warnings.append("language_uncertain")
         text = raw
-        if opts.mode == "polish" and raw:
+        if opts.mode == "polish" and raw and not prompts.needs_polish(raw, opts):
+            warnings.append("polish_not_needed")  # nothing for the model to fix: skip ~190 ms
+        elif opts.mode == "polish" and raw:
             t = time.monotonic()
             used["llm"] = models["llm"]
             try:

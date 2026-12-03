@@ -14,6 +14,26 @@ QUESTION = re.compile(
     r"[?？]|[吗嗎么麼呢]|什么|為什麼|怎么|怎樣|如何|是不是|会不会|會不會", re.I)
 
 
+# Fillers and stutters the clean-up model removes. Qwen3-ASR already punctuates and capitalises, so an
+# utterance with none of these is sent as recognised and the model is skipped (~190 ms, T17).
+DISFLUENCY = re.compile(
+    r"\b(?:um+|uh+|ah+|erm+|hmm+|you know|i mean)\b|[呃嗯额唉诶欸]|那个|就是说|(?:^|[，,。])\s*就是"
+    r"|\b(\w+(?:\W+\w+){0,2})\W+\1\b"  # repeated 1-3 words: "I I", "I don't, I don't"
+    r"|([\u4e00-\u9fff]{1,3})\2"            # repeated Han run: 专业专业, 的的 (also 谢谢: polish just runs)
+    r"|([\u4e00-\u9fff]{2,4})[，,]\s*\3",    # repeated across a comma: 我这个，我这个
+    re.I)
+
+
+def needs_polish(raw, options):
+    """False when the clean-up model would only copy the transcript."""
+    if options.style != "neutral" or options.instructions:
+        return True
+    lowered = raw.casefold()
+    if any(a and a.casefold() in lowered for e in options.dictionary for a in e.aliases):
+        return True
+    return bool(DISFLUENCY.search(raw))
+
+
 def messages(raw, options):
     hints = options.model_dump(include={"style", "instructions", "dictionary", "context"}, exclude_unset=True)
     policy = POLICY.read_text(encoding="utf-8") if POLICY.is_file() else BASE

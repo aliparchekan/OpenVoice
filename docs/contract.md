@@ -67,7 +67,7 @@ Machine-readable form of the HTTP part: [`openapi.yaml`](openapi.yaml). The WebS
 ```
 
 - `text` is what the app inserts. `raw` is the recognizer's output, kept for history and retry.
-- `warnings` values: `polish_failed` (`text` equals `raw`), `translate_failed` (`text` equals `raw`), `polish_skipped_empty`, `dictionary_truncated`, `context_truncated`, `language_uncertain`.
+- `warnings` values: `polish_failed` (`text` equals `raw`), `polish_not_needed` (the transcript had no fillers, repeats or dictionary aliases, so the clean-up model was skipped and `text` equals `raw`), `translate_failed` (`text` equals `raw`), `polish_skipped_empty`, `dictionary_truncated`, `context_truncated`, `language_uncertain`.
 - `timings_ms` is measured on the gateway. Apps add their own upload and insert times for end-to-end numbers.
 - An empty recording gives `200` with `text: ""` and `raw: ""`, never an error.
 

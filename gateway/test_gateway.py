@@ -23,7 +23,7 @@ def backend(monkeypatch):
                 raise httpx.ConnectError("offline")
             if b"broken" in body:
                 return httpx.Response(500)
-            return httpx.Response(200, json={"text": "language English<asr_text>hi there"})
+            return httpx.Response(200, json={"text": "language English<asr_text>um hi there"})
         if req.url.path == "/health":
             return httpx.Response(200)
         if req.url.path == "/v1/audio/speech":
@@ -51,13 +51,13 @@ def test_http_and_retry(backend):
         opts = {"request_id": "abc", "dictionary": [{"term": "OpenVoice", "aliases": ["open voice"]}],
                 "context": {"app_name": "Notes"}, "language": "en"}
         result = post(c, opts).json()
-        assert (result["text"], result["raw"], result["language"]) == ("Hi there.", "hi there", "en")
+        assert (result["text"], result["raw"], result["language"]) == ("Hi there.", "um hi there", "en")
         assert result["warnings"] == []
         asr, llm = backend[1][-2:]
         assert b"OpenVoice" in asr.content and b"Notes" in llm.content and b"open voice" in llm.content
         assert post(c, opts, b"").json() == result
         assert len(backend[1]) == 4
-        assert post(c, {"mode": "transcribe"}).json()["text"] == "hi there"
+        assert post(c, {"mode": "transcribe"}).json()["text"] == "um hi there"
         result = post(c, {"instructions": "fail-polish"}).json()
         assert result["text"] == result["raw"] and result["warnings"] == ["polish_failed"]
 
@@ -130,7 +130,7 @@ def test_auth(backend, monkeypatch):
 
 
 def test_recorded_answer_falls_back(backend):
-    raw = "What's your major and your hobbies?"
+    raw = "Um, what's your major and your hobbies?"  # a filler, so the model is called and the guard is tested
     def reply(req):
         if req.url.path.endswith("transcriptions"):
             return httpx.Response(200, json={"text": raw, "language": "en"})
@@ -228,10 +228,10 @@ def test_dictate_translate_returns_translation_and_keeps_source(backend):
         r = post(c, {"mode": "translate", "output_language": "zh"})
     assert r.status_code == 200
     body = r.json()
-    assert body["raw"] == "hi there" and body["text"] == "Hi there." and body["models"]["mt"]
+    assert body["raw"] == "um hi there" and body["text"] == "Hi there." and body["models"]["mt"]
     assert "translate" in body["timings_ms"] and body["warnings"] == []
     prompt = json.loads(backend[1][-1].read())["messages"][0]["content"]
-    assert "into Simplified Chinese" in prompt and prompt.endswith(":hi there")
+    assert "into Simplified Chinese" in prompt and prompt.endswith(":um hi there")
 
 
 def test_translate_needs_supported_language_and_only_in_translate_mode(backend):
@@ -244,7 +244,7 @@ def test_translate_needs_supported_language_and_only_in_translate_mode(backend):
 def test_translate_failure_keeps_the_transcript(backend):
     with connect(backend) as c:
         r = post(c, {"mode": "translate", "output_language": "en", "dictionary": [{"term": "fail-polish"}]})
-    assert r.json()["text"] == "hi there" and "translate_failed" in r.json()["warnings"]
+    assert r.json()["text"] == "um hi there" and "translate_failed" in r.json()["warnings"]
 
 
 def test_translate_text_endpoint(backend):
@@ -292,3 +292,29 @@ def test_vllm_omni_paths_alias_converse(backend, duplex):
             ws.send_text(json.dumps({"type": "ping"}))
             assert ws.receive_json()["type"] == "echo"
         assert c.get("/health").status_code == 200
+
+
+
+# --- clean-up gate: skip the model when the transcript has nothing to fix (T17) ---
+
+def test_needs_polish_gate():
+    from .options import Options
+    from .prompts import needs_polish
+    o = Options()
+    assert not needs_polish("What's your major and your hobbies?", o)
+    assert not needs_polish("我想做 robotics 相关的事情。", o)
+    for raw in ["Um. Actually, I found a job.", "I I think so", "And I don't, I don't do it.", "呃，更具有一点。",
+                "我们专业专业课", "我这个，我这个车", "那个你们那个专业的", "就是很多人"]:
+        assert needs_polish(raw, o), raw
+    assert needs_polish("clean text", Options(style="formal"))
+    assert needs_polish("call work swarm now", Options(dictionary=[{"term": "WorkSwarm", "aliases": ["work swarm"]}]))
+
+
+def test_clean_transcript_skips_the_model(backend, monkeypatch):
+    def serve(req):
+        if req.url.path == "/v1/audio/transcriptions":
+            return httpx.Response(200, json={"text": "language English<asr_text>See you at three."})
+        raise AssertionError("the clean-up model must not be called")
+    with TestClient(create_app(httpx.MockTransport(serve)), base_url="http://127.0.0.1") as c:
+        body = post(c).json()
+    assert body["text"] == body["raw"] == "See you at three." and body["warnings"] == ["polish_not_needed"]
