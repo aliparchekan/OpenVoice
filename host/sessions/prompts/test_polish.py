@@ -26,6 +26,7 @@ def test_questions_remain_dictation(raw, clean, answer):
 @pytest.mark.parametrize("answer,clean", [
     ('当然可以，以下是一个简洁得体的回复，你可以直接发送：\n\n"好的，我们把会议改到周五。"', "好的，我们把会议改到周五。"),
     ("Sure, here's a reply:\n\nCount me in for Friday.", "Count me in for Friday."),
+    ("可以，我来帮你写个回复：\n\n会议改到周五。", "会议改到周五。"),
     ("1. Boil water.  \n2. Add tea.", "1. Boil water.\n2. Add tea."),
     ("好的，会议改到周五。", "好的，会议改到周五。"),          # no colon line: an answer, kept
     ("Here is why: it rains.", "Here is why: it rains."),  # colon but no line break: kept

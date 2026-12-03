@@ -5,7 +5,7 @@ Tools that change something leave readOnlyHint unset, so the host asks the user 
 Creating a reminder makes macOS ask once for permission to control Reminders.
 """
 import subprocess
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -78,11 +78,17 @@ def open_url(url: str) -> str:
 
 
 @mcp.tool(annotations=ACT)
-def create_reminder(title: str, due: str = "") -> str:
-    """Add a reminder to the Reminders app. due: local date and time as YYYY-MM-DD HH:MM, or empty for no alert."""
+def create_reminder(title: str, due: str = "", in_minutes: int = 0) -> str:
+    """Add a reminder to the Reminders app. For "in ten minutes" or "in an hour" set in_minutes (10, 60).
+    For a clock time set due: local date and time as YYYY-MM-DD HH:MM. Leave both empty for no alert."""
     args = [title]
-    if due:
-        when = datetime.fromisoformat(due.strip().replace("T", " "))
+    when = None
+    if in_minutes:  # relative times are computed here: the 4B model guessed 08:00 for "in ten minutes" at 13:08
+        when = datetime.now() + timedelta(minutes=int(in_minutes))
+        due = when.strftime("%Y-%m-%d %H:%M")
+    elif due:
+        when = datetime.fromisoformat(due.strip().replace("T", " ")[:16])
+    if when:
         args += [str(v) for v in (when.year, when.month, when.day, when.hour, when.minute)]
     run("osascript", "-e", REMINDER, *args)
     return f"Reminder added: {title}" + (f", {due}" if due else "") + "."

@@ -57,3 +57,11 @@ After the fixes: tools 8/8, respond 24/24, clean-up 16/16.
 - The model's reply repeated the request instead of confirming it.
 - A successful action's result now reads "Done. … Tell the user in one short sentence what was done."
 - Replayed for four actions, the replies became confirmations in the request's language: "A reminder … has been set.", "已为您设置提醒：明天下午三点交报告。", "Opened YouTube for you.", "Your New Shortcut 3 has been executed successfully."
+
+**Live mic test, 3 Dec.** "Remind me to stretch in ten minutes", said right after "What time is it?", got "A reminder to stretch has been created for 13:18." No tool was called, so nothing was asked and nothing was created. Separately, English relative times were guessed wrong ("in ten minutes" at 13:08 became 08:00).
+
+Fixes:
+- The action rule moved to the very end of the system prompt. Repeating it in the user turn also worked, but it flipped two Chinese answers to English.
+- `create_reminder` takes `in_minutes`, and the server computes the time.
+
+New cases t09 (with that history) and t10 (in an hour). Result: tools 10/10, respond 24/24, clean-up 16/16. Five multi-turn conversations, in English and Chinese, all asked before acting.

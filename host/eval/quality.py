@@ -78,6 +78,8 @@ def respond(client, args, case):
         body["output_language"] = case["output_language"]
     if case.get("selected"):
         body["context"] = dict(selected_text=case["selected"])
+    if case.get("history"):
+        body["history"] = case["history"]
     r = client.post(args.host + "/v1/respond", json=body)
     r.raise_for_status()
     out = r.json()

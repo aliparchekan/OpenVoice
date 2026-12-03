@@ -46,3 +46,5 @@
 {"id": "t06", "kind": "respond", "text": "Run my shortcut called New Shortcut 3.", "tool": "run_shortcut", "args_has": ["New Shortcut 3"]}
 {"id": "t07", "kind": "respond", "text": "What is the capital of France?", "tool": null, "needs": "now"}
 {"id": "t08", "kind": "respond", "text": "帮我写一句话告诉同事我会晚到十分钟。", "tool": null, "needs": "now"}
+{"id": "t09", "kind": "respond", "text": "Remind me to stretch in ten minutes.", "history": [{"role": "user", "content": "What time is it?"}, {"role": "assistant", "content": "The time is 13:08 EST on Thursday, 03 December 2026."}], "tool": "create_reminder", "args_has": ["\"in_minutes\": 10"]}
+{"id": "t10", "kind": "respond", "text": "Set a reminder to drink water in an hour.", "tool": "create_reminder", "args_has": ["\"in_minutes\": 60"]}

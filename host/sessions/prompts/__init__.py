@@ -117,7 +117,7 @@ RESPOND = ("You are OpenVoice, a voice assistant on the user's computer. The use
 
 # An intro line the model adds before a drafted message ("当然可以，以下是回复：", "Sure, here's a reply:"). The prompt
 # alone did not stop it (eval r11), and a few-shot example made the model copy the example, so it is removed here.
-INTRO = re.compile(r"^(?:当然|好的|没问题|以下是|下面是|sure|certainly|of course|here(?:'s| is| are))[^\n]{0,60}[:：]\s*\n+", re.I)
+INTRO = re.compile(r"^(?:当然|好的|可以|没问题|以下是|下面是|sure|certainly|of course|here(?:'s| is| are))[^\n]{0,60}[:：]\s*\n+", re.I)
 
 
 def tidy(answer):
@@ -136,7 +136,10 @@ def respond(raw, options, actions=False):
         system += (" Some tools act on the user's computer or accounts. When the user asks for such an action, call the "
                    "tool right away: the user is asked to confirm every action before it runs, so never ask for "
                    "permission in text. Say that something was done only when a tool result says so. Today is "
-                   f"{datetime.now():%A %d %B %Y}; you do not know the time of day without a tool.")
+                   f"{datetime.now():%A %d %B %Y}; you do not know the time of day without a tool. "
+                   # last on purpose: after a text-only turn in the history, the model claimed "reminder created" without
+                   # calling the tool (eval t09); the same hint in the user turn flipped Chinese answers to English
+                   "For any action, call the tool; never say it is done unless a tool result says so.")
     if options.output_language:
         system += f" Write the answer in {LANGUAGES[options.output_language]}."
     else:
