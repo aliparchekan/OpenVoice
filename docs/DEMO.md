@@ -21,6 +21,7 @@ Everything runs on this Mac (no cloud, no GPU server). About 8 minutes.
 | 4 | **Translate speech**: page, mode *Translate*, into `en`, hold to talk in Chinese | Raw transcript plus translation; questions stay questions; names kept | *Text → translation* box (pre-filled) |
 | 5 | **Translate text** into `ja` or `ko` | 35 target languages; Hy-MT2-7B on the Mac, about 0.4 s; swappable by config | – |
 | 5b | **Respond (assistant)**: mode *Respond*, hold to talk: "How's the weather in Toronto? Answer in Chinese." Then put an email in the selected-text box and say "Reply to this, I'll be ten minutes late" | It answers and writes, not just transcribes; calls a weather tool on its own; about 1 s for plain answers, about 2 s with a lookup | "What is the capital of Japan?" (no tools) |
+| 5c | **Follow-up, live**: after an answer, say or type "Now in Chinese, and shorter" or "And tomorrow?" | The answer writes itself as you watch; follow-ups start in about 0.1 s because the conversation is cached | Type the follow-up in the box |
 | 6 | **Speech output** (stage 2): *Speak* with Voice Vivian or Ryan, Style "cheerful" | TTS from the same gateway, about 1.5 s to audio | Play `tts_excited_sample.wav` |
 | 7 | **Full-duplex** (stage 2): open http://127.0.0.1:8998 (English or 中文 voice is pre-selected), *Start conversation*, wait for Haru's greeting, ask a clear question, then **interrupt** while it answers | One local model listens and speaks at once (Haru-4B, 8-bit, on this Mac, 4× faster than real time) | Read results from `docs/results/T16.md` |
 

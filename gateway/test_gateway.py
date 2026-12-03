@@ -7,6 +7,15 @@ from fastapi.testclient import TestClient
 from .app import create_app, wav
 
 
+def sse_chat(content="", tool_calls=None):
+    """A streamed chat completion as vLLM sends it: content in pieces, then any tool calls, then [DONE]."""
+    chunks = [{"content": piece} for piece in (content.split(" ") if content else [])]
+    chunks = [{"content": c["content"] + (" " if i < len(chunks) - 1 else "")} for i, c in enumerate(chunks)]
+    chunks += [{"tool_calls": [dict(index=i, id=t["id"], function=t["function"])]} for i, t in enumerate(tool_calls or [])]
+    body = "".join(f"data: {json.dumps({'choices': [{'delta': d}]})}\n\n" for d in chunks) + "data: [DONE]\n\n"
+    return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+
 @pytest.fixture
 def backend(monkeypatch):
     for k in ("HOST", "TOKEN", "ASR_MODEL", "LLM_MODEL"):
@@ -31,6 +40,8 @@ def backend(monkeypatch):
         assert req.url.path == "/v1/chat/completions"
         if b"fail-polish" in body:
             return httpx.Response(200, json={"choices": []})
+        if json.loads(body).get("stream"):
+            return sse_chat("Hi there.")
         return httpx.Response(200, json={"choices": [{"message": {"content": "Hi there."}}]})
     return httpx.MockTransport(serve), calls
 
@@ -355,10 +366,9 @@ def test_respond_calls_a_tool_then_answers(backend):
         msgs = json.loads(body)["messages"]
         seen.append(msgs)
         if msgs[-1]["role"] == "user":
-            return httpx.Response(200, json={"choices": [{"message": {"content": "", "tool_calls": [{"id": "c1", "type": "function",
-                "function": {"name": "get_weather", "arguments": "{\"location\": \"Toronto\"}"}}]}}]})
+            return sse_chat(tool_calls=[{"id": "c1", "function": {"name": "get_weather", "arguments": "{\"location\": \"Toronto\"}"}}])
         assert msgs[-1]["role"] == "tool" and "Sunny, 5°C" in msgs[-1]["content"]
-        return httpx.Response(200, json={"choices": [{"message": {"content": "多伦多现在晴，5°C。"}}]})
+        return sse_chat("多伦多现在晴，5°C。")
     with TestClient(create_app(httpx.MockTransport(serve)), base_url="http://127.0.0.1") as c:
         body = post(c, {"mode": "respond"}).json()
     assert body["text"] == "多伦多现在晴，5°C。" and body["raw"].startswith("How's the weather")
@@ -391,3 +401,56 @@ def test_web_search_reads_wikipedia_summaries():
         async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
             return await tools.run(client, "web_search", {"query": "F1 champion"})
     assert asyncio.run(go()) == "A: first\n\nB: second"
+
+
+
+# --- streaming answers and follow-ups (T19) ---
+
+def events(response):
+    """Parse a server-sent-event body into [(event, data)]."""
+    out = []
+    for block in response.text.strip().split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines())
+        out.append((lines["event"], json.loads(lines["data"])))
+    return out
+
+
+def test_respond_streams_transcript_then_answer_pieces(backend):
+    with connect(backend) as c:
+        r = c.post("/v1/dictate?stream=1", files={"audio": ("a.wav", wav(b"\1\0" * 1600))},
+                   data={"options": json.dumps({"mode": "respond"})})
+    assert r.headers["content-type"].startswith("text/event-stream")
+    ev = events(r)
+    assert ev[0] == ("transcript", {"raw": "um hi there", "language": "en"})
+    assert [d["text"] for k, d in ev if k == "delta"] == ["Hi ", "there."]
+    assert ev[-1][0] == "final" and ev[-1][1]["text"] == "Hi there."
+
+
+def test_streamed_tool_call_is_announced_then_answered(backend):
+    def serve(req):
+        body = req.read()
+        if req.url.host == "wttr.in":
+            return httpx.Response(200, json={"current_condition": [{"weatherDesc": [{"value": "Rain"}], "temp_C": "3",
+                "FeelsLikeC": "0", "humidity": "90", "windspeedKmph": "20"}], "weather": [{"mintempC": "1", "maxtempC": "4"}]})
+        msgs = json.loads(body)["messages"]
+        if msgs[-1]["role"] == "user":
+            return sse_chat(tool_calls=[{"id": "c1", "function": {"name": "get_weather", "arguments": "{\"location\": \"Oslo\"}"}}])
+        return sse_chat("Rainy, 3°C.")
+    with TestClient(create_app(httpx.MockTransport(serve)), base_url="http://127.0.0.1") as c:
+        ev = events(c.post("/v1/respond?stream=1", json={"text": "weather in Oslo?"}))
+    kinds = [k for k, _ in ev]
+    assert kinds[0] == "tool" and kinds[-1] == "final" and set(kinds[1:-1]) == {"delta"}
+    assert "".join(d["text"] for k, d in ev if k == "delta") == "Rainy, 3°C."
+    assert ev[0][1] == {"name": "get_weather", "arguments": {"location": "Oslo"}}
+    assert ev[-1][1]["text"] == "Rainy, 3°C." and ev[-1][1]["tool_calls"][0]["name"] == "get_weather"
+
+
+def test_follow_up_sends_the_conversation(backend):
+    history = [{"role": "user", "content": "Write a note saying I'm late."}, {"role": "assistant", "content": "I'm running late."}]
+    with connect(backend) as c:
+        r = c.post("/v1/respond", json={"text": "Now in Chinese.", "history": history})
+    assert r.status_code == 200 and r.json()["text"] == "Hi there."
+    sent = json.loads(backend[1][-1].read())["messages"]
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "user"] and sent[-1]["content"] == "Now in Chinese."
+    with connect(backend) as c:
+        assert c.post("/v1/respond", json={"text": "x", "history": [{"role": "tool", "content": "y"}]}).status_code == 400

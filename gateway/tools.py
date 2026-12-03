@@ -24,11 +24,16 @@ async def get_weather(client: httpx.AsyncClient, location: str) -> str:
     r = await client.get(f"https://wttr.in/{quote(location)}", params={"format": "j1"}, timeout=8)
     r.raise_for_status()
     d = r.json()
-    now, today = d["current_condition"][0], d["weather"][0]
+    now = d["current_condition"][0]
     area = d.get("nearest_area", [{}])[0].get("areaName", [{"value": location}])[0]["value"]
-    return (f"{area}: {now['weatherDesc'][0]['value']}, {now['temp_C']}°C (feels {now['FeelsLikeC']}°C), "
-            f"humidity {now['humidity']}%, wind {now['windspeedKmph']} km/h. "
-            f"Today {today['mintempC']}–{today['maxtempC']}°C.")
+    # Three days, so follow-ups like "and tomorrow?" are answered from data, not invented.
+    days = []
+    for label, day in zip(("Today", "Tomorrow", "Day after"), d["weather"]):
+        noon = (day.get("hourly") or [{}])[len(day.get("hourly") or []) // 2] if day.get("hourly") else {}
+        sky = noon.get("weatherDesc", [{}])[0].get("value", "")
+        days.append(f"{label} ({day.get('date', '')}): {day['mintempC']}–{day['maxtempC']}°C" + (f", {sky}" if sky else ""))
+    return (f"{area} now: {now['weatherDesc'][0]['value']}, {now['temp_C']}°C (feels {now['FeelsLikeC']}°C), "
+            f"humidity {now['humidity']}%, wind {now['windspeedKmph']} km/h. " + "; ".join(days) + ".")
 
 
 async def web_search(client: httpx.AsyncClient, query: str) -> str:

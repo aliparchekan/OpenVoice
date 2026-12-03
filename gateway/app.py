@@ -12,14 +12,14 @@ import httpx
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import WebSocketException
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 
 from . import prompts, tools
 from pathlib import Path
 
-from .options import Options, SpeakRequest, TranslateRequest
+from .options import Options, RespondRequest, SpeakRequest, TranslateRequest
 
 
 class Fault(Exception):
@@ -241,36 +241,54 @@ def create_app(transport=None):
         except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
             return None, "translate_failed"
 
-    async def respond(raw, opts):
+    async def respond(raw, opts, emit=None):
         """Voxt-style Ask/Rewrite: the LLM answers the spoken request, calling tools when it needs to.
+        The model is streamed: each piece of the answer is passed to `emit("delta", ...)` as it is written.
         Returns (text or None, tool calls made)."""
+        emit = emit or (lambda kind, data: asyncio.sleep(0))
         messages, calls = prompts.respond(raw, opts), []
         try:
             for _ in range(3):  # at most two tool rounds, then a final answer
-                r = await app.state.client.post(urls["llm"] + "/v1/chat/completions", json={
-                    "model": models["llm"], "messages": messages, "temperature": 0, "max_tokens": 400,
-                    "tools": tools.SPECS})
-                r.raise_for_status()
-                message = r.json()["choices"][0]["message"]
-                if not message.get("tool_calls"):
-                    answer = (message.get("content") or "").strip()
-                    return answer or None, calls
-                messages.append({"role": "assistant", "content": message.get("content") or "",
-                                 "tool_calls": message["tool_calls"]})
-                for call in message["tool_calls"]:
-                    t = time.monotonic()
+                text, pending = "", {}
+                async with app.state.client.stream("POST", urls["llm"] + "/v1/chat/completions", json={
+                        "model": models["llm"], "messages": messages, "temperature": 0, "max_tokens": 400,
+                        "tools": tools.SPECS, "stream": True}) as r:
+                    r.raise_for_status()
+                    async for line in r.aiter_lines():
+                        if not line.startswith("data: ") or line == "data: [DONE]":
+                            continue
+                        delta = json.loads(line[6:])["choices"][0].get("delta") or {}
+                        if delta.get("content"):
+                            # shortcut: drops Markdown bold the model still emits sometimes; a "*" split across pieces can slip through.
+                            delta["content"] = delta["content"].replace("**", "")
+                            text += delta["content"]
+                            if text.strip():  # hold back leading whitespace a tool call might follow
+                                await emit("delta", dict(text=delta["content"]))
+                        for part in delta.get("tool_calls") or []:
+                            call = pending.setdefault(part.get("index", 0), dict(id="", name="", arguments=""))
+                            call["id"] = part.get("id") or call["id"]
+                            call["name"] += (part.get("function") or {}).get("name") or ""
+                            call["arguments"] += (part.get("function") or {}).get("arguments") or ""
+                if not pending:
+                    return text.strip() or None, calls
+                messages.append({"role": "assistant", "content": text, "tool_calls": [
+                    {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
+                    for c in pending.values()]})
+                for c in pending.values():
                     try:
-                        args = json.loads(call["function"]["arguments"] or "{}")
+                        args = json.loads(c["arguments"] or "{}")
                     except ValueError:
                         args = {}
-                    result = await tools.run(app.state.client, call["function"]["name"], args)
-                    calls.append(dict(name=call["function"]["name"], arguments=args, ms=round((time.monotonic()-t)*1000)))
-                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                    await emit("tool", dict(name=c["name"], arguments=args))
+                    t = time.monotonic()
+                    result = await tools.run(app.state.client, c["name"], args)
+                    calls.append(dict(name=c["name"], arguments=args, ms=round((time.monotonic()-t)*1000)))
+                    messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
         except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
             pass
         return None, calls
 
-    async def process(opts, pcm, start, decode_ms):
+    async def process(opts, pcm, start, decode_ms, emit=None):
         if opts.speed == "fast" and "asr_fast" not in urls:
             raise Fault(400, "unsupported_option", "This gateway has no fast speech model.")
         warnings, extra = [], {}
@@ -306,6 +324,8 @@ def create_app(transport=None):
             except (httpx.HTTPStatusError, ValueError, KeyError, TypeError):
                 raise Fault(502, "asr_failed", "Recognizer returned an invalid response.") from None
             timings["asr"] = round((time.monotonic()-t)*1000)
+            if emit:
+                await emit("transcript", dict(raw=raw.strip(), language=language))
             if language == "auto":
                 warnings.append("language_uncertain")
         text = raw
@@ -331,7 +351,7 @@ def create_app(transport=None):
         if opts.mode == "respond" and raw:
             t = time.monotonic()
             used["llm"] = models["llm"]
-            text, calls = await respond(raw, opts)
+            text, calls = await respond(raw, opts, emit)
             if text is None:
                 text = ""
                 warnings.append("respond_failed")
@@ -414,10 +434,49 @@ def create_app(transport=None):
                 raise Fault(502, "tts_failed", "Text-to-speech returned an error.") from None
             return Response(r.content, media_type=r.headers.get("content-type", "audio/wav"))
 
+    def sse(work):
+        """Run `work(emit)` and stream its events as server-sent events; the last one is `final` or `error`."""
+        async def events():
+            queue = asyncio.Queue()
+            async def emit(kind, data):
+                await queue.put((kind, data))
+            async def run():
+                try:
+                    with slot():
+                        await emit("final", await work(emit))
+                except Fault as fault:
+                    await emit("error", fault.detail)
+                except Exception:
+                    await emit("error", Fault(500, "internal", "Gateway error.").detail)
+            task = asyncio.create_task(run())
+            try:
+                while True:
+                    kind, data = await queue.get()
+                    yield f"event: {kind}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+                    if kind in ("final", "error"):
+                        break
+            finally:
+                task.cancel()
+        return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
     @app.post("/v1/dictate")
-    async def dictate(request: Request):
+    async def dictate(request: Request, stream: bool = False):
         auth(request)
         start = time.monotonic()
+        if stream:
+            # The upload closes when the form does, so decode it now; recognition and the answer stream.
+            try:
+                async with request.form(max_files=1, max_fields=1) as form:
+                    audio = form.get("audio")
+                    if not isinstance(audio, UploadFile):
+                        raise invalid()
+                    opts = options(json.loads(form.get("options", "{}")))
+                    t = time.monotonic()
+                    pcm = b"" if audio.size == 0 else await decode(audio, limit)
+            except (ValueError, TypeError, HTTPException):
+                raise invalid() from None
+            decode_ms = round((time.monotonic()-t)*1000)
+            return sse(lambda emit: process(opts, pcm, start, decode_ms, emit))
         with slot():
             try:
                 async with request.form(max_files=1, max_fields=1) as form:
@@ -428,6 +487,27 @@ def create_app(transport=None):
                     return await finish(opts, audio, start)
             except (ValueError, TypeError, HTTPException):
                 raise invalid() from None
+
+    @app.post("/v1/respond")
+    async def respond_text(request: Request, stream: bool = False):
+        """Typed request or follow-up in respond mode: same answers and tools as speech, without audio."""
+        auth(request)
+        try:
+            req = RespondRequest.model_validate_json(await request.body())
+        except ValueError:
+            raise invalid() from None
+        opts = options(dict(mode="respond", request_id=req.request_id, output_language=req.output_language,
+                            history=[t.model_dump() for t in req.history], context=req.context.model_dump()))
+        async def work(emit=None):
+            start = time.monotonic()
+            text, calls = await respond(req.text, opts, emit)
+            return dict(request_id=opts.request_id, mode="respond", raw=req.text, text=text or "",
+                        warnings=[] if text else ["respond_failed"], tool_calls=calls,
+                        timings_ms=dict(respond=round((time.monotonic()-start)*1000)), models=dict(llm=models["llm"]))
+        if stream:
+            return sse(work)
+        with slot():
+            return await work()
 
     @app.websocket("/v1/dictate/stream")
     async def stream(ws: WebSocket):

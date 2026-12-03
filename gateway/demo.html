@@ -14,6 +14,8 @@
   .out { white-space: pre-wrap; margin-top: 10px; } .raw { color: #5b6475; } .meta { color: #5b6475; font-size: 14px; }
   .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .entry { border-top: 1px solid #e3e0d6; padding-top: 8px; margin-top: 8px; }
+  .turn { margin-top: 10px; white-space: pre-wrap; } .turn.you { color: #5b6475; } .turn.bot { color: #1d2433; }
+  .turn.note { color: #a34e0e; font-size: 14px; } .turn .meta { display: block; }
 </style>
 </head>
 <body>
@@ -32,6 +34,14 @@
   </div>
   <textarea id="selected" rows="2" placeholder="Optional for Respond: text to work on (like selecting text in an app), e.g. an email to reply to" hidden></textarea>
   <div class="out" id="dictOut" aria-live="polite"></div>
+  <div id="convo" hidden>
+    <div id="thread" aria-live="polite"></div>
+    <div class="row" style="margin-top:12px">
+      <input id="followText" placeholder="Type a follow-up, or just speak again" size="46" aria-label="Follow-up">
+      <button id="followSend">Send</button>
+      <button id="newConvo">New conversation</button>
+    </div>
+  </div>
 </section>
 
 <h2>Text → translation</h2>
@@ -79,7 +89,64 @@ async function start() {
   recorder.start(); $("rec").classList.add("rec"); $("rec").textContent = "Listening… release to send";
 }
 function stop() { if (recorder && recorder.state === "recording") recorder.stop(); $("rec").classList.remove("rec"); $("rec").textContent = "Hold to talk"; }
+// Respond mode: a conversation. Answers stream in as the model writes them; every turn is a follow-up
+// until "New conversation" (the earlier turns travel with each request as `history`).
+let history = [];
+function turn(cls, label, text) {
+  const d = document.createElement("div"); d.className = "turn " + cls;
+  if (label) d.append(Object.assign(document.createElement("b"), { textContent: label + ": " }));
+  const span = document.createElement("span"); span.textContent = text || ""; d.append(span);
+  $("thread").append(d); return span;
+}
+async function streamTurn(url, init, typed) {
+  const t0 = performance.now(), selected = $("selected").value.trim();
+  let first = null, out = null, note = null, you = typed ? turn("you", "You", typed) : null;
+  const r = await fetch(url, init);
+  if (!r.ok) { turn("note", "", "Error: " + await fail(r)); return; }
+  const reader = r.body.getReader(), dec = new TextDecoder(); let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read(); if (done) break;
+    buf += dec.decode(value, { stream: true });
+    for (let i; (i = buf.indexOf("\n\n")) >= 0; buf = buf.slice(i + 2)) {
+      const block = buf.slice(0, i), kind = /^event: (.*)$/m.exec(block)[1], data = JSON.parse(/^data: (.*)$/m.exec(block)[1]);
+      if (kind === "transcript") you = turn("you", "You", data.raw);
+      else if (kind === "tool") (note = note || turn("note", "", "")).textContent = `Looking up ${data.name.replace("_", " ")}: ${Object.values(data.arguments).join(", ")}…`;
+      else if (kind === "delta") { if (!out) { first = Math.round(performance.now() - t0); out = turn("bot", "OpenVoice", ""); } out.textContent += data.text; }
+      else if (kind === "error") turn("note", "", "Error: " + data.message);
+      else if (kind === "final") {
+        if (!out) out = turn("bot", "OpenVoice", data.text || "(no answer)");
+        const total = Math.round(performance.now() - t0), tools = (data.tool_calls || []).map(t => `${t.name} ${t.ms} ms`).join(", ");
+        out.parentElement.append(Object.assign(document.createElement("span"), { className: "meta",
+          textContent: `first words after ${first ?? total} ms · done in ${total} ms` + (tools ? ` · ${tools}` : "") }));
+        const asked = data.raw || typed;
+        history.push({ role: "user", content: selected && history.length === 0 ? `Request: ${asked}\n\nSelected text:\n${selected}` : asked });
+        history.push({ role: "assistant", content: data.text || "" });
+        history = history.slice(-20);
+      }
+    }
+  }
+}
+function respondOptions() {
+  const o = { mode: "respond", history };
+  if ($("target").value) o.output_language = $("target").value;
+  if (!history.length && $("selected").value.trim()) o.context = { selected_text: $("selected").value.trim() };
+  return o;
+}
+$("followSend").onclick = () => {
+  const text = $("followText").value.trim(); if (!text) return; $("followText").value = "";
+  const body = { text, ...respondOptions() }; delete body.mode;
+  streamTurn("/v1/respond?stream=1", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, text);
+};
+$("followText").addEventListener("keydown", e => { if (e.key === "Enter") $("followSend").click(); });
+$("newConvo").onclick = () => { history = []; $("thread").innerHTML = ""; };
+
 async function send(blob, box = $("dictOut")) {
+  if ($("mode").value === "respond") {
+    const opts = respondOptions(); if (!$("speedBox").hidden) opts.speed = $("speed").value;
+    const form = new FormData(); form.append("audio", blob, "speech.wav"); form.append("options", JSON.stringify(opts));
+    if (box !== $("dictOut")) box.remove();  // hands-free placeholder: the thread shows the turn instead
+    return streamTurn("/v1/dictate?stream=1", { method: "POST", body: form });
+  }
   const mode = $("mode").value, opts = { mode };
   if (!$("speedBox").hidden) opts.speed = $("speed").value;
   if (mode === "translate") opts.output_language = $("target").value || "en";
@@ -145,7 +212,11 @@ function stopFree() {
   $("free").textContent = "Start hands-free"; $("free").classList.remove("rec"); $("freeState").textContent = "";
 }
 $("free").onclick = () => free ? stopFree() : startFree();
-$("mode").onchange = () => { $("selected").hidden = $("mode").value !== "respond"; };
+$("mode").onchange = () => {
+  const respond = $("mode").value === "respond";
+  $("selected").hidden = $("convo").hidden = !respond; $("dictOut").hidden = respond;
+  $("target").value = respond ? "" : ($("target").value || "en");  // respond: answer in my language unless I pick one
+};
 
 for (const [down, up] of [["mousedown", "mouseup"], ["touchstart", "touchend"]]) {
   $("rec").addEventListener(down, e => { e.preventDefault(); start(); });

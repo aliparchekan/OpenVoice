@@ -67,7 +67,7 @@ Machine-readable form of the HTTP part: [`openapi.yaml`](openapi.yaml). The WebS
 ```
 
 - `text` is what the app inserts. `raw` is the recognizer's output, kept for history and retry.
-- `warnings` values: `polish_failed` (`text` equals `raw`), `polish_not_needed` (the transcript had no fillers, repeats or dictionary aliases, so the clean-up model was skipped and `text` equals `raw`), `translate_failed` (`text` equals `raw`), `polish_skipped_empty`, `dictionary_truncated`, `context_truncated`, `language_uncertain`.
+- `warnings` values: `polish_failed` (`text` equals `raw`), `polish_not_needed` (the transcript had no fillers, repeats or dictionary aliases, so the clean-up model was skipped and `text` equals `raw`), `translate_failed` (`text` equals `raw`), `respond_failed` (no answer; `text` is empty), `polish_skipped_empty`, `dictionary_truncated`, `context_truncated`, `language_uncertain`.
 - `timings_ms` is measured on the gateway. Apps add their own upload and insert times for end-to-end numbers.
 - An empty recording gives `200` with `text: ""` and `raw: ""`, never an error.
 
@@ -124,6 +124,22 @@ Apps read this at start and hide what is not available.
 - `options`: `DictateOptions` as a JSON string (optional; defaults apply).
 
 Response: `200 DictateResult`, or an error as above. This is the whole MVP: record until the hotkey is released, send, insert `text`.
+
+### Respond mode, streaming and follow-ups (contract 0.4)
+
+- **`mode: "respond"`** on `/v1/dictate`: the spoken request is answered or carried out (Voxt-style Ask/Rewrite).
+  - The model may call tools: weather, and a Wikipedia lookup.
+  - Options: `output_language` (optional reply language) and `context.selected_text` (text the request is about).
+  - The result adds `tool_calls: [{name, arguments, ms}]`. If no answer is produced, `text` is empty and the warning is `respond_failed`.
+- **`history`:** a list of `{role: "user"|"assistant", content}`, up to 20 turns. It carries the earlier conversation, so a request can be a follow-up ("now in Chinese", "shorter").
+- **`POST /v1/respond`:** a typed request or follow-up. JSON body `{text, history?, output_language?, context?, request_id?}`. Same result shape as `/v1/dictate`.
+- **Streaming:** add `?stream=1` to `/v1/dictate` or `/v1/respond`. The response is `text/event-stream` with these events, in order:
+  - `transcript` `{raw, language}`: speech only, right after recognition
+  - `tool` `{name, arguments}`: when a lookup starts
+  - `delta` `{text}`: pieces of the answer as they are written
+  - `final` `<result>`: the same object as the non-streaming response
+  
+  On failure the last event is `error` `{code, message, retryable}`. Every mode streams; only respond produces `delta` events.
 
 ### `POST /v1/translate` (contract 0.3)
 

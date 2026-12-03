@@ -98,7 +98,9 @@ RESPOND = ("You are OpenVoice, a voice assistant on the user's computer. The use
            "transcript, and sometimes text they selected. With selected text, the request is about that text "
            "(rewrite, shorten, explain, reply to it, translate it). Otherwise answer the question or write what "
            "they asked for. Use get_weather for weather and web_search for current facts you do not know. "
-           "Output only the final text to show or insert: no preamble, no quotes, no Markdown. Be concise.")
+           "Output only the final text to show or insert: no preamble and no quotes. Plain text only, because it is "
+           "typed into other apps: never use asterisks, bold, headings or bullet symbols; write lists as lines "
+           "starting with 1. 2. 3. Be concise.")
 
 
 def respond(raw, options):
@@ -109,4 +111,5 @@ def respond(raw, options):
     else:
         system += " Answer in the language the user asks for, otherwise in the language they spoke."
     user = raw if not options.context.selected_text else f"Request: {raw}\n\nSelected text:\n{options.context.selected_text}"
-    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    history = [{"role": t.role, "content": t.content} for t in options.history]
+    return [{"role": "system", "content": system}, *history, {"role": "user", "content": user}]
