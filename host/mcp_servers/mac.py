@@ -77,6 +77,23 @@ def open_url(url: str) -> str:
     return f"Opened {url}."
 
 
+def parse_due(due, now=None):
+    """A full local date-time, or a bare time ("15:00", "3 pm") meaning its next occurrence: the 4B model sends both."""
+    text, now = due.strip().replace("T", " "), now or datetime.now()
+    try:
+        return datetime.fromisoformat(text[:16])
+    except ValueError:
+        pass
+    for fmt in ("%H:%M", "%I:%M %p", "%I:%M%p", "%I %p", "%I%p"):
+        try:
+            t = datetime.strptime(text.upper(), fmt)
+        except ValueError:
+            continue
+        when = now.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
+        return when if when > now else when + timedelta(days=1)
+    raise ValueError(f"Could not read the time {due!r}; use YYYY-MM-DD HH:MM.")
+
+
 @mcp.tool(annotations=ACT)
 def create_reminder(title: str, due: str = "", in_minutes: int = 0) -> str:
     """Add a reminder to the Reminders app. For "in ten minutes" or "in an hour" set in_minutes (10, 60).
@@ -87,7 +104,7 @@ def create_reminder(title: str, due: str = "", in_minutes: int = 0) -> str:
         when = datetime.now() + timedelta(minutes=int(in_minutes))
         due = when.strftime("%Y-%m-%d %H:%M")
     elif due:
-        when = datetime.fromisoformat(due.strip().replace("T", " ")[:16])
+        when = parse_due(due)
     if when:
         args += [str(v) for v in (when.year, when.month, when.day, when.hour, when.minute)]
     run("osascript", "-e", REMINDER, *args)

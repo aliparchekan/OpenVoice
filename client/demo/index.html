@@ -30,6 +30,8 @@
     <label id="speedBox" hidden>Speech model <select id="speed"><option value="accurate">Accurate (full)</option><option value="fast">Fast (4-bit)</option></select></label>
     <button id="rec">Hold to talk</button>
     <button id="free">Start hands-free</button>
+    <label>Detector <select id="vadModel"><option value="silero">Silero VAD (model)</option><option value="level">Loudness (old, PR #2)</option></select></label>
+    <label>Pause to end <select id="endSilence"><option value="320">0.3 s</option><option value="512" selected>0.5 s</option><option value="800">0.8 s</option><option value="1200">1.2 s</option></select></label>
     <span class="meta" id="freeState"></span>
   </div>
   <textarea id="selected" rows="2" placeholder="Optional for Respond: text to work on (like selecting text in an app), e.g. an email to reply to" hidden></textarea>
@@ -185,7 +187,7 @@ async function startFree() {
   if (opts.mode === "translate") opts.output_language = $("target").value || "en";
   if (opts.mode === "respond") Object.assign(opts, respondOptions());
   const turns = {}, ended = {};
-  ws.onopen = () => ws.send(JSON.stringify({ type: "start", options: opts, audio: { encoding: "pcm_s16le", sample_rate: 16000, channels: 1 } }));
+  ws.onopen = () => ws.send(JSON.stringify({ type: "start", options: opts, vad: { model: $("vadModel").value, end_silence_ms: +$("endSilence").value }, audio: { encoding: "pcm_s16le", sample_rate: 16000, channels: 1 } }));
   ws.onmessage = m => {
     const e = JSON.parse(m.data), n = e.utterance, respond = opts.mode === "respond";
     if (e.type === "ready") { $("freeState").textContent = "Listening…"; return; }

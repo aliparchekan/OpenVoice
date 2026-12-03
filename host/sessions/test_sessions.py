@@ -415,8 +415,8 @@ class FakeVAD:
         return 0.9 if any(chunk) else 0.0
 
 
-def speak(ws, seconds_quiet_before=0.3, seconds_speech=1.0, seconds_quiet_after=0.8):
-    for seconds, sample in ((seconds_quiet_before, b"\0\0"), (seconds_speech, b"\1\0"), (seconds_quiet_after, b"\0\0")):
+def speak(ws, seconds_quiet_before=0.3, seconds_speech=1.0, seconds_quiet_after=0.8, voice=b"\1\0"):
+    for seconds, sample in ((seconds_quiet_before, b"\0\0"), (seconds_speech, voice), (seconds_quiet_after, b"\0\0")):
         for _ in range(int(seconds * 10)):
             ws.send_bytes(sample * 1600)  # 100 ms frames
 
@@ -460,6 +460,30 @@ def test_listen_respond_keeps_the_conversation(backend):
     chat = [json.loads(r.read()) for r in backend[1] if r.url.path == "/v1/chat/completions"]
     assert [m["role"] for m in chat[-1]["messages"]] == ["system", "user", "assistant", "user"]
     assert chat[-1]["messages"][2]["content"] == "Hi there."
+
+
+def test_level_vad_learns_the_room_and_flags_loud_chunks():
+    import numpy as np
+    from .vad import LevelVAD
+    vad, rng = LevelVAD(), np.random.default_rng(0)
+    quiet = lambda: rng.normal(0, 100, 512).astype("<i2").tobytes()
+    assert [vad(quiet()) for _ in range(20)] == [0.0] * 20
+    assert vad(rng.normal(0, 3000, 512).astype("<i2").tobytes()) == 1.0  # loud: speech or not, it counts
+
+
+def test_listen_level_vad_and_pause_are_chosen_per_session(backend):
+    with TestClient(create_app(backend[0], vad_factory=FakeVAD), base_url="http://127.0.0.1") as c, \
+            c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({"type": "start", "options": {"mode": "polish"}, "vad": {"model": "level", "end_silence_ms": 800},
+                      "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}})
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws, voice=b"\0\x30", seconds_quiet_after=1.0)  # loud square-ish signal, then 1 s of silence
+        assert listen_events(ws, "final")[-1]["result"]["text"] == "Hi there."
+    with TestClient(create_app(backend[0], vad_factory=FakeVAD), base_url="http://127.0.0.1") as c, \
+            c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({"type": "start", "vad": {"model": "webrtc"},
+                      "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}})
+        assert ws.receive_json()["error"]["code"] == "bad_request"
 
 
 def test_listen_rejects_bad_start(backend):
@@ -570,3 +594,15 @@ def test_mcp_results_tell_the_model_what_happened():
     run = lambda name: asyncio.run(m.call(name, {}))
     assert run("now") == "now ok"
     assert run("add").startswith("Done. add ok") and "did not work" in run("bad")
+
+
+def test_reminder_due_accepts_bare_times():
+    from datetime import datetime
+    from host.mcp_servers.mac import parse_due
+    now = datetime(2026, 12, 3, 14, 50)
+    assert parse_due("2026-12-03T15:00:00-05:00", now) == datetime(2026, 12, 3, 15, 0)
+    assert parse_due("15:00", now) == datetime(2026, 12, 3, 15, 0)
+    assert parse_due("3 pm", now) == parse_due("3:00 PM", now) == datetime(2026, 12, 3, 15, 0)
+    assert parse_due("9:30am", now) == datetime(2026, 12, 4, 9, 30)  # already past today: tomorrow
+    with pytest.raises(ValueError):
+        parse_due("later", now)

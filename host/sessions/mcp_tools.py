@@ -70,9 +70,11 @@ class MCPTools:
         try:
             result = await session.call_tool(tool, args)
         except Exception as exc:
+            log.warning("MCP %s.%s%s failed: %r", server, tool, args, exc)
             return f"The {tool} tool failed ({type(exc).__name__}). Tell the user it did not work."
         text = "\n".join(getattr(part, "text", "") or f"[{part.type}]" for part in result.content)
         if result.isError:
+            log.warning("MCP %s.%s%s returned an error: %s", server, tool, args, text[:300])
             return f"The {tool} tool reported an error: {text[:500]}. Tell the user it did not work."
         if action:  # a bare "Reminder added: ..." made Qwen3-4B repeat the user's request instead of confirming it
             return f"Done. {text[:RESULT_CHARS]} Tell the user in one short sentence what was done."

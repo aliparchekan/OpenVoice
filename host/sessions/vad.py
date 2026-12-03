@@ -35,6 +35,22 @@ class SileroVAD:
         return float(out[0, 0])
 
 
+class LevelVAD:
+    """The PR #2 demo page's loudness detector, for comparison: a chunk is speech when it is 3x louder than the
+    room's learned background level (and above a floor). Noise, typing and music count as speech too."""
+
+    def __init__(self, floor=0.015, ratio=3.0):
+        self.floor, self.ratio, self.noise = floor, ratio, 0.005
+
+    def __call__(self, chunk: bytes) -> float:
+        x = np.frombuffer(chunk, dtype="<i2").astype(np.float32) / 32768.0
+        rms = float(np.sqrt(np.mean(x * x)))
+        if rms < max(self.floor, self.noise * self.ratio):
+            self.noise = 0.95 * self.noise + 0.05 * rms  # learn the background from quiet chunks only
+            return 0.0
+        return 1.0
+
+
 @dataclass
 class Segmenter:
     """Speech probabilities in, utterances out. Times are in 32 ms chunks."""

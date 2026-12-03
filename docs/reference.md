@@ -165,7 +165,7 @@ Translate typed, pasted or selected text. JSON body `{"text": "...", "output_lan
 The client streams the microphone; the host finds utterances, shows live text, and processes each one.
 
 **Client → host:**
-1. `{"type": "start", "options": DictateOptions, "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}, "vad"?: {"end_silence_ms": 512, "partials": true}}`. `end_silence_ms` must be 200–2000.
+1. `{"type": "start", "options": DictateOptions, "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}, "vad"?: {"model": "silero", "end_silence_ms": 512, "partials": true}}`. `end_silence_ms` must be 200–2000; raise it (800–1200) if pauses such as "uh … " split a sentence. `model` is `silero` (default) or `level`, the old loudness detector, kept for comparison; `capabilities.listen.vad_models` lists them.
 2. Binary PCM frames of any length, continuously, silence included.
 3. `{"type": "reset"}` forgets the conversation (respond mode).
    - `{"type": "confirm", "id": "...", "approve": true}` answers a `confirm` event. Speaking works too: while an action waits, the next utterance is transcribed and checked for a yes or no (yes, okay, 好的, no, cancel, 算了…). The host sends it as `transcript` `{raw, answer: "yes"|"no"}`. Anything else declines the action and is handled as a new request.
@@ -183,6 +183,7 @@ The client streams the microphone; the host finds utterances, shows live text, a
 - speech starts after ~96 ms of speech; ~256 ms of audio from before the start is kept
 - it ends after `end_silence_ms` of quiet, or 30 s
 - noise, music and key clicks do not start an utterance
+- with `"model": "level"` a chunk counts as speech when it is 3× louder than the learned room level, so steady noise (hiss, a beep) does start one: in a test, 2 s of hiss became an empty utterance with `level` and nothing with `silero`
 
 In respond mode the session keeps the conversation (20 turns), so each utterance is a follow-up. `history` in `start` seeds it.
 

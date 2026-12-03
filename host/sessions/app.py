@@ -200,7 +200,7 @@ def create_app(transport=None, vad_factory=None, mcp=None):
     async def capabilities(request: Request):
         auth(request)
         return dict(contract="0.6", modes=["transcribe", "polish", "translate", "respond"],
-                    listen=dict(available=vad_module.MODEL.is_file(), vad="silero"),
+                    listen=dict(available=vad_module.MODEL.is_file(), vad="silero", vad_models=["silero", "level"]),
                     speeds=["accurate", "fast"] if "asr_fast" in urls else ["accurate"],
                     output_languages=sorted(prompts.LANGUAGES), tools=dict(enabled=tools_on, mcp=sorted(mcp_tools.tools)), languages=["auto", "en", "zh"],
                     streaming=dict(available=True, partials=False), max_audio_seconds=limit,
@@ -595,7 +595,10 @@ def create_app(transport=None, vad_factory=None, mcp=None):
                 if not isinstance(end_ms, int) or not 200 <= end_ms <= 2000:
                     raise invalid()
                 partials = tuning.get("partials", True) is not False
-                vad, seg = vad_factory(), vad_module.Segmenter(end_chunks=max(1, end_ms // 32))
+                if tuning.get("model", "silero") not in ("silero", "level"):
+                    raise invalid()
+                vad = vad_module.LevelVAD() if tuning.get("model") == "level" else vad_factory()
+                seg = vad_module.Segmenter(end_chunks=max(1, end_ms // 32))
                 history = list(opts.history)
                 partial_route = dict(speed="fast") if "asr_fast" in urls else {}
                 await send(dict(type="ready", request_id=opts.request_id))
