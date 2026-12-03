@@ -82,6 +82,18 @@ function stop() { if (recorder && recorder.state === "recording") recorder.stop(
 // Respond mode: a conversation. Answers stream in as the model writes them; every turn is a follow-up
 // until "New conversation" (the earlier turns travel with each request as `history`).
 let history = [];
+// An action an MCP tool wants to take: show it with Yes / No; the host waits (60 s, then no).
+function confirmAction(data, answer, spoken) {
+  const box = turn("note", "", `Allow ${data.label}? ${Object.entries(data.arguments).map(([k, v]) => `${k}: ${v}`).join(", ")}` +
+    (spoken ? "  (or say yes / no)" : "") + " ");
+  for (const [text, yes] of [["Yes", true], ["No", false]]) {
+    const b = Object.assign(document.createElement("button"), { textContent: text });
+    b.onclick = () => { answer(yes); box.querySelectorAll("button").forEach(x => x.disabled = true); };
+    box.append(b, " ");
+  }
+  return box;
+}
+
 function turn(cls, label, text) {
   const d = document.createElement("div"); d.className = "turn " + cls;
   if (label) d.append(Object.assign(document.createElement("b"), { textContent: label + ": " }));
@@ -100,6 +112,8 @@ async function streamTurn(url, init, typed) {
     for (let i; (i = buf.indexOf("\n\n")) >= 0; buf = buf.slice(i + 2)) {
       const block = buf.slice(0, i), kind = /^event: (.*)$/m.exec(block)[1], data = JSON.parse(/^data: (.*)$/m.exec(block)[1]);
       if (kind === "transcript") you = turn("you", "You", data.raw);
+      else if (kind === "confirm") confirmAction(data, approve => fetch("/v1/confirm", { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: data.id, approve }) }));
       else if (kind === "tool") (note = note || turn("note", "", "")).textContent = `Looking up ${data.name.replace("_", " ")}: ${Object.values(data.arguments).join(", ")}…`;
       else if (kind === "delta") { if (!out) { first = Math.round(performance.now() - t0); out = turn("bot", "OpenVoice", ""); } out.textContent += data.text; }
       else if (kind === "error") turn("note", "", "Error: " + data.message);
@@ -179,7 +193,9 @@ async function startFree() {
     else if (e.type === "partial") live(e.text);
     else if (e.type === "speech_end") { ended[n] = performance.now(); $("freeState").textContent = "Listening…"; }
     else if (e.type === "speech_dropped") live("");
+    else if (e.type === "transcript" && e.answer) { live(""); turn("you", "You", e.raw); }  // a spoken yes / no to a confirm
     else if (e.type === "transcript") { live(""); if (respond) turns[n] = { you: turn("you", "You", e.raw) }; }
+    else if (e.type === "confirm") confirmAction(e, approve => ws.send(JSON.stringify({ type: "confirm", id: e.id, approve })), true);
     else if (e.type === "tool" && respond) (turns[n].note = turns[n].note || turn("note", "", "")).textContent = `Looking up ${e.name.replace("_", " ")}: ${Object.values(e.arguments).join(", ")}…`;
     else if (e.type === "delta" && respond) { const t = turns[n]; if (!t.out) { t.first = Math.round(performance.now() - ended[n]); t.out = turn("bot", "OpenVoice", ""); } t.out.textContent += e.text; }
     else if (e.type === "error") turn("note", "", "Error: " + e.error.message);

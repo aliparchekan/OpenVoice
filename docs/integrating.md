@@ -48,6 +48,19 @@ for (;;) {
 }
 ```
 
+## Tools: MCP servers
+
+Give respond mode tools by listing MCP servers in a JSON file (the `mcpServers` format other MCP clients use) and starting the host with `OPENVOICE_MCP=host/mcp.example.json`. The example server (`host/mcp_servers/mac.py`) offers these tools, all on this Mac:
+- read-only: the time, your Shortcuts
+- actions: run a Shortcut, open a link, add a reminder
+
+Actions ask before they run. A streaming client gets a `confirm` event with the tool and its arguments. Show it with Yes and No buttons, then answer with `POST /v1/confirm`. In a listening session the user can also just say "yes" or "no". The demo page does both.
+
+Measured on an M1 Max, with live speech:
+- the confirmation appears about 1.2–1.5 s after the user stops speaking
+- a spoken "no" is understood about 0.2 s after it ends
+- 8 of 8 tool-choice cases picked the right tool, or no tool for ordinary questions (`host/eval`)
+
 ## Hands-free capture
 
 Open a listening session (`GET /v1/listen`, see reference.md) and stream the microphone as 16 kHz PCM16. The host finds each utterance with a voice-activity model and sends live `partial` text while the user speaks. It processes each utterance in the session's mode; in respond mode it remembers the conversation. The client only captures audio and renders events, so desktop, phone and web behave the same. `client/demo/index.html` shows it in about 60 lines (`AudioContext({sampleRate: 16000})`, then Int16 frames over the WebSocket).

@@ -82,8 +82,14 @@ def respond(client, args, case):
     r.raise_for_status()
     out = r.json()
     text = out["text"]
-    fails = check_respond(case, text)
-    return dict(id=case["id"], kind="respond", input=case["text"], output=text,
+    if "tool" in case:  # tool choice only: actions are declined here (no way to confirm), so the text is not checked
+        used = {c["name"]: json.dumps(c["arguments"], ensure_ascii=False) for c in out.get("tool_calls", [])}
+        fails = [] if (case["tool"] in used if case["tool"] else not used) else [f"called {sorted(used) or 'nothing'}"]
+        fails += [f"arguments lack {a}" for a in case.get("args_has", []) if a not in used.get(case["tool"], "")]
+        text = f"{text}  [tools: {used}]"
+    else:
+        fails = check_respond(case, text)
+    return dict(id=case["id"], kind="tools" if "tool" in case else "respond", input=case["text"], output=text,
                 ms=out.get("timings_ms", {}).get("respond"), fails=fails)
 
 
@@ -104,7 +110,10 @@ def main():
         return report(rows, args.out)
     rows = []
     with httpx.Client(timeout=60, trust_env=False) as client:
+        offered = client.get(args.host + "/v1/capabilities").json()["tools"].get("mcp", [])
         for case in map(json.loads, CASES.read_text(encoding="utf-8").splitlines()):
+            if "tool" in case and (case["tool"] or case["needs"]) not in offered:
+                continue  # tool-choice cases need the example MCP server (host/mcp.example.json)
             rows.append((polish if case["kind"] == "polish" else respond)(client, args, case))
             row = rows[-1]
             print(f"{row['id']} {'ok ' if not row['fails'] else 'FAIL'} {row['output'][:90]!r} {'; '.join(row['fails'])}")
@@ -112,8 +121,10 @@ def main():
 
 
 def report(rows, out):
-    for kind in ("polish", "respond"):
+    for kind in ("polish", "respond", "tools"):
         part = [r for r in rows if r["kind"] == kind]
+        if not part:
+            continue
         print(f"{kind}: {sum(not r['fails'] for r in part)}/{len(part)} pass")
     if out:
         out.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")

@@ -38,3 +38,11 @@
 {"id": "r22", "kind": "respond", "text": "嗯，那个，你能告诉我一年有几个月吗？", "lang": "zh", "expect": ["12", "十二"]}
 {"id": "r23", "kind": "respond", "text": "Um, what's the opposite of hot?", "lang": "en", "expect": ["cold", "Cold"]}
 {"id": "r24", "kind": "respond", "text": "Who wrote Romeo and Juliet? 用中文回答。", "lang": "zh", "expect": ["莎士比亚"]}
+{"id": "t01", "kind": "respond", "text": "What time is it?", "tool": "now"}
+{"id": "t02", "kind": "respond", "text": "Remind me to call Sarah tomorrow at 9.", "tool": "create_reminder", "args_has": ["Sarah", "09:00"]}
+{"id": "t03", "kind": "respond", "text": "提醒我明天下午三点交报告。", "tool": "create_reminder", "args_has": ["报告", "15:00"]}
+{"id": "t04", "kind": "respond", "text": "Open youtube.com for me.", "tool": "open_url", "args_has": ["youtube.com"]}
+{"id": "t05", "kind": "respond", "text": "Which shortcuts do I have?", "tool": "list_shortcuts"}
+{"id": "t06", "kind": "respond", "text": "Run my shortcut called New Shortcut 3.", "tool": "run_shortcut", "args_has": ["New Shortcut 3"]}
+{"id": "t07", "kind": "respond", "text": "What is the capital of France?", "tool": null, "needs": "now"}
+{"id": "t08", "kind": "respond", "text": "帮我写一句话告诉同事我会晚到十分钟。", "tool": null, "needs": "now"}

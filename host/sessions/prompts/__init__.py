@@ -2,6 +2,7 @@
 import json
 import re
 import unicodedata
+from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -128,9 +129,14 @@ def tidy(answer):
     return body or text
 
 
-def respond(raw, options):
-    """Messages for respond mode (Voxt-style Ask/Rewrite)."""
+def respond(raw, options, actions=False):
+    """Messages for respond mode (Voxt-style Ask/Rewrite). actions: tools that act on the user's computer are offered."""
     system = RESPOND
+    if actions:
+        system += (" Some tools act on the user's computer or accounts. When the user asks for such an action, call the "
+                   "tool right away: the user is asked to confirm every action before it runs, so never ask for "
+                   "permission in text. Say that something was done only when a tool result says so. Today is "
+                   f"{datetime.now():%A %d %B %Y}; you do not know the time of day without a tool.")
     if options.output_language:
         system += f" Write the answer in {LANGUAGES[options.output_language]}."
     else:
@@ -138,5 +144,45 @@ def respond(raw, options):
         spoken = "Chinese" if chinese(raw) else "the language they spoke"
         system += f" Answer in the language the user asks for, otherwise in {spoken}."
     user = raw if not options.context.selected_text else f"Request: {raw}\n\nSelected text:\n{options.context.selected_text}"
+    if options.output_language:  # repeated here: tool schemas follow the system prompt and drown it out (eval r13)
+        user += f"\n\n(Write the answer in {LANGUAGES[options.output_language]}.)"
     history = [{"role": t.role, "content": t.content} for t in options.history]
     return [{"role": "system", "content": system}, *history, {"role": "user", "content": user}]
+
+
+YES = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "please do", "yes please",
+       "好", "好的", "是", "是的", "可以", "对", "行", "确认", "确定", "嗯"}
+NO = {"no", "nope", "cancel", "stop", "dont", "don't", "no thanks", "never mind", "不", "不要", "不用", "取消", "算了", "别"}
+
+
+def yes_or_no(heard):
+    """A spoken answer to "confirm this action?": True, False, or None when it is something else."""
+    t = re.sub(r"[^\w\s']", "", heard.casefold()).strip()
+    t = re.sub(r"^(?:um|uh|呃)\s*", "", t)
+    if t in YES or re.fullmatch(r"(?:yes|yeah|sure|ok|okay)\b.{0,20}", t):
+        return True
+    if t in NO or re.fullmatch(r"(?:no|nope|cancel|don't)\b.{0,20}", t):
+        return False
+    return None
+
+
+def text_call(text, tools):
+    """A tool call the model wrote as text instead of calling it: name{json}, name("value") or name(key="value").
+    tools: name -> JSON schema. Returns (name, arguments) or None. Qwen3-4B does this for some requests (eval t04)."""
+    m = re.fullmatch(r"\s*`*\s*(\w+)\s*(\{.*\}|\((.*)\))\s*`*\s*", text, re.S)
+    if not m or m[1] not in tools:
+        return None
+    if m[3] is None:
+        try:
+            args = json.loads(m[2])
+        except ValueError:
+            return None
+        return (m[1], args) if isinstance(args, dict) else None
+    inner, props = m[3].strip(), list((tools[m[1]] or {}).get("properties", {}))
+    named = dict(re.findall(r"(\w+)\s*=\s*[\"']([^\"']*)[\"']", inner))
+    value = re.fullmatch(r"[\"']([^\"']*)[\"']", inner)
+    if named:
+        return m[1], named
+    if not inner:
+        return m[1], {}
+    return (m[1], {props[0]: value[1]}) if value and props else None

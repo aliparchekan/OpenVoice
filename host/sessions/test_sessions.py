@@ -370,7 +370,7 @@ def test_follow_up_sends_the_conversation(backend):
 
 def test_tools_are_off_unless_opted_in(backend):
     with connect(backend) as c:
-        assert c.get("/v1/capabilities").json()["tools"] == {"enabled": False}
+        assert c.get("/v1/capabilities").json()["tools"] == {"enabled": False, "mcp": []}
         post(c, {"mode": "respond"})
     sent = json.loads([r for r in backend[1] if r.url.path == "/v1/chat/completions"][-1].read())
     assert "tools" not in sent  # nothing can leave the device without OPENVOICE_TOOLS=1
@@ -468,3 +468,91 @@ def test_listen_rejects_bad_start(backend):
         ws.send_text(json.dumps({"type": "start", "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1},
                                  "vad": {"end_silence_ms": 50}}))
         assert ws.receive_json()["error"]["code"] == "bad_request"
+
+
+# --- MCP tools and confirmations ---
+
+from .mcp_tools import MCPTools
+from .prompts import yes_or_no
+
+
+class FakeMCP(MCPTools):
+    """Two tools from a "mac" server: a read-only clock and an action that needs confirmation."""
+    def __init__(self):
+        super().__init__()
+        self.ran = []
+        self.add("mac", "now", "Current local time.", None, None, confirm=False)
+        self.add("mac", "open_url", "Open a web page.", {"type": "object", "properties": {"url": {"type": "string"}}}, None, confirm=True)
+        self.add("web", "now", "Clashes with mac's now.", None, None, confirm=False)
+
+    async def call(self, name, args):
+        self.ran.append((name, args))
+        return "Opened." if name == "open_url" else "14:05"
+
+
+def mcp_backend(tool, asr=("open example.com",)):
+    """LLM asks for `tool` on the user's turn, then answers with the tool result; ASR returns `asr` in turn."""
+    heard = list(asr)
+    def serve(req):
+        body = req.read()
+        if req.url.path == "/v1/audio/transcriptions":
+            return httpx.Response(200, json={"text": "language English<asr_text>" + (heard.pop(0) if len(heard) > 1 else heard[0])})
+        msgs = json.loads(body)["messages"]
+        if msgs[-1]["role"] == "user":
+            assert any(t["function"]["name"] == tool for t in json.loads(body)["tools"])
+            return sse_chat(tool_calls=[{"id": "c1", "function": {"name": tool, "arguments": "{\"url\": \"https://example.com\"}"}}])
+        return sse_chat("Result: " + msgs[-1]["content"])
+    return httpx.MockTransport(serve)
+
+
+def test_mcp_action_waits_for_confirmation(backend):
+    mcp = FakeMCP()
+    with TestClient(create_app(mcp_backend("open_url"), mcp=mcp), base_url="http://127.0.0.1") as c:
+        assert c.get("/v1/capabilities").json()["tools"]["mcp"] == ["now", "open_url", "web__now"]
+        ev = []
+        with c.stream("POST", "/v1/respond?stream=1", json={"text": "open example.com"}) as r:
+            for line in r.iter_lines():
+                if line.startswith("data: "):
+                    ev.append(json.loads(line[6:]))
+                    if "label" in ev[-1]:  # the confirm event: nothing ran yet
+                        assert mcp.ran == [] and ev[-1]["label"] == "mac: open_url"
+                        assert c.post("/v1/confirm", json={"id": ev[-1]["id"], "approve": True}).status_code == 200
+        assert c.post("/v1/confirm", json={"id": "gone", "approve": True}).status_code == 404
+    assert mcp.ran == [("open_url", {"url": "https://example.com"})]
+    assert ev[-1]["text"] == "Result: Opened." and ev[-1]["tool_calls"][0]["approved"] is True
+
+
+def test_mcp_action_is_declined_without_a_way_to_ask(backend):
+    mcp = FakeMCP()
+    with TestClient(create_app(mcp_backend("open_url"), mcp=mcp), base_url="http://127.0.0.1") as c:
+        body = c.post("/v1/respond", json={"text": "open example.com"}).json()
+    assert mcp.ran == [] and body["tool_calls"][0]["approved"] is False and "confirmation" in body["text"]
+
+
+def test_read_only_mcp_tool_runs_without_asking(backend):
+    mcp = FakeMCP()
+    with TestClient(create_app(mcp_backend("now"), mcp=mcp), base_url="http://127.0.0.1") as c:
+        body = c.post("/v1/respond", json={"text": "what time is it"}).json()
+    assert mcp.ran == [("now", {"url": "https://example.com"})] and body["text"] == "Result: 14:05"
+
+
+def test_listen_session_takes_a_spoken_yes(backend):
+    mcp = FakeMCP()
+    app = create_app(mcp_backend("open_url", asr=("open example.com", "yes please")), vad_factory=FakeVAD, mcp=mcp)
+    with TestClient(app, base_url="http://127.0.0.1") as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_text(json.dumps({"type": "start", "options": {"mode": "respond"}, "vad": {"partials": False},
+                                 "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}}))
+        speak(ws)
+        assert listen_events(ws, "confirm")[-1]["name"] == "open_url" and mcp.ran == []
+        speak(ws)
+        got = listen_events(ws, "final")
+        ws.send_text(json.dumps({"type": "stop"}))
+        listen_events(ws, "done")
+    assert {"type": "transcript", "utterance": 2, "raw": "yes please", "answer": "yes"} in got
+    assert mcp.ran and got[-1]["utterance"] == 1 and got[-1]["result"]["text"] == "Result: Opened."
+
+
+@pytest.mark.parametrize("heard,answer", [("Yes.", True), ("Yeah, go ahead", True), ("好的。", True), ("um okay", True),
+    ("No.", False), ("Cancel that", False), ("算了", False), ("What's the weather tomorrow?", None), ("", None)])
+def test_yes_or_no(heard, answer):
+    assert yes_or_no(heard) is answer

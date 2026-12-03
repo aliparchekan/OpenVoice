@@ -37,3 +37,18 @@ What was wrong, and the fix:
 **Limits:**
 - The 16 + 24 cases were written for this pass and used for tuning. Only the 30 held-out transcripts are independent.
 - r11 is flagged "preamble" because the drafted reply itself starts with 好的 ("好的，我们把会议改到周五…"). That is correct output; the check is too coarse.
+
+## MCP tools, 3 Dec 2026
+
+The tool-choice cases (`t01`–`t08`) run only when the host offers the example MCP server's tools (`OPENVOICE_MCP=host/mcp.example.json`). Each case checks which tool was called and key arguments, for example a reminder due at `15:00` for "明天下午三点". Actions are declined in these runs because a plain request cannot confirm, so nothing on the Mac changes.
+
+First run: 6 of 8. These are the problems found and fixed:
+
+| Case | What went wrong | Fix |
+|---|---|---|
+| t01 "What time is it?" | The model guessed 14:30 instead of calling the clock tool | The prompt says the time of day is unknown without a tool (the date is given) |
+| t04 "Open youtube.com for me." | The call came out as text, `open_url("https://www.youtube.com")` | Tools keep their own names (it was `mac__open_url`). A reply that is exactly a call to an offered tool is run as that call (`prompts.text_call`) |
+| t08 (no tool expected) | "已创建提醒" was added: an action claimed but never called | Rule: say something was done only when a tool result says so |
+| r13 (`output_language: zh`) | Answered in English once tool schemas were attached | The output language is repeated in the user turn |
+
+After the fixes: tools 8/8, respond 24/24, clean-up 16/16.

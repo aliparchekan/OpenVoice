@@ -1,0 +1,77 @@
+"""MCP servers as respond-mode tools: the host is an MCP client, and every server's tools are offered to the model.
+
+OPENVOICE_MCP names a JSON file in the common `mcpServers` format (see host/mcp.example.json):
+    {"mcpServers": {"mac": {"command": "python", "args": ["-m", "host.mcp_servers.mac"]},
+                    "docs": {"url": "http://127.0.0.1:9000/mcp"}}}
+Optional per server: "confirm": "auto" (default: ask the user unless the tool declares readOnlyHint), "always", "never".
+A server that fails to start is skipped with a warning; the host still runs.
+"""
+import json
+import logging
+import re
+import sys
+from contextlib import AsyncExitStack
+
+log = logging.getLogger("openvoice.mcp")
+RESULT_CHARS = 4000  # tool output fed back to a 4B model; longer results crowd out the conversation
+
+
+class MCPTools:
+    def __init__(self):
+        self.specs, self.tools = [], {}  # tools: model-facing name -> (session, server, tool name, confirm?)
+
+    async def start(self, path, stack: AsyncExitStack):
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        from mcp.client.streamable_http import streamablehttp_client
+        with open(path, encoding="utf-8") as f:
+            servers = json.load(f).get("mcpServers", {})
+        for server, cfg in servers.items():
+            try:
+                if cfg.get("url"):
+                    read, write, _ = await stack.enter_async_context(streamablehttp_client(cfg["url"], headers=cfg.get("headers")))
+                else:
+                    # "python" means the host's own interpreter, so example servers find the mcp package.
+                    command = sys.executable if cfg["command"] in ("python", "python3") else cfg["command"]
+                    params = StdioServerParameters(command=command, args=cfg.get("args", []), env=cfg.get("env"), cwd=cfg.get("cwd"))
+                    read, write = await stack.enter_async_context(stdio_client(params))
+                session = await stack.enter_async_context(ClientSession(read, write))
+                await session.initialize()
+                listed = (await session.list_tools()).tools
+            except Exception as exc:  # one bad server must not take the host down
+                log.warning("MCP server %s skipped: %s", server, exc)
+                continue
+            policy = cfg.get("confirm", "auto")
+            for tool in listed:
+                read_only = bool(tool.annotations and tool.annotations.readOnlyHint)
+                confirm = policy == "always" or (policy == "auto" and not read_only)
+                self.add(server, tool.name, tool.description or "", tool.inputSchema, session, confirm)
+            log.info("MCP server %s: %d tools", server, len(listed))
+
+    def add(self, server, tool, description, schema, session, confirm):
+        # Plain tool names unless two servers clash: Qwen3-4B wrote "mac__open_url" calls out as text (eval t04).
+        name = re.sub(r"[^A-Za-z0-9_-]", "_", tool if tool not in self.tools else f"{server}__{tool}")[:64]
+        self.tools[name] = (session, server, tool, confirm)
+        self.specs.append({"type": "function", "function": {
+            "name": name, "description": description[:1000] or tool,
+            "parameters": schema or {"type": "object", "properties": {}}}})
+
+    def __contains__(self, name):
+        return name in self.tools
+
+    def needs_confirm(self, name):
+        return self.tools[name][3]
+
+    def label(self, name):
+        return f"{self.tools[name][1]}: {self.tools[name][2]}"
+
+    async def call(self, name, args):
+        session, server, tool, _ = self.tools[name]
+        try:
+            result = await session.call_tool(tool, args)
+        except Exception as exc:
+            return f"The {tool} tool failed ({type(exc).__name__}). Tell the user it did not work."
+        text = "\n".join(getattr(part, "text", "") or f"[{part.type}]" for part in result.content)
+        if result.isError:
+            return f"The {tool} tool reported an error: {text[:500]}. Tell the user it did not work."
+        return text[:RESULT_CHARS] or "Done."

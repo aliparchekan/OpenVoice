@@ -60,6 +60,22 @@ paths:
                   timings_ms: { type: object }
         "400": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /v1/confirm:
+    post:
+      summary: Answer a `confirm` event (an MCP action waiting for the user)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, approve]
+              properties:
+                id: { type: string }
+                approve: { type: boolean }
+      responses:
+        "200": { description: Answer delivered; the action runs or is declined }
+        "404": { description: No action is waiting for that id (answered already or timed out) }
   /v1/respond:
     post:
       summary: Typed request or follow-up in respond mode (add ?stream=1 for server-sent events)

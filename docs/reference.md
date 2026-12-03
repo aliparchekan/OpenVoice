@@ -128,18 +128,33 @@ Response: `200 DictateResult`, or an error as above. This is the whole MVP: reco
 
 - **`mode: "respond"`** on `/v1/dictate`: the spoken request is answered or carried out (Voxt-style Ask/Rewrite).
   - With tools enabled (`OPENVOICE_TOOLS=1` on the host, off by default because the query leaves the device), the model may call `get_weather` (wttr.in) and `web_search` (Wikipedia API; set `OPENVOICE_CONTACT` to a project URL or email, as Wikimedia's robot policy asks). `GET /v1/capabilities` reports `tools.enabled`.
+  - With MCP servers configured (`OPENVOICE_MCP`, see below), their tools are offered too.
   - Options: `output_language` (optional reply language) and `context.selected_text` (text the request is about).
-  - The result adds `tool_calls: [{name, arguments, ms}]`. If no answer is produced, `text` is empty and the warning is `respond_failed`.
+  - The result adds `tool_calls: [{name, arguments, ms, approved?}]`; `approved` is present for actions that needed confirmation. If no answer is produced, `text` is empty and the warning is `respond_failed`.
 - **`history`:** a list of `{role: "user"|"assistant", content}`, up to 20 turns. It carries the earlier conversation, so a request can be a follow-up ("now in Chinese", "shorter").
 - **`POST /v1/respond`:** a typed request or follow-up. JSON body `{text, history?, output_language?, context?, request_id?}`. Same result shape as `/v1/dictate`.
 - **Streaming:** add `?stream=1` to `/v1/dictate` or `/v1/respond`. The response is `text/event-stream` with these events, in order:
   - `transcript` `{raw, language}`: speech only, right after recognition
-  - `tool` `{name, arguments}`: when a lookup starts
+  - `confirm` `{id, name, label, arguments, timeout_s}`: an action waits for the user (see below)
+  - `tool` `{name, arguments}`: when a lookup or action starts
   - `delta` `{text}`: pieces of the answer as they are written
   - `final` `<result>`: the same object as the non-streaming response
     - In respond mode, `final.text` is what to insert and can differ slightly from the joined `delta`s: an intro line such as "Sure, here's a reply:" and Markdown line-break spaces are removed. Show the `delta`s as a live preview, then replace them with `final.text`.
   
   On failure the last event is `error` `{code, message, retryable}`. Every mode streams; only respond produces `delta` events.
+
+### MCP tools and confirmations (contract 0.6)
+
+- **Servers:** `OPENVOICE_MCP` names a JSON file in the common `mcpServers` format: stdio `{"command", "args", "env"?, "cwd"?}` or streamable HTTP `{"url", "headers"?}`. See `host/mcp.example.json` and the example server `host/mcp_servers/mac.py`. A server that fails to start is skipped with a warning.
+  - Tools keep their own names; when two servers share a name, the later one is called `server__tool`.
+  - `GET /v1/capabilities` lists them in `tools.mcp`.
+- **Which tools ask first:** a tool runs straight away if it declares `readOnlyHint`. Any other tool sends a `confirm` event and waits.
+  - Per server, `"confirm": "always"` or `"never"` overrides this.
+- **Answering:**
+  - `POST /v1/confirm` with `{"id", "approve": true|false}`.
+  - In a listening session, `{"type": "confirm", "id", "approve"}`, or simply say yes or no.
+  - No answer within `timeout_s` (60 s) counts as no. A declined action does not run, and the model says so.
+- **Without a stream** (plain `POST /v1/respond` or `/v1/dictate`), nobody can be asked, so actions are declined. Read-only tools still run.
 
 ### `POST /v1/translate` (contract 0.3)
 
@@ -153,6 +168,7 @@ The client streams the microphone; the host finds utterances, shows live text, a
 1. `{"type": "start", "options": DictateOptions, "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}, "vad"?: {"end_silence_ms": 512, "partials": true}}`. `end_silence_ms` must be 200–2000.
 2. Binary PCM frames of any length, continuously, silence included.
 3. `{"type": "reset"}` forgets the conversation (respond mode).
+   - `{"type": "confirm", "id": "...", "approve": true}` answers a `confirm` event. Speaking works too: while an action waits, the next utterance is transcribed and checked for a yes or no (yes, okay, 好的, no, cancel, 算了…). The host sends it as `transcript` `{raw, answer: "yes"|"no"}`. Anything else declines the action and is handled as a new request.
 4. `{"type": "stop"}` ends the session after the last utterance is processed.
 
 **Host → client:** every event has `utterance` (1, 2, …).

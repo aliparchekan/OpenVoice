@@ -1,7 +1,7 @@
 """Regression cases for the clean-up guard."""
 import pytest
 
-from . import accepted, chinese, tidy
+from . import accepted, chinese, text_call, tidy
 
 
 def test_real_t1_answer_is_rejected():
@@ -37,3 +37,17 @@ def test_tidy_removes_only_an_intro_line(answer, clean):
 def test_language_hint():
     assert chinese("我们明天的 meeting 要 reschedule 吗？") and chinese("那我专业是那个ISM，Information Systems Management。")
     assert not chinese("Please email the 鼎泰丰 team about Friday.") and not chinese("Um, translate this into Chinese.")
+
+
+URL = {"open_url": {"type": "object", "properties": {"url": {"type": "string"}}}}
+
+
+@pytest.mark.parametrize("text,call", [
+    ('open_url("https://www.youtube.com")', ("open_url", {"url": "https://www.youtube.com"})),
+    ('open_url{"url": "https://a.org"}', ("open_url", {"url": "https://a.org"})),
+    ("open_url(url='https://a.org')", ("open_url", {"url": "https://a.org"})),
+    ('Sure: open_url("https://a.org")', None),            # prose around it: an answer, not a call
+    ('delete_all("x")', None),                              # not an offered tool
+])
+def test_text_call(text, call):
+    assert text_call(text, URL) == call
