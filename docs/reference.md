@@ -187,7 +187,7 @@ The client streams the microphone; the host finds utterances, shows live text, a
 In respond mode the session keeps the conversation (20 turns), so each utterance is a follow-up. `history` in `start` seeds it.
 
 **Speaker labels** (opt-in, when `GET /v1/capabilities` shows `listen.speakers: true`): `transcript` and `final` get `"speaker": {"id": "S1", "name"?: "Ali", "score": 0.83}`.
-- `id` is `S1`, `S2`, … for voices new to this session, or the enrolled name. `name` is present only for an enrolled voice.
+- `id` is the session's label for the voice (`S1`, `S2`, …). `name` is added when the voice matches an enrolled one.
 - `score` is the cosine similarity to the matched voice (threshold 0.35), not a probability.
 - The field is left out when labelling takes over 45 ms or fails; the utterance carries on without it.
 - The host needs the optional `sherpa-onnx` package and the CAM++ model at `OPENVOICE_SPEAKER_MODEL` (SHA-256 checked). Without them, `speakers: true` gets `400 unsupported_option`.
