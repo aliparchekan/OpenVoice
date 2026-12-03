@@ -144,6 +144,31 @@ Response: `200 DictateResult`, or an error as above. This is the whole MVP: reco
 
 Translate typed, pasted or selected text. JSON body `{"text": "...", "output_language": "en", "dictionary": [DictTerm], "request_id": "..."}` (text ≤ 8000 characters). Returns `{"request_id", "source", "text", "output_language", "warnings", "timings_ms", "models"}`. Dictionary terms are kept as spelled. If the model gives no usable translation, the response is `502 mt_failed` (retryable): there is no recording to keep here.
 
+## WebSocket: `GET /v1/listen` (hands-free session, contract 0.5)
+
+The client streams the microphone; the host finds utterances, shows live text, and processes each one.
+
+**Client → host:**
+1. `{"type": "start", "options": DictateOptions, "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}, "vad"?: {"end_silence_ms": 512, "partials": true}}`. `end_silence_ms` must be 200–2000.
+2. Binary PCM frames of any length, continuously, silence included.
+3. `{"type": "reset"}` forgets the conversation (respond mode).
+4. `{"type": "stop"}` ends the session after the last utterance is processed.
+
+**Host → client:** every event has `utterance` (1, 2, …).
+- `ready`
+- `speech_start`
+- `partial` `{text}`: live transcript while speaking, from the fast speech model when one is configured
+- `speech_end`, or `speech_dropped` (under ~0.2 s of speech: clicks, coughs)
+- then the usual `transcript`, `tool`, `delta`, `final` `{result}` or `error`
+- `done` after `stop`
+
+**How utterances are found:** voice activity comes from Silero VAD (MIT, bundled, CPU) on 32 ms chunks:
+- speech starts after ~96 ms of speech; ~256 ms of audio from before the start is kept
+- it ends after `end_silence_ms` of quiet, or 30 s
+- noise, music and key clicks do not start an utterance
+
+In respond mode the session keeps the conversation (20 turns), so each utterance is a follow-up. `history` in `start` seeds it.
+
 ## WebSocket: `GET /v1/dictate/stream`
 
 For live text while speaking, and to start recognition before the user stops. Auth uses the same bearer header, or `?token=` for clients that cannot set headers (browsers).

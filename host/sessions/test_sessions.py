@@ -374,3 +374,97 @@ def test_tools_are_off_unless_opted_in(backend):
         post(c, {"mode": "respond"})
     sent = json.loads([r for r in backend[1] if r.url.path == "/v1/chat/completions"][-1].read())
     assert "tools" not in sent  # nothing can leave the device without OPENVOICE_TOOLS=1
+
+
+# --- listening sessions: VAD, partials, follow-ups (hands-free) ---
+
+from .vad import CHUNK_BYTES, Segmenter, SileroVAD
+
+
+def test_segmenter_finds_an_utterance_with_pre_roll():
+    seg, quiet, loud = Segmenter(end_chunks=4), b"\0" * CHUNK_BYTES, b"\1\0" * (CHUNK_BYTES // 2)
+    events = [seg.feed(quiet, 0.0) for _ in range(10)]
+    events += [seg.feed(loud, 0.9) for _ in range(8)]
+    events += [seg.feed(quiet, 0.1) for _ in range(4)]
+    kinds = [e[0] for e in events if e]
+    assert kinds == ["start", "end"]
+    audio = [e for e in events if e and e[0] == "end"][0][1]
+    assert len(audio) == (8 + 5 + 4) * CHUNK_BYTES  # pre-roll (5 quiet + 3 loud) + 5 loud + 4 quiet
+
+
+def test_segmenter_drops_blips_and_flushes_at_stop():
+    seg = Segmenter(end_chunks=3)
+    assert [seg.feed(b"x" * CHUNK_BYTES, p) for p in (0.9, 0.9, 0.9)][-1] == ("start", None)
+    assert [seg.feed(b"x" * CHUNK_BYTES, 0.0) for _ in range(3)][-1] == ("drop", None)  # 3 chunks < 192 ms of speech
+    for p in [0.9] * 10:
+        seg.feed(b"y" * CHUNK_BYTES, p)
+    assert seg.flush()[0] == "end" and not seg.active
+
+
+def test_silero_ignores_noise():
+    import numpy as np
+    vad, seg = SileroVAD(), Segmenter()
+    noise = np.random.default_rng(0).normal(0, 3000, 16000 * 2).astype("<i2").tobytes()
+    events = [seg.feed(noise[i:i + CHUNK_BYTES], vad(noise[i:i + CHUNK_BYTES])) for i in range(0, len(noise), CHUNK_BYTES)]
+    assert not any(events)
+
+
+class FakeVAD:
+    """Non-silent chunks are speech."""
+    def __call__(self, chunk):
+        return 0.9 if any(chunk) else 0.0
+
+
+def speak(ws, seconds_quiet_before=0.3, seconds_speech=1.0, seconds_quiet_after=0.8):
+    for seconds, sample in ((seconds_quiet_before, b"\0\0"), (seconds_speech, b"\1\0"), (seconds_quiet_after, b"\0\0")):
+        for _ in range(int(seconds * 10)):
+            ws.send_bytes(sample * 1600)  # 100 ms frames
+
+
+def listen_events(ws, until):
+    out = []
+    while True:
+        event = ws.receive_json()
+        out.append(event)
+        if event["type"] == until:
+            return out
+
+
+def test_listen_session_transcribes_each_utterance(backend):
+    with TestClient(create_app(backend[0], vad_factory=FakeVAD), base_url="http://127.0.0.1") as c, \
+            c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_text(json.dumps({"type": "start", "options": {"mode": "polish"},
+                                 "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}}))
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws)
+        events = listen_events(ws, "final")
+        kinds = [e["type"] for e in events]
+        assert kinds[0] == "speech_start" and "speech_end" in kinds and "transcript" in kinds
+        assert events[-1]["utterance"] == 1 and events[-1]["result"]["text"] == "Hi there."
+        ws.send_text(json.dumps({"type": "stop"}))
+        assert listen_events(ws, "done")[-1]["type"] == "done"
+
+
+def test_listen_respond_keeps_the_conversation(backend):
+    with TestClient(create_app(backend[0], vad_factory=FakeVAD), base_url="http://127.0.0.1") as c, \
+            c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_text(json.dumps({"type": "start", "options": {"mode": "respond"}, "vad": {"partials": False},
+                                 "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}}))
+        ws.receive_json()
+        speak(ws)
+        listen_events(ws, "final")
+        speak(ws)
+        listen_events(ws, "final")
+        ws.send_text(json.dumps({"type": "stop"}))
+        listen_events(ws, "done")
+    chat = [json.loads(r.read()) for r in backend[1] if r.url.path == "/v1/chat/completions"]
+    assert [m["role"] for m in chat[-1]["messages"]] == ["system", "user", "assistant", "user"]
+    assert chat[-1]["messages"][2]["content"] == "Hi there."
+
+
+def test_listen_rejects_bad_start(backend):
+    with TestClient(create_app(backend[0], vad_factory=FakeVAD), base_url="http://127.0.0.1") as c, \
+            c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_text(json.dumps({"type": "start", "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1},
+                                 "vad": {"end_silence_ms": 50}}))
+        assert ws.receive_json()["error"]["code"] == "bad_request"

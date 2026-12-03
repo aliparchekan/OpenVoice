@@ -33,6 +33,7 @@
     <span class="meta" id="freeState"></span>
   </div>
   <textarea id="selected" rows="2" placeholder="Optional for Respond: text to work on (like selecting text in an app), e.g. an email to reply to" hidden></textarea>
+  <div class="out raw" id="live" aria-live="polite" hidden></div>
   <div class="out" id="dictOut" aria-live="polite"></div>
   <div id="convo" hidden>
     <div id="thread" aria-live="polite"></div>
@@ -155,50 +156,65 @@ async function send(blob, box = $("dictOut")) {
       + (j.tool_calls && j.tool_calls.length ? " · tools: " + j.tool_calls.map(t => `${t.name}(${Object.values(t.arguments).join(", ")}) ${t.ms} ms`).join(", ") : "")
       + (j.warnings.length ? " · " + j.warnings.join(", ") : "") }));
 }
-// Hands-free: the mic stays open. Speech start and end are detected from the level, and each utterance is
-// sent while listening continues. Results are added in order, newest last.
-let free = null, chain = Promise.resolve();
-function wavBlob(chunks, rate) {
-  const n = chunks.reduce((s, c) => s + c.length, 0), out = new DataView(new ArrayBuffer(44 + n * 2));
-  const str = (o, t) => [...t].forEach((ch, i) => out.setUint8(o + i, ch.charCodeAt(0)));
-  str(0, "RIFF"); out.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt "); out.setUint32(16, 16, true);
-  out.setUint16(20, 1, true); out.setUint16(22, 1, true); out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true);
-  out.setUint16(32, 2, true); out.setUint16(34, 16, true); str(36, "data"); out.setUint32(40, n * 2, true);
-  let o = 44; for (const c of chunks) for (const v of c) { out.setInt16(o, Math.max(-1, Math.min(1, v)) * 32767, true); o += 2; }
-  return new Blob([out], { type: "audio/wav" });
-}
-async function startFree(stream) {
-  stream = stream || await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
-  const ctx = new AudioContext(), src = ctx.createMediaStreamSource(stream);
+// Hands-free: the mic streams to the host's listening session (/v1/listen). The host finds each utterance with a
+// voice-activity model, sends live partial text while you speak, and processes every utterance in the chosen mode.
+let free = null;
+function live(text) { $("live").hidden = !text; $("live").textContent = text || ""; }
+async function startFree() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  const ctx = new AudioContext({ sampleRate: 16000 }), src = ctx.createMediaStreamSource(stream);
   // shortcut: ScriptProcessor is deprecated but still runs in Chrome and Safari; move to an AudioWorklet if it is removed.
-  const node = ctx.createScriptProcessor(4096, 1, 1), block = 4096 / ctx.sampleRate;
-  let noise = 0.005, pre = [], speech = [], loud = 0, quiet = 0, active = false;
-  node.onaudioprocess = e => {
-    const x = new Float32Array(e.inputBuffer.getChannelData(0));
-    const rms = Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length), threshold = Math.max(0.015, noise * 3);
-    if (!active) {
-      if (rms < threshold) noise = 0.95 * noise + 0.05 * rms;   // learn the room's background level
-      pre.push(x); if (pre.length > 3) pre.shift();             // ~0.25 s kept so the first word is not clipped
-      loud = rms > threshold ? loud + 1 : 0;
-      if (loud >= 2) { active = true; speech = pre; pre = []; quiet = 0; $("freeState").textContent = "Hearing you…"; }
-      return;
+  const node = ctx.createScriptProcessor(1024, 1, 1);
+  const proto = location.protocol === "https:" ? "wss" : "ws", ws = new WebSocket(`${proto}://${location.host}/v1/listen`);
+  const opts = { mode: $("mode").value };
+  if (!$("speedBox").hidden) opts.speed = $("speed").value;
+  if (opts.mode === "translate") opts.output_language = $("target").value || "en";
+  if (opts.mode === "respond") Object.assign(opts, respondOptions());
+  const turns = {}, ended = {};
+  ws.onopen = () => ws.send(JSON.stringify({ type: "start", options: opts, audio: { encoding: "pcm_s16le", sample_rate: 16000, channels: 1 } }));
+  ws.onmessage = m => {
+    const e = JSON.parse(m.data), n = e.utterance, respond = opts.mode === "respond";
+    if (e.type === "ready") { $("freeState").textContent = "Listening…"; return; }
+    if (e.type === "speech_start") { $("freeState").textContent = "Hearing you…"; live("…"); }
+    else if (e.type === "partial") live(e.text);
+    else if (e.type === "speech_end") { ended[n] = performance.now(); $("freeState").textContent = "Listening…"; }
+    else if (e.type === "speech_dropped") live("");
+    else if (e.type === "transcript") { live(""); if (respond) turns[n] = { you: turn("you", "You", e.raw) }; }
+    else if (e.type === "tool" && respond) (turns[n].note = turns[n].note || turn("note", "", "")).textContent = `Looking up ${e.name.replace("_", " ")}: ${Object.values(e.arguments).join(", ")}…`;
+    else if (e.type === "delta" && respond) { const t = turns[n]; if (!t.out) { t.first = Math.round(performance.now() - ended[n]); t.out = turn("bot", "OpenVoice", ""); } t.out.textContent += e.text; }
+    else if (e.type === "error") turn("note", "", "Error: " + e.error.message);
+    else if (e.type === "final") {
+      live(""); const r = e.result, ms = Math.round(performance.now() - ended[n]);
+      if (respond) {
+        const t = turns[n] || {}; if (!t.out) t.out = turn("bot", "OpenVoice", r.text || "(no answer)");
+        t.out.parentElement.append(Object.assign(document.createElement("span"), { className: "meta",
+          textContent: `first words ${t.first ?? ms} ms after you stopped · done ${ms} ms` }));
+        history.push({ role: "user", content: r.raw }, { role: "assistant", content: r.text || "" }); history = history.slice(-20);
+      } else {
+        const box = document.createElement("div"); box.className = "entry"; $("dictOut").append(box);
+        box.append(Object.assign(document.createElement("div"), { textContent: r.text }),
+          Object.assign(document.createElement("div"), { className: "raw", textContent: "heard: " + r.raw }),
+          Object.assign(document.createElement("div"), { className: "meta", textContent: `ready ${ms} ms after you stopped · ${JSON.stringify(r.timings_ms)}` }));
+      }
     }
-    speech.push(x); quiet = rms > threshold ? 0 : quiet + 1;
-    if (quiet * block < 0.8 && speech.length * block < 30) return;   // utterance ends after 0.8 s of quiet (30 s max)
-    active = false; loud = 0; $("freeState").textContent = "Listening…";
-    if ((speech.length - quiet) * block < 0.35) return;            // a click or cough, not speech
-    const blob = wavBlob(speech, ctx.sampleRate), box = document.createElement("div");
-    box.className = "entry"; $("dictOut").append(box);
-    chain = chain.then(() => send(blob, box));                    // one request at a time keeps the order
   };
-  src.connect(node); node.connect(ctx.destination);               // a ScriptProcessor only runs while connected
-  free = { stream, ctx };
-  $("dictOut").innerHTML = ""; $("free").textContent = "Stop hands-free"; $("free").classList.add("rec");
-  $("freeState").textContent = "Listening…";
+  ws.onclose = () => { if (free) stopFree(); };
+  node.onaudioprocess = e => {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const x = e.inputBuffer.getChannelData(0), pcm = new Int16Array(x.length);
+    for (let i = 0; i < x.length; i++) pcm[i] = Math.max(-1, Math.min(1, x[i])) * 32767;
+    ws.send(pcm.buffer);
+  };
+  src.connect(node); node.connect(ctx.destination);  // a ScriptProcessor only runs while connected
+  free = { stream, ctx, ws };
+  if ($("mode").value !== "respond") $("dictOut").innerHTML = "";
+  $("free").textContent = "Stop hands-free"; $("free").classList.add("rec");
 }
 function stopFree() {
-  free.stream.getTracks().forEach(t => t.stop()); free.ctx.close(); free = null;
-  $("free").textContent = "Start hands-free"; $("free").classList.remove("rec"); $("freeState").textContent = "";
+  const f = free; free = null;
+  f.stream.getTracks().forEach(t => t.stop()); f.ctx.close();
+  if (f.ws.readyState === WebSocket.OPEN) f.ws.send(JSON.stringify({ type: "stop" }));
+  $("free").textContent = "Start hands-free"; $("free").classList.remove("rec"); $("freeState").textContent = ""; live("");
 }
 $("free").onclick = () => free ? stopFree() : startFree();
 $("mode").onchange = () => {

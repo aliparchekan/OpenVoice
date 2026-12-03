@@ -50,10 +50,9 @@ for (;;) {
 
 ## Hands-free capture
 
-Clients decide when an utterance ends; the host receives whole recordings. The demo page shows a simple version:
-- browser echo cancellation and noise suppression
-- a level-based detector with a learned background level
-- start after about 170 ms of speech, with a 0.25 s pre-roll
-- end after 0.8 s of quiet
+Open a listening session (`GET /v1/listen`, see reference.md) and stream the microphone as 16 kHz PCM16. The host finds each utterance with a voice-activity model and sends live `partial` text while the user speaks. It processes each utterance in the session's mode; in respond mode it remembers the conversation. The client only captures audio and renders events, so desktop, phone and web behave the same. `client/demo/index.html` shows it in about 60 lines (`AudioContext({sampleRate: 16000})`, then Int16 frames over the WebSocket).
 
-A model-based detector (Silero VAD in the browser, Apple's SoundAnalysis on macOS) is the planned upgrade.
+Measured on an M1 Max, with live speech at real-time pace:
+- 1.5 s of key clicks and 1.5 s of loud noise started nothing
+- the end of speech was detected about 0.5 s after the speaker stopped
+- the final text arrived 0.46 s (5 s sentence) to 0.84 s (8 s sentence) later

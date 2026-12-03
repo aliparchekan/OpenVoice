@@ -18,7 +18,8 @@ from .. import router
 from . import prompts, tools
 from pathlib import Path
 
-from .options import Options, RespondRequest, TranslateRequest
+from .options import Options, RespondRequest, TranslateRequest, Turn
+from . import vad as vad_module
 
 
 class Fault(Exception):
@@ -109,7 +110,9 @@ async def decode(source, seconds):
     return pcm
 
 
-def create_app(transport=None):
+def create_app(transport=None, vad_factory=None):
+    """vad_factory: makes one voice-activity scorer per listening session (tests inject a fake)."""
+    vad_factory = vad_factory or vad_module.SileroVAD
     host = os.getenv("OPENVOICE_HOST", "127.0.0.1")
     token = os.getenv("OPENVOICE_TOKEN", "")
     if host != "127.0.0.1" and not token:
@@ -190,7 +193,8 @@ def create_app(transport=None):
     @app.get("/v1/capabilities")
     async def capabilities(request: Request):
         auth(request)
-        return dict(contract="0.3", modes=["transcribe", "polish", "translate"],
+        return dict(contract="0.5", modes=["transcribe", "polish", "translate", "respond"],
+                    listen=dict(available=vad_module.MODEL.is_file(), vad="silero"),
                     speeds=["accurate", "fast"] if "asr_fast" in urls else ["accurate"],
                     output_languages=sorted(prompts.LANGUAGES), tools=dict(enabled=tools_on), languages=["auto", "en", "zh"],
                     streaming=dict(available=True, partials=False), max_audio_seconds=limit,
@@ -501,6 +505,122 @@ def create_app(transport=None):
             return
         except Exception as exc:
             await ws_fail(ws, exc)
+
+    @app.websocket("/v1/listen")
+    async def listen(ws: WebSocket):
+        """Hands-free session: the client streams the microphone; the host finds utterances with a VAD model,
+        sends live partial text while the user speaks, and processes each utterance in the chosen mode.
+        In respond mode the session keeps the conversation, so each utterance is a follow-up."""
+        await ws.accept()
+        lock, queue, tasks = asyncio.Lock(), asyncio.Queue(), []
+
+        async def send(event):
+            async with lock:
+                await ws.send_json(event)
+
+        try:
+            auth(ws, query=True)
+            with slot():
+                async with asyncio.timeout(30):
+                    first = await ws.receive()
+                if first["type"] == "websocket.disconnect":
+                    return
+                msg = json.loads(first.get("text") or "null")
+                if not isinstance(msg, dict) or msg.get("type") != "start" or msg.get("audio") != dict(
+                        encoding="pcm_s16le", sample_rate=16000, channels=1):
+                    raise invalid()
+                opts = options(msg.get("options", {}))
+                tuning = msg.get("vad") or {}
+                end_ms = tuning.get("end_silence_ms", 512)
+                if not isinstance(end_ms, int) or not 200 <= end_ms <= 2000:
+                    raise invalid()
+                partials = tuning.get("partials", True) is not False
+                vad, seg = vad_factory(), vad_module.Segmenter(end_chunks=max(1, end_ms // 32))
+                history = list(opts.history)
+                partial_route = dict(speed="fast") if "asr_fast" in urls else {}
+                await send(dict(type="ready", request_id=opts.request_id))
+
+                async def utterances():
+                    while (item := await queue.get()) is not None:
+                        n, pcm = item
+                        start = time.monotonic()
+                        async def emit(kind, data, n=n):
+                            await send(dict(type=kind, utterance=n, **data))
+                        u = opts.model_copy(update=dict(history=history[-20:], request_id=f"{opts.request_id}-{n}"))
+                        try:
+                            result = await process(u, pcm, start, 0, emit)
+                        except Fault as fault:
+                            await send(dict(type="error", utterance=n, error=fault.detail))
+                            continue
+                        await send(dict(type="final", utterance=n, result=result))
+                        if opts.mode == "respond" and result["raw"] and result["text"]:
+                            history.extend([Turn(role="user", content=result["raw"][:8000]),
+                                            Turn(role="assistant", content=result["text"][:8000])])
+
+                async def partial(n, pcm):
+                    p = opts.model_copy(update=dict(mode="transcribe", output_language="", **partial_route))
+                    try:
+                        result = await process(p, pcm, time.monotonic(), 0)
+                        if result["raw"] and seg.active and current[0] == n:
+                            await send(dict(type="partial", utterance=n, text=result["raw"]))
+                    except Fault:
+                        pass  # a missed partial is harmless; the final transcript follows
+
+                worker = asyncio.create_task(utterances())
+                tasks.append(worker)
+                buf, current, last_partial, partial_task = bytearray(), [0], 0, None
+                while True:
+                    frame = await asyncio.wait_for(ws.receive(), timeout=30)
+                    if frame["type"] == "websocket.disconnect":
+                        return
+                    chunk = frame.get("bytes")
+                    if chunk is None:
+                        msg = json.loads(frame.get("text") or "null")
+                        if msg == {"type": "reset"}:
+                            history.clear()
+                            await send(dict(type="reset"))
+                            continue
+                        if msg != {"type": "stop"}:
+                            raise invalid()
+                        event = seg.flush()
+                        if event and event[0] == "end":
+                            await send(dict(type="speech_end", utterance=current[0]))
+                            await queue.put((current[0], event[1]))
+                        await queue.put(None)
+                        await worker
+                        await send(dict(type="done"))
+                        await ws.close()
+                        return
+                    if len(chunk) % 2 or len(chunk) > 64000:
+                        raise invalid()
+                    buf.extend(chunk)
+                    while len(buf) >= vad_module.CHUNK_BYTES:
+                        piece = bytes(buf[:vad_module.CHUNK_BYTES])
+                        del buf[:vad_module.CHUNK_BYTES]
+                        event = seg.feed(piece, vad(piece))
+                        if event and event[0] == "start":
+                            current[0] += 1
+                            last_partial = 0
+                            await send(dict(type="speech_start", utterance=current[0]))
+                        elif event and event[0] in ("end", "drop"):
+                            if partial_task:
+                                partial_task.cancel()
+                            await send(dict(type="speech_end" if event[0] == "end" else "speech_dropped", utterance=current[0]))
+                            if event[0] == "end":
+                                await queue.put((current[0], event[1]))
+                        elif seg.active and partials:
+                            heard = len(seg.audio())
+                            if heard - last_partial >= 19200 and not (partial_task and not partial_task.done()):
+                                last_partial = heard  # about every 0.6 s of new speech, one at a time
+                                partial_task = asyncio.create_task(partial(current[0], seg.audio()))
+                                tasks.append(partial_task)
+        except WebSocketDisconnect:
+            return
+        except Exception as exc:
+            await ws_fail(ws, exc)
+        finally:
+            for task in tasks:
+                task.cancel()
 
     async def ws_fail(ws, exc):
         if isinstance(exc, Fault):

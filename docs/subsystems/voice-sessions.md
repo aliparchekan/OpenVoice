@@ -6,7 +6,7 @@ One request = one voice session: capture (on the client) → recognize → clean
 
 | Step | Where | Notes |
 |---|---|---|
-| Capture | client | Hold-to-talk, or hands-free with client-side VAD ([../integrating.md](../integrating.md)) |
+| Capture | client | Hold-to-talk (one recording), or hands-free: a listening session (`/v1/listen`) where the host runs Silero VAD (`vad.py`), sends live partials and processes each utterance |
 | Decode | `app.decode` | 16 kHz mono PCM16 WAV is read directly (no ffmpeg, about 35 ms saved); other formats go through ffmpeg (pipe only, bounded by `OPENVOICE_MAX_AUDIO_SECONDS`) |
 | Recognize | ASR worker | Accurate or fast route, per request (`speed`); see provider-router.md |
 | Post-process | `app.process` | `transcribe` / `polish` (asr-pipeline.md) / `translate` (translation.md) / `respond` |
