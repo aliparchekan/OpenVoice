@@ -92,3 +92,21 @@ def translation(text, target, dictionary=()):
 def translated(source, candidate):
     """Reject empty or runaway output; translation length varies too much across scripts for a tighter check."""
     return isinstance(candidate, str) and bool(candidate.strip()) and len(candidate) <= 4 * len(source) + 40
+
+
+RESPOND = ("You are OpenVoice, a voice assistant on the user's computer. The user spoke a request; you get its "
+           "transcript, and sometimes text they selected. With selected text, the request is about that text "
+           "(rewrite, shorten, explain, reply to it, translate it). Otherwise answer the question or write what "
+           "they asked for. Use get_weather for weather and web_search for current facts you do not know. "
+           "Output only the final text to show or insert: no preamble, no quotes, no Markdown. Be concise.")
+
+
+def respond(raw, options):
+    """Messages for respond mode (Voxt-style Ask/Rewrite)."""
+    system = RESPOND
+    if options.output_language:
+        system += f" Write the answer in {LANGUAGES[options.output_language]}."
+    else:
+        system += " Answer in the language the user asks for, otherwise in the language they spoke."
+    user = raw if not options.context.selected_text else f"Request: {raw}\n\nSelected text:\n{options.context.selected_text}"
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]

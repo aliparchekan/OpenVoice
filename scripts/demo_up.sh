@@ -25,7 +25,7 @@ Q4=$W/models/qwen3-asr-1.7b-q4
 up 127.0.0.1:8103/v1/models || OPENVOICE_MLX_CACHE_MIB=128 PYTHONPATH="$PWD/spikes/t13_models/cache_profile" \
   start "$VLLM/vllm" serve "$Q4" --served-model-name Qwen3-ASR-1.7B-4bit --host 127.0.0.1 --port 8103 > "$LOGS/asr-fast.log" 2>&1
 up 127.0.0.1:8101/v1/models || start "$VLLM/vllm" serve mlx-community/Qwen3-4B-Instruct-2507-4bit --host 127.0.0.1 --port 8101 \
-  --max-model-len 4096 --max-num-seqs 1 --kv-cache-memory-bytes 1073741824 > "$LOGS/llm.log" 2>&1
+  --max-model-len 4096 --max-num-seqs 1 --kv-cache-memory-bytes 1073741824 --enable-auto-tool-choice --tool-call-parser hermes > "$LOGS/llm.log" 2>&1
 if [ "$MT_MODEL" != none ]; then
   up 127.0.0.1:8102/v1/models || start "$VLLM/vllm" serve "$MT_MODEL" --host 127.0.0.1 --port 8102 \
     --max-model-len 4096 --max-num-seqs 1 --kv-cache-memory-bytes 1073741824 > "$LOGS/mt.log" 2>&1

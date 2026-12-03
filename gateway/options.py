@@ -26,7 +26,7 @@ class Context(Fields):
 
 class Options(Fields):
     request_id: str = Field(default="", max_length=64)
-    mode: Literal["transcribe", "polish", "translate"] = "polish"
+    mode: Literal["transcribe", "polish", "translate", "respond"] = "polish"
     language: str = Field(default="auto", pattern=r"^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$")
     output_language: str = Field(default="", pattern=r"^([a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*)?$")
     style: Literal["as_is", "casual", "neutral", "formal"] = "neutral"

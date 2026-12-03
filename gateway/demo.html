@@ -23,13 +23,14 @@
 <h2>Speak → text (dictate or translate)</h2>
 <section>
   <div class="row">
-    <label>Mode <select id="mode"><option value="polish">Dictate (clean up)</option><option value="transcribe">Transcribe only</option><option value="translate">Translate</option></select></label>
+    <label>Mode <select id="mode"><option value="polish">Dictate (clean up)</option><option value="transcribe">Transcribe only</option><option value="translate">Translate</option><option value="respond">Respond (assistant)</option></select></label>
     <label>Into <select id="target"></select></label>
     <label id="speedBox" hidden>Speech model <select id="speed"><option value="accurate">Accurate (full)</option><option value="fast">Fast (4-bit)</option></select></label>
     <button id="rec">Hold to talk</button>
     <button id="free">Start hands-free</button>
     <span class="meta" id="freeState"></span>
   </div>
+  <textarea id="selected" rows="2" placeholder="Optional for Respond: text to work on (like selecting text in an app), e.g. an email to reply to" hidden></textarea>
   <div class="out" id="dictOut" aria-live="polite"></div>
 </section>
 
@@ -56,6 +57,7 @@ const $ = id => document.getElementById(id);
 const fail = async r => { const j = await r.json().catch(() => ({})); return (j.error && j.error.message) || r.statusText; };
 
 fetch("/v1/capabilities").then(r => r.json()).then(c => {
+  $("target").add(new Option("same as me", ""));
   for (const sel of [$("target"), $("target2")]) {
     for (const code of c.output_languages || []) sel.add(new Option(code, code, false, code === "en"));
   }
@@ -80,7 +82,11 @@ function stop() { if (recorder && recorder.state === "recording") recorder.stop(
 async function send(blob, box = $("dictOut")) {
   const mode = $("mode").value, opts = { mode };
   if (!$("speedBox").hidden) opts.speed = $("speed").value;
-  if (mode === "translate") opts.output_language = $("target").value;
+  if (mode === "translate") opts.output_language = $("target").value || "en";
+  if (mode === "respond") {
+    if ($("target").value) opts.output_language = $("target").value;
+    if ($("selected").value.trim()) opts.context = { selected_text: $("selected").value.trim() };
+  }
   const form = new FormData(); form.append("audio", blob, "speech.webm"); form.append("options", JSON.stringify(opts));
   box.textContent = "Working…";
   const t0 = performance.now(), r = await fetch("/v1/dictate", { method: "POST", body: form });
@@ -89,7 +95,9 @@ async function send(blob, box = $("dictOut")) {
   box.innerHTML = "";
   box.append(Object.assign(document.createElement("div"), { textContent: j.text }),
     Object.assign(document.createElement("div"), { className: "raw", textContent: "heard: " + j.raw }),
-    Object.assign(document.createElement("div"), { className: "meta", textContent: `${ms} ms round trip · ${JSON.stringify(j.timings_ms)} · ${j.warnings.join(", ")}` }));
+    Object.assign(document.createElement("div"), { className: "meta", textContent: `${ms} ms round trip · ${JSON.stringify(j.timings_ms)}`
+      + (j.tool_calls && j.tool_calls.length ? " · tools: " + j.tool_calls.map(t => `${t.name}(${Object.values(t.arguments).join(", ")}) ${t.ms} ms`).join(", ") : "")
+      + (j.warnings.length ? " · " + j.warnings.join(", ") : "") }));
 }
 // Hands-free: the mic stays open. Speech start and end are detected from the level, and each utterance is
 // sent while listening continues. Results are added in order, newest last.
@@ -137,6 +145,7 @@ function stopFree() {
   $("free").textContent = "Start hands-free"; $("free").classList.remove("rec"); $("freeState").textContent = "";
 }
 $("free").onclick = () => free ? stopFree() : startFree();
+$("mode").onchange = () => { $("selected").hidden = $("mode").value !== "respond"; };
 
 for (const [down, up] of [["mousedown", "mouseup"], ["touchstart", "touchend"]]) {
   $("rec").addEventListener(down, e => { e.preventDefault(); start(); });

@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 
-from . import prompts
+from . import prompts, tools
 from pathlib import Path
 
 from .options import Options, SpeakRequest, TranslateRequest
@@ -36,15 +36,15 @@ def invalid():
 
 
 def options(data):
-    if isinstance(data, dict) and data.get("mode", "polish") not in ("polish", "transcribe", "translate"):
+    if isinstance(data, dict) and data.get("mode", "polish") not in ("polish", "transcribe", "translate", "respond"):
         raise Fault(400, "unsupported_option", "Unsupported mode.")
     try:
         opts = Options.model_validate(data)
     except ValueError:
         raise invalid() from None
-    if (opts.mode == "translate") != bool(opts.output_language) or (
-            opts.output_language and opts.output_language not in prompts.LANGUAGES):
-        raise Fault(400, "unsupported_option", "translate needs a supported output_language; other modes take none.")
+    if (opts.mode == "translate" and not opts.output_language) or (
+            opts.output_language and (opts.mode not in ("translate", "respond") or opts.output_language not in prompts.LANGUAGES)):
+        raise Fault(400, "unsupported_option", "translate needs a supported output_language; respond may take one; other modes none.")
     if not opts.request_id:
         opts.request_id = uuid.uuid4().hex
     return opts
@@ -241,10 +241,39 @@ def create_app(transport=None):
         except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
             return None, "translate_failed"
 
+    async def respond(raw, opts):
+        """Voxt-style Ask/Rewrite: the LLM answers the spoken request, calling tools when it needs to.
+        Returns (text or None, tool calls made)."""
+        messages, calls = prompts.respond(raw, opts), []
+        try:
+            for _ in range(3):  # at most two tool rounds, then a final answer
+                r = await app.state.client.post(urls["llm"] + "/v1/chat/completions", json={
+                    "model": models["llm"], "messages": messages, "temperature": 0, "max_tokens": 400,
+                    "tools": tools.SPECS})
+                r.raise_for_status()
+                message = r.json()["choices"][0]["message"]
+                if not message.get("tool_calls"):
+                    answer = (message.get("content") or "").strip()
+                    return answer or None, calls
+                messages.append({"role": "assistant", "content": message.get("content") or "",
+                                 "tool_calls": message["tool_calls"]})
+                for call in message["tool_calls"]:
+                    t = time.monotonic()
+                    try:
+                        args = json.loads(call["function"]["arguments"] or "{}")
+                    except ValueError:
+                        args = {}
+                    result = await tools.run(app.state.client, call["function"]["name"], args)
+                    calls.append(dict(name=call["function"]["name"], arguments=args, ms=round((time.monotonic()-t)*1000)))
+                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+        except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
+            pass
+        return None, calls
+
     async def process(opts, pcm, start, decode_ms):
         if opts.speed == "fast" and "asr_fast" not in urls:
             raise Fault(400, "unsupported_option", "This gateway has no fast speech model.")
-        warnings = []
+        warnings, extra = [], {}
         raw, text, language = "", "", opts.language
         timings = dict(decode=decode_ms, asr=0, polish=0)
         asr = "asr_fast" if opts.speed == "fast" else "asr"
@@ -299,6 +328,15 @@ def create_app(transport=None):
             timings["polish"] = round((time.monotonic()-t)*1000)
         elif opts.mode == "polish":
             warnings.append("polish_skipped_empty")
+        if opts.mode == "respond" and raw:
+            t = time.monotonic()
+            used["llm"] = models["llm"]
+            text, calls = await respond(raw, opts)
+            if text is None:
+                text = ""
+                warnings.append("respond_failed")
+            timings["respond"] = round((time.monotonic()-t)*1000)
+            extra["tool_calls"] = calls
         if opts.mode == "translate" and raw:
             # Translate the raw transcript: polishing first risks answering or changing the language (T9).
             t = time.monotonic()
@@ -310,7 +348,7 @@ def create_app(transport=None):
             timings["translate"] = round((time.monotonic()-t)*1000)
         timings["total"] = round((time.monotonic()-start)*1000)
         return dict(request_id=opts.request_id, mode=opts.mode, raw=raw, text=text, language=language,
-                    warnings=warnings, timings_ms=timings, models=used)
+                    warnings=warnings, timings_ms=timings, models=used, **extra)
 
     async def finish(opts, audio, start):
         key = opts.request_id

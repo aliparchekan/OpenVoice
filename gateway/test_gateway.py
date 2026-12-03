@@ -338,3 +338,56 @@ def test_fast_without_a_fast_model_is_rejected(backend):
     with connect(backend) as c:
         assert c.get("/v1/capabilities").json()["speeds"] == ["accurate"]
         assert post(c, {"speed": "fast"}).json()["error"]["code"] == "unsupported_option"
+
+
+# --- respond mode: Voxt-style Ask/Rewrite with tools (T18) ---
+
+def test_respond_calls_a_tool_then_answers(backend):
+    seen = []
+    def serve(req):
+        body = req.read()
+        if req.url.path == "/v1/audio/transcriptions":
+            return httpx.Response(200, json={"text": "language English<asr_text>How's the weather in Toronto? Answer in Chinese."})
+        if req.url.host == "wttr.in":
+            return httpx.Response(200, json={"current_condition": [{"weatherDesc": [{"value": "Sunny"}], "temp_C": "5",
+                "FeelsLikeC": "2", "humidity": "60", "windspeedKmph": "10"}], "weather": [{"mintempC": "1", "maxtempC": "7"}],
+                "nearest_area": [{"areaName": [{"value": "Toronto"}]}]})
+        msgs = json.loads(body)["messages"]
+        seen.append(msgs)
+        if msgs[-1]["role"] == "user":
+            return httpx.Response(200, json={"choices": [{"message": {"content": "", "tool_calls": [{"id": "c1", "type": "function",
+                "function": {"name": "get_weather", "arguments": "{\"location\": \"Toronto\"}"}}]}}]})
+        assert msgs[-1]["role"] == "tool" and "Sunny, 5°C" in msgs[-1]["content"]
+        return httpx.Response(200, json={"choices": [{"message": {"content": "多伦多现在晴，5°C。"}}]})
+    with TestClient(create_app(httpx.MockTransport(serve)), base_url="http://127.0.0.1") as c:
+        body = post(c, {"mode": "respond"}).json()
+    assert body["text"] == "多伦多现在晴，5°C。" and body["raw"].startswith("How's the weather")
+    assert body["tool_calls"][0]["name"] == "get_weather" and body["tool_calls"][0]["arguments"] == {"location": "Toronto"}
+    assert "respond" in body["timings_ms"] and "Selected text" not in seen[0][1]["content"]
+
+
+def test_respond_uses_selected_text_and_reply_language(backend):
+    with connect(backend) as c:
+        r = post(c, {"mode": "respond", "output_language": "zh", "context": {"selected_text": "See you at 3."}})
+    assert r.status_code == 200 and r.json()["text"] == "Hi there."
+    sent = json.loads(backend[1][-1].read())["messages"]
+    assert "Simplified Chinese" in sent[0]["content"] and "Selected text:\nSee you at 3." in sent[1]["content"]
+
+
+def test_respond_failure_keeps_the_transcript(backend):
+    with connect(backend) as c:
+        body = post(c, {"mode": "respond", "context": {"selected_text": "fail-polish"}}).json()
+    assert body["raw"] and body["text"] == "" and "respond_failed" in body["warnings"]
+
+
+def test_web_search_reads_wikipedia_summaries():
+    import asyncio
+    from . import tools
+    def serve(req):
+        assert req.url.host == "en.wikipedia.org" and req.url.params["gsrsearch"] == "F1 champion"
+        return httpx.Response(200, json={"query": {"pages": {"2": {"index": 2, "title": "B", "extract": "second"},
+                                                             "1": {"index": 1, "title": "A", "extract": "first"}}}})
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+            return await tools.run(client, "web_search", {"query": "F1 champion"})
+    assert asyncio.run(go()) == "A: first\n\nB: second"
