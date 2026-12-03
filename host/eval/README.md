@@ -52,3 +52,8 @@ First run: 6 of 8. These are the problems found and fixed:
 | r13 (`output_language: zh`) | Answered in English once tool schemas were attached | The output language is repeated in the user turn |
 
 After the fixes: tools 8/8, respond 24/24, clean-up 16/16.
+
+**Approve path, live.** "Remind me to check the Open Voice test tomorrow at 10." was approved through `/v1/confirm`. Reminders then had "Check Open Voice test", due Friday 4 Dec 2026 at 10:00, and the tool took 1.2 s.
+- The model's reply repeated the request instead of confirming it.
+- A successful action's result now reads "Done. … Tell the user in one short sentence what was done."
+- Replayed for four actions, the replies became confirmations in the request's language: "A reminder … has been set.", "已为您设置提醒：明天下午三点交报告。", "Opened YouTube for you.", "Your New Shortcut 3 has been executed successfully."

@@ -556,3 +556,17 @@ def test_listen_session_takes_a_spoken_yes(backend):
     ("No.", False), ("Cancel that", False), ("算了", False), ("What's the weather tomorrow?", None), ("", None)])
 def test_yes_or_no(heard, answer):
     assert yes_or_no(heard) is answer
+
+
+def test_mcp_results_tell_the_model_what_happened():
+    import asyncio
+    from types import SimpleNamespace as NS
+    class Session:
+        async def call_tool(self, tool, args):
+            return NS(isError=tool == "bad", content=[NS(type="text", text=f"{tool} ok")])
+    m = MCPTools()
+    for tool, action in (("now", False), ("add", True), ("bad", True)):
+        m.add("mac", tool, "", None, Session(), action)
+    run = lambda name: asyncio.run(m.call(name, {}))
+    assert run("now") == "now ok"
+    assert run("add").startswith("Done. add ok") and "did not work" in run("bad")

@@ -66,7 +66,7 @@ class MCPTools:
         return f"{self.tools[name][1]}: {self.tools[name][2]}"
 
     async def call(self, name, args):
-        session, server, tool, _ = self.tools[name]
+        session, server, tool, action = self.tools[name]
         try:
             result = await session.call_tool(tool, args)
         except Exception as exc:
@@ -74,4 +74,6 @@ class MCPTools:
         text = "\n".join(getattr(part, "text", "") or f"[{part.type}]" for part in result.content)
         if result.isError:
             return f"The {tool} tool reported an error: {text[:500]}. Tell the user it did not work."
+        if action:  # a bare "Reminder added: ..." made Qwen3-4B repeat the user's request instead of confirming it
+            return f"Done. {text[:RESULT_CHARS]} Tell the user in one short sentence what was done."
         return text[:RESULT_CHARS] or "Done."
