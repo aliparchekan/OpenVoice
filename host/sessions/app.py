@@ -19,7 +19,7 @@ from . import prompts, tools
 from pathlib import Path
 
 from .options import Options, RespondRequest, TranslateRequest, Turn
-from . import vad as vad_module
+from . import speakers, vad as vad_module
 from .mcp_tools import MCPTools
 
 
@@ -111,7 +111,7 @@ async def decode(source, seconds):
     return pcm
 
 
-def create_app(transport=None, vad_factory=None, mcp=None):
+def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None):
     """vad_factory: makes one voice-activity scorer per listening session (tests inject a fake).
     mcp: MCP tools to offer in respond mode; by default the servers listed in the OPENVOICE_MCP file."""
     vad_factory = vad_factory or vad_module.SileroVAD
@@ -129,6 +129,7 @@ def create_app(transport=None, vad_factory=None, mcp=None):
     if min(limit, capacity) < 1:
         raise ValueError("Duration and session limits must be positive.")
     cache, pending = {}, {}
+    speaker_jobs = set()  # Threads can finish after a client disconnects.
     active = 0
     mcp_tools = mcp or MCPTools()
     confirmations = {}  # confirm id -> Future[bool], while an action waits for the user
@@ -200,7 +201,8 @@ def create_app(transport=None, vad_factory=None, mcp=None):
     async def capabilities(request: Request):
         auth(request)
         return dict(contract="0.6", modes=["transcribe", "polish", "translate", "respond"],
-                    listen=dict(available=vad_module.MODEL.is_file(), vad="silero"),
+                    listen=dict(available=vad_module.MODEL.is_file(), vad="silero",
+                                speakers=speaker_factory is not None or speakers.available()),
                     speeds=["accurate", "fast"] if "asr_fast" in urls else ["accurate"],
                     output_languages=sorted(prompts.LANGUAGES), tools=dict(enabled=tools_on, mcp=sorted(mcp_tools.tools)), languages=["auto", "en", "zh"],
                     streaming=dict(available=True, partials=False), max_audio_seconds=limit,
@@ -596,15 +598,52 @@ def create_app(transport=None, vad_factory=None, mcp=None):
                     raise invalid()
                 partials = tuning.get("partials", True) is not False
                 vad, seg = vad_factory(), vad_module.Segmenter(end_chunks=max(1, end_ms // 32))
+                enabled = msg.get("speakers", False)
+                if not isinstance(enabled, bool):
+                    raise invalid()
+                speaker_session = None
+                if enabled:
+                    if speaker_factory is None and not speakers.available():
+                        raise Fault(400, "unsupported_option", "Speaker labels are unavailable.")
+                    factory = speaker_factory or (lambda: speakers.SpeakerSession(speakers.load_embedder()))
+                    speaker_session = await asyncio.to_thread(factory)
+                previous_job = None
+
+                def start_label(pcm):
+                    nonlocal previous_job
+                    if (speaker_session is None or len(speaker_jobs) >= capacity
+                            or (previous_job is not None and not previous_job.done())):
+                        return None
+                    def label():
+                        try:
+                            return {"speaker": speaker_session.label(pcm)}
+                        except Exception:
+                            return {}  # Optional labelling must never discard a transcript.
+                    previous_job = asyncio.get_running_loop().run_in_executor(None, label)
+                    speaker_jobs.add(previous_job)
+                    previous_job.add_done_callback(speaker_jobs.discard)
+                    return previous_job
+
+                async def speaker_fields(job):
+                    if job is not None:
+                        done, _ = await asyncio.wait([job], timeout=0.045)
+                        if done:
+                            return job.result()
+                    return {}
+
                 history = list(opts.history)
                 partial_route = dict(speed="fast") if "asr_fast" in urls else {}
                 await send(dict(type="ready", request_id=opts.request_id))
 
                 async def utterances():
                     while (item := await queue.get()) is not None:
-                        n, pcm = item
+                        n, pcm, job = item
+                        fields = {}
                         start = time.monotonic()
                         async def emit(kind, data, n=n):
+                            if kind == "transcript":
+                                fields.update(await speaker_fields(job))
+                                data.update(fields)
                             await send(dict(type=kind, utterance=n, **data))
                         u = opts.model_copy(update=dict(history=history[-20:], request_id=f"{opts.request_id}-{n}"))
                         try:
@@ -612,12 +651,12 @@ def create_app(transport=None, vad_factory=None, mcp=None):
                         except Fault as fault:
                             await send(dict(type="error", utterance=n, error=fault.detail))
                             continue
-                        await send(dict(type="final", utterance=n, result=result))
+                        await send(dict(type="final", utterance=n, result=result, **fields))
                         if opts.mode == "respond" and result["raw"] and result["text"]:
                             history.extend([Turn(role="user", content=result["raw"][:8000]),
                                             Turn(role="assistant", content=result["text"][:8000])])
 
-                async def reply(n, pcm):
+                async def reply(n, pcm, job):
                     """An utterance while an action waits: a yes or no answers it; anything else declines it and
                     is processed as a new request."""
                     p = opts.model_copy(update=dict(mode="transcribe", output_language="", **partial_route))
@@ -628,9 +667,10 @@ def create_app(transport=None, vad_factory=None, mcp=None):
                     said = prompts.yes_or_no(heard)
                     resolve(waiting[0], said is True)
                     if said is None:
-                        await queue.put((n, pcm))
+                        await queue.put((n, pcm, job))
                     else:
-                        await send(dict(type="transcript", utterance=n, raw=heard, answer="yes" if said else "no"))
+                        await send(dict(type="transcript", utterance=n, raw=heard, answer="yes" if said else "no",
+                                        **await speaker_fields(job)))
 
                 async def partial(n, pcm):
                     p = opts.model_copy(update=dict(mode="transcribe", output_language="", **partial_route))
@@ -663,7 +703,7 @@ def create_app(transport=None, vad_factory=None, mcp=None):
                         event = seg.flush()
                         if event and event[0] == "end":
                             await send(dict(type="speech_end", utterance=current[0]))
-                            await queue.put((current[0], event[1]))
+                            await queue.put((current[0], event[1], start_label(event[1])))
                         await queue.put(None)
                         await worker
                         await send(dict(type="done"))
@@ -685,9 +725,9 @@ def create_app(transport=None, vad_factory=None, mcp=None):
                                 partial_task.cancel()
                             await send(dict(type="speech_end" if event[0] == "end" else "speech_dropped", utterance=current[0]))
                             if event[0] == "end" and waiting[0] in confirmations:
-                                tasks.append(asyncio.create_task(reply(current[0], event[1])))
+                                tasks.append(asyncio.create_task(reply(current[0], event[1], start_label(event[1]))))
                             elif event[0] == "end":
-                                await queue.put((current[0], event[1]))
+                                await queue.put((current[0], event[1], start_label(event[1])))
                         elif seg.active and partials:
                             heard = len(seg.audio())
                             if heard - last_partial >= 19200 and not (partial_task and not partial_task.done()):

@@ -30,6 +30,7 @@
     <label id="speedBox" hidden>Speech model <select id="speed"><option value="accurate">Accurate (full)</option><option value="fast">Fast (4-bit)</option></select></label>
     <button id="rec">Hold to talk</button>
     <button id="free">Start hands-free</button>
+    <label id="speakerBox" hidden><input id="speakers" type="checkbox"> Label speakers in hands-free mode</label>
     <span class="meta" id="freeState"></span>
   </div>
   <textarea id="selected" rows="2" placeholder="Optional for Respond: text to work on (like selecting text in an app), e.g. an email to reply to" hidden></textarea>
@@ -63,6 +64,7 @@ fetch("/v1/capabilities").then(r => r.json()).then(c => {
   for (const sel of [$("target"), $("target2")]) {
     for (const code of c.output_languages || []) sel.add(new Option(code, code, false, code === "en"));
   }
+  $("speakerBox").hidden = !c.listen?.speakers;
   $("speedBox").hidden = !(c.speeds || []).includes("fast");
 });
 fetch("/v1/health").then(r => r.json()).then(h => {
@@ -185,16 +187,17 @@ async function startFree() {
   if (opts.mode === "translate") opts.output_language = $("target").value || "en";
   if (opts.mode === "respond") Object.assign(opts, respondOptions());
   const turns = {}, ended = {};
-  ws.onopen = () => ws.send(JSON.stringify({ type: "start", options: opts, audio: { encoding: "pcm_s16le", sample_rate: 16000, channels: 1 } }));
+  ws.onopen = () => ws.send(JSON.stringify({ type: "start", speakers: $("speakers").checked, options: opts, audio: { encoding: "pcm_s16le", sample_rate: 16000, channels: 1 } }));
   ws.onmessage = m => {
     const e = JSON.parse(m.data), n = e.utterance, respond = opts.mode === "respond";
+    const speaker = e.speaker?.name || e.speaker?.id;
     if (e.type === "ready") { $("freeState").textContent = "Listening…"; return; }
     if (e.type === "speech_start") { $("freeState").textContent = "Hearing you…"; live("…"); }
     else if (e.type === "partial") live(e.text);
     else if (e.type === "speech_end") { ended[n] = performance.now(); $("freeState").textContent = "Listening…"; }
     else if (e.type === "speech_dropped") live("");
-    else if (e.type === "transcript" && e.answer) { live(""); turn("you", "You", e.raw); }  // a spoken yes / no to a confirm
-    else if (e.type === "transcript") { live(""); if (respond) turns[n] = { you: turn("you", "You", e.raw) }; }
+    else if (e.type === "transcript" && e.answer) { live(""); turn("you", speaker || "You", e.raw); }  // a spoken yes / no to a confirm
+    else if (e.type === "transcript") { live(""); if (respond) turns[n] = { you: turn("you", speaker || "You", e.raw) }; }
     else if (e.type === "confirm") confirmAction(e, approve => ws.send(JSON.stringify({ type: "confirm", id: e.id, approve })), true);
     else if (e.type === "tool" && respond) (turns[n].note = turns[n].note || turn("note", "", "")).textContent = `Looking up ${e.name.replace("_", " ")}: ${Object.values(e.arguments).join(", ")}…`;
     else if (e.type === "delta" && respond) { const t = turns[n]; if (!t.out) { t.first = Math.round(performance.now() - ended[n]); t.out = turn("bot", "OpenVoice", ""); } t.out.textContent += e.text; }
@@ -208,7 +211,7 @@ async function startFree() {
         history.push({ role: "user", content: r.raw }, { role: "assistant", content: r.text || "" }); history = history.slice(-20);
       } else {
         const box = document.createElement("div"); box.className = "entry"; $("dictOut").append(box);
-        box.append(Object.assign(document.createElement("div"), { textContent: r.text }),
+        box.append(Object.assign(document.createElement("div"), { textContent: speaker ? speaker + ": " + r.text : r.text }),
           Object.assign(document.createElement("div"), { className: "raw", textContent: "heard: " + r.raw }),
           Object.assign(document.createElement("div"), { className: "meta", textContent: `ready ${ms} ms after you stopped · ${JSON.stringify(r.timings_ms)}` }));
       }

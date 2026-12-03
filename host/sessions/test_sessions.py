@@ -415,8 +415,8 @@ class FakeVAD:
         return 0.9 if any(chunk) else 0.0
 
 
-def speak(ws, seconds_quiet_before=0.3, seconds_speech=1.0, seconds_quiet_after=0.8):
-    for seconds, sample in ((seconds_quiet_before, b"\0\0"), (seconds_speech, b"\1\0"), (seconds_quiet_after, b"\0\0")):
+def speak(ws, seconds_quiet_before=0.3, seconds_speech=1.0, seconds_quiet_after=0.8, voice=b"\1\0"):
+    for seconds, sample in ((seconds_quiet_before, b"\0\0"), (seconds_speech, voice), (seconds_quiet_after, b"\0\0")):
         for _ in range(int(seconds * 10)):
             ws.send_bytes(sample * 1600)  # 100 ms frames
 
@@ -430,19 +430,84 @@ def listen_events(ws, until):
             return out
 
 
-def test_listen_session_transcribes_each_utterance(backend):
-    with TestClient(create_app(backend[0], vad_factory=FakeVAD), base_url="http://127.0.0.1") as c, \
-            c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
-        ws.send_text(json.dumps({"type": "start", "options": {"mode": "polish"},
-                                 "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}}))
+@pytest.mark.parametrize("start_fields", [{}, {"speakers": False}])
+def test_listen_session_transcribes_each_utterance(backend, start_fields):
+    def unused_speakers():
+        pytest.fail("Speaker labelling needs an explicit opt-in")
+
+    app = create_app(backend[0], vad_factory=FakeVAD, speaker_factory=unused_speakers)
+    with TestClient(app, base_url="http://127.0.0.1") as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({"type": "start", "options": {"mode": "polish"}, **start_fields,
+                      "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}})
         assert ws.receive_json()["type"] == "ready"
         speak(ws)
         events = listen_events(ws, "final")
         kinds = [e["type"] for e in events]
+        assert all("speaker" not in e for e in events)
         assert kinds[0] == "speech_start" and "speech_end" in kinds and "transcript" in kinds
         assert events[-1]["utterance"] == 1 and events[-1]["result"]["text"] == "Hi there."
         ws.send_text(json.dumps({"type": "stop"}))
         assert listen_events(ws, "done")[-1]["type"] == "done"
+
+
+@pytest.mark.parametrize("enrolled", [False, True])
+def test_listen_labels_two_voices(backend, tmp_path, monkeypatch, enrolled):
+    import numpy as np
+    from . import speakers
+
+    monkeypatch.delenv("OPENVOICE_SPEAKERS", raising=False)
+    if enrolled:
+        store = tmp_path / "speakers.json"
+        store.write_text(json.dumps({"model": speakers.MODEL_ID, "voices": {"Ali": [1., 0.]}}))
+        monkeypatch.setenv("OPENVOICE_SPEAKERS", str(store))
+
+    def embed(pcm):
+        return np.array([1., 0.] if max(pcm) == 1 else [0., 1.])
+
+    app = create_app(backend[0], vad_factory=FakeVAD, speaker_factory=lambda: speakers.SpeakerSession(embed))
+    with TestClient(app, base_url="http://127.0.0.1") as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        assert c.get("/v1/capabilities").json()["listen"]["speakers"] is True
+        ws.send_json({"type": "start", "options": {"mode": "transcribe"}, "speakers": True,
+                      "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}})
+        assert ws.receive_json()["type"] == "ready"
+        labels = []
+        for voice in (b"\1\0", b"\2\0", b"\1\0"):
+            speak(ws, voice=voice)
+            events = listen_events(ws, "final")
+            label = events[-1]["speaker"]
+            assert next(e for e in events if e["type"] == "transcript")["speaker"] == label
+            assert isinstance(label["score"], (float, int))
+            labels.append(label)
+        assert labels[0]["id"] == labels[2]["id"] != labels[1]["id"]
+        assert labels[0].get("name") == ("Ali" if enrolled else None)
+        assert "name" not in labels[1]
+        if not enrolled:
+            assert [label["id"] for label in labels] == ["S1", "S2", "S1"]
+
+
+def test_listen_slow_speaker_still_sends_final(backend):
+    from threading import Event
+
+    release = Event()
+    calls = []
+    class SlowSpeaker:
+        def label(self, pcm):
+            calls.append(len(pcm))
+            release.wait(timeout=3)
+            return {"id": "S1", "score": 1.}
+
+    app = create_app(backend[0], vad_factory=FakeVAD, speaker_factory=SlowSpeaker)
+    with TestClient(app, base_url="http://127.0.0.1") as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({"type": "start", "options": {"mode": "transcribe"}, "speakers": True,
+                      "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}})
+        assert ws.receive_json()["type"] == "ready"
+        try:
+            for _ in range(2):
+                speak(ws)
+                assert all("speaker" not in e for e in listen_events(ws, "final"))
+            assert len(calls) == 1
+        finally:
+            release.set()
 
 
 def test_listen_respond_keeps_the_conversation(backend):
