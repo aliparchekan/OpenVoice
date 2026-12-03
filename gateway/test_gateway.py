@@ -24,6 +24,8 @@ def backend(monkeypatch):
             if b"broken" in body:
                 return httpx.Response(500)
             return httpx.Response(200, json={"text": "language English<asr_text>hi there"})
+        if req.url.path == "/health":
+            return httpx.Response(200)
         if req.url.path == "/v1/audio/speech":
             return httpx.Response(200, content=b"RIFFfake", headers={"content-type": "audio/wav"})
         assert req.url.path == "/v1/chat/completions"
@@ -282,3 +284,11 @@ def test_demo_page_served_on_loopback(backend):
     with connect(backend) as c:
         r = c.get("/demo")
         assert r.status_code == 200 and "OpenVoice gateway demo" in r.text
+
+
+def test_vllm_omni_paths_alias_converse(backend, duplex):
+    with connect(backend) as c:
+        with c.websocket_connect("ws://127.0.0.1/v1/realtime?duplex=1") as ws:
+            ws.send_text(json.dumps({"type": "ping"}))
+            assert ws.receive_json()["type"] == "echo"
+        assert c.get("/health").status_code == 200

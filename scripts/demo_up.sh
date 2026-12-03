@@ -1,41 +1,48 @@
 #!/bin/bash
-# Start the OpenVoice demo stack. Idempotent: anything already answering is left alone.
-#   Mac:          Qwen3-ASR-1.7B (8100), Qwen3-4B-Instruct 4-bit polish (8101), Hy-MT2-7B 4-bit translate (8102), gateway (8765)
-#   GN100 809a:   Qwen3-TTS (8091)   GN100 702c: MiniCPM-o duplex (8097)
-# Env: VLLM_METAL (vllm-metal venv bin), GW_PY (gateway venv python), GN_TTS / GN_DUPLEX (ssh hosts).
+# Start the whole OpenVoice stack on this Mac. Idempotent: anything already answering is left alone.
+#   8100 Qwen3-ASR-1.7B (speech)      8101 Qwen3-4B-Instruct 4-bit (clean-up; also translation by default)
+#   8091 Qwen3-TTS (speech output)    8998 Haru-4B web demo (full-duplex, MLX 8-bit)   8765 gateway (+ /demo page)
+#   8102 Hy-MT2-7B 4-bit translation only with MT_MODEL=mlx-community/Hy-MT2-7B-4bit (+5.4 GB; skip when Haru runs)
+# All together peaks near 22 GB. Close heavy apps first on a 32 GB Mac. One-time Haru setup: spikes/t16_haru/setup_haru_mac.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
-VLLM_METAL=${VLLM_METAL:-$HOME/openvoice-work/vllm-metal/.venv-vllm-metal/bin}
-GW_PY=${GW_PY:-$HOME/openvoice-work/gw/bin/python}
-GN_TTS=${GN_TTS:-admin@10.1.1.22}
-GN_DUPLEX=${GN_DUPLEX:-admin@10.1.1.47}
-LOGS=${LOGS:-/tmp/openvoice-demo}; mkdir -p "$LOGS"
+W=${OPENVOICE_WORK:-$HOME/openvoice-work}
+VLLM=$W/vllm-metal/.venv-vllm-metal/bin
+GW_PY=${GW_PY:-$W/gw/bin/python}
+MT_MODEL=${MT_MODEL:-none}
+TTS_MODEL=${TTS_MODEL:-Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice}
+LOGS=${LOGS:-$W/logs}; mkdir -p "$LOGS"
 up() { curl -s -m 2 -o /dev/null -w '%{http_code}' "$1" | grep -q 200; }
+start() { nohup "$@" < /dev/null & }
 
-# Remote models (started with the serve scripts kept on each box, see docs/results/T11.md).
-ssh -o BatchMode=yes "$GN_DUPLEX" 'curl -s -m 2 localhost:8097/health >/dev/null || (cd ~/openvoice && nohup bash serve_duplex.sh > duplex.log 2>&1 < /dev/null &)'
-ssh -o BatchMode=yes "$GN_TTS" 'curl -s -m 2 localhost:8091/health >/dev/null || (cd ~/openvoice && nohup bash serve_tts.sh > tts.log 2>&1 < /dev/null &)'
-pgrep -f "18097:127.0.0.1:8097" >/dev/null || ssh -o BatchMode=yes -f -N -L 18097:127.0.0.1:8097 "$GN_DUPLEX" >/dev/null 2>&1
-pgrep -f "18091:127.0.0.1:8091" >/dev/null || ssh -o BatchMode=yes -f -N -L 18091:127.0.0.1:8091 "$GN_TTS" >/dev/null 2>&1
-
-# Local models on the Mac. The ASR cache cap (T13) needs PR #9's cache_profile; without it ASR still runs, using more memory.
+# The ASR cache cap (T13, PR #9) halves its memory; without the profile ASR still runs.
 up 127.0.0.1:8100/v1/models || OPENVOICE_MLX_CACHE_MIB=128 PYTHONPATH="$PWD/spikes/t13_models/cache_profile" \
-  nohup "$VLLM_METAL/vllm" serve Qwen/Qwen3-ASR-1.7B --host 127.0.0.1 --port 8100 > "$LOGS/asr.log" 2>&1 < /dev/null &
-up 127.0.0.1:8101/v1/models || nohup "$VLLM_METAL/vllm" serve mlx-community/Qwen3-4B-Instruct-2507-4bit --host 127.0.0.1 --port 8101 \
-  --max-model-len 4096 --max-num-seqs 1 --kv-cache-memory-bytes 1073741824 > "$LOGS/llm.log" 2>&1 < /dev/null &
-# Translation model on the Mac (Hy-MT2-7B 4-bit, ~5.4 GB). MT_MODEL=none uses the polish LLM instead (no extra memory).
-MT_MODEL=${MT_MODEL:-mlx-community/Hy-MT2-7B-4bit}
+  start "$VLLM/vllm" serve Qwen/Qwen3-ASR-1.7B --host 127.0.0.1 --port 8100 > "$LOGS/asr.log" 2>&1
+up 127.0.0.1:8101/v1/models || start "$VLLM/vllm" serve mlx-community/Qwen3-4B-Instruct-2507-4bit --host 127.0.0.1 --port 8101 \
+  --max-model-len 4096 --max-num-seqs 1 --kv-cache-memory-bytes 1073741824 > "$LOGS/llm.log" 2>&1
 if [ "$MT_MODEL" != none ]; then
-  up 127.0.0.1:8102/v1/models || nohup "$VLLM_METAL/vllm" serve "$MT_MODEL" --host 127.0.0.1 --port 8102 \
-    --max-model-len 4096 --max-num-seqs 1 --kv-cache-memory-bytes 1073741824 > "$LOGS/mt.log" 2>&1 < /dev/null &
-  MT_ENV="OPENVOICE_MT_URL=http://127.0.0.1:8102 OPENVOICE_MT_MODEL=$MT_MODEL"
+  up 127.0.0.1:8102/v1/models || start "$VLLM/vllm" serve "$MT_MODEL" --host 127.0.0.1 --port 8102 \
+    --max-model-len 4096 --max-num-seqs 1 --kv-cache-memory-bytes 1073741824 > "$LOGS/mt.log" 2>&1
 fi
-for i in $(seq 1 80); do up 127.0.0.1:8100/v1/models && up 127.0.0.1:8101/v1/models && { [ "$MT_MODEL" = none ] || up 127.0.0.1:8102/v1/models; } && break; sleep 3; done
+up 127.0.0.1:8091/health || VLLM_METAL_BACKEND=mps PYTORCH_ENABLE_MPS_FALLBACK=0 start "$VLLM/vllm-omni" serve "$TTS_MODEL" --omni \
+  --deploy-config "$W/vllm-metal/vllm_metal/pytorch_backend/deploy/qwen3_tts_mps.yaml" --host 127.0.0.1 --port 8091 > "$LOGS/tts.log" 2>&1
+# Full-duplex: Haru's own web demo on the authors' MLX runtime (better answers, 6.9 GB). Through the gateway's
+# /v1/converse instead: run haru-runtime/serve_haru.sh 8097 (vLLM-Omni path, 11 GB) and set OPENVOICE_DUPLEX_URL.
+up 127.0.0.1:8998/ || start "$W/haru-client/bin/python" "$W/haru-runtime/serve_haru_mlx_web.py" --host 127.0.0.1 --port 8998 > "$LOGS/haru.log" 2>&1
 
-# Gateway. Every model is configurable here (OPENVOICE_*_URL / *_MODEL); see docs/contract.md.
-up 127.0.0.1:8765/v1/capabilities || env ${MT_ENV:-} OPENVOICE_LLM_MODEL=mlx-community/Qwen3-4B-Instruct-2507-4bit \
-  OPENVOICE_DUPLEX_URL='ws://127.0.0.1:18097/v1/realtime?duplex=1' OPENVOICE_TTS_URL=http://127.0.0.1:18091 \
-  nohup "$GW_PY" -m gateway > "$LOGS/gateway.log" 2>&1 < /dev/null &
+echo "Loading models (first start takes 1-3 min)..."
+for i in $(seq 1 100); do
+  up 127.0.0.1:8100/v1/models && up 127.0.0.1:8101/v1/models && up 127.0.0.1:8091/health && up 127.0.0.1:8998/ \
+    && { [ "$MT_MODEL" = none ] || up 127.0.0.1:8102/v1/models; } && break
+  sleep 3
+done
+
+MT_ENV=""; [ "$MT_MODEL" != none ] && MT_ENV="OPENVOICE_MT_URL=http://127.0.0.1:8102 OPENVOICE_MT_MODEL=$MT_MODEL"
+up 127.0.0.1:8765/v1/capabilities || start env $MT_ENV OPENVOICE_LLM_MODEL=mlx-community/Qwen3-4B-Instruct-2507-4bit \
+  OPENVOICE_TTS_URL=http://127.0.0.1:8091 OPENVOICE_TTS_MODEL="$TTS_MODEL" \
+  ${OPENVOICE_DUPLEX_URL:+OPENVOICE_DUPLEX_URL=$OPENVOICE_DUPLEX_URL} \
+  "$GW_PY" -m gateway > "$LOGS/gateway.log" 2>&1
 for i in $(seq 1 20); do up 127.0.0.1:8765/v1/capabilities && break; sleep 1; done
 curl -s 127.0.0.1:8765/v1/health; echo
-echo "Demo page: http://127.0.0.1:8765/demo  (remote models can take 2-3 min after a cold start; rerun to check)"
+echo "Dictation/translation/speech page: http://127.0.0.1:8765/demo"
+echo "Full-duplex conversation (Haru-4B, local): http://127.0.0.1:8998"

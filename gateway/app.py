@@ -164,6 +164,21 @@ def create_app(transport=None):
         auth(request)  # same rule as the API: open on 127.0.0.1, token elsewhere
         return Response(DEMO.read_bytes(), media_type="text/html")
 
+    async def probe_duplex():
+        # ws(s)://host:port/... -> http(s)://host:port/health
+        base = duplex_url.replace("ws", "http", 1).split("/v1/")[0]
+        try:
+            return (await app.state.client.get(base + "/health", timeout=3)).status_code == 200
+        except httpx.HTTPError:
+            return False
+
+    @app.get("/health")
+    async def duplex_health(request: Request):
+        """vLLM-Omni's health path, so stock realtime clients can use the gateway as their server."""
+        auth(request)
+        ok = bool(duplex_url) and await probe_duplex()
+        return Response(status_code=200 if ok else 503)
+
     @app.get("/v1/health")
     async def health(request: Request):
         auth(request)
@@ -173,13 +188,6 @@ def create_app(transport=None):
                 response.raise_for_status()
                 return any(row["id"] == models[k] for row in response.json()["data"])
             except (httpx.HTTPError, KeyError, TypeError, ValueError):
-                return False
-        async def probe_duplex():
-            # ws(s)://host:port/... -> http(s)://host:port/health
-            base = duplex_url.replace("ws", "http", 1).split("/v1/")[0]
-            try:
-                return (await app.state.client.get(base + "/health", timeout=3)).status_code == 200
-            except httpx.HTTPError:
                 return False
         asr, llm = await asyncio.gather(probe("asr"), probe("llm"))
         backends = {k: dict(ok=ok, model=models[k]) for k, ok in (("asr", asr), ("llm", llm))}
@@ -402,6 +410,7 @@ def create_app(transport=None):
         except Exception as exc:
             await ws_fail(ws, exc)
 
+    @app.websocket("/v1/realtime")  # vLLM-Omni's path: stock clients (e.g. Haru's web demo) need no patch
     @app.websocket("/v1/converse")
     async def converse(ws: WebSocket):
         """Full-duplex conversation: relays the vLLM-Omni realtime protocol (JSON text frames) both ways.

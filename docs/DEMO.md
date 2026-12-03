@@ -1,6 +1,6 @@
 # OpenVoice demo run sheet
 
-Everything runs on our own machines (no cloud). About 8 minutes.
+Everything runs on this Mac (no cloud, no GPU server). About 8 minutes.
 
 ## Before (10 min ahead)
 
@@ -19,14 +19,14 @@ Everything runs on our own machines (no cloud). About 8 minutes.
 | 4 | **Translate speech**: page, mode *Translate*, into `en`, hold to talk in Chinese | Raw transcript plus translation; questions stay questions; names kept | *Text → translation* box (pre-filled) |
 | 5 | **Translate text** into `ja` or `ko` | 35 target languages; Hy-MT2-7B on the Mac, about 0.4 s; swappable by config | – |
 | 6 | **Speech output** (stage 2): *Speak* with Voice Vivian or Ryan, Style "cheerful" | TTS from the same gateway, about 1.5 s to audio | Play `tts_excited_sample.wav` |
-| 7 | **Full-duplex** (stage 2): live conversation page; ask a question, then **interrupt** while it answers | One model listens and speaks at once (MiniCPM-o 4.5); answer starts about 1.4 s after you stop on a good link | Read out results from `docs/results/T11.md` |
+| 7 | **Full-duplex** (stage 2): open http://127.0.0.1:8998, upload a voice clip (e.g. `~/openvoice-work/haru-runtime/voices/en-neutral.wav`), *Start conversation*, wait for Haru's greeting, ask a clear question, then **interrupt** while it answers | One local model listens and speaks at once (Haru-4B, 8-bit, on this Mac, 4× faster than real time) | Read results from `docs/results/T16.md` |
 
 ## Honest limits to mention if asked
 
 - Clean-up falls back to the raw transcript on about 1 in 6 utterances. The raw text is already punctuated, so nothing is lost, but there is less polish.
 - Live partial text while speaking is not on yet; text appears after release.
 - Emotion control in TTS is untested on the small model. Expressive TTS and Haru-4B are next (stage 2).
-- The full-duplex interruption path still needs a live check with a person.
+- Full-duplex: Haru answers clear English questions; Chinese and casual speech are weak (T16). Keep questions short and clear.
 
 ## After
 
