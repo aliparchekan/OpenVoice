@@ -27,4 +27,11 @@ ASR + 实时翻译。情感化 TTS 与全双工打断插话在后续阶段加入
 
 ## 状态
 
-空骨架。文档目录结构参考 yetone/magpie。
+首期 Host 已可在 Apple silicon 本地运行：听写（精确 / 快速两档识别模型）、整理、翻译，以及类似 Voxt 的应答模式（流式输出、可追问）。时延见 `docs/subsystems/asr-pipeline.md`。
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r host/requirements.txt
+host/workers/start_local.sh        # 启动本地模型和 Host，然后打开 http://127.0.0.1:8765/demo
+```
+
+接口：`docs/reference.md` · 客户端接入：`docs/integrating.md` · 演示：`docs/demo.md`。文档目录结构参考 yetone/magpie。

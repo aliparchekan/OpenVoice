@@ -1,0 +1,108 @@
+{
+  "threshold": 0.35,
+  "dev_scores": {
+    "0.2": 144,
+    "0.25": 160,
+    "0.3": 168,
+    "0.35": 169,
+    "0.4": 168,
+    "0.45": 169,
+    "0.5": 167,
+    "0.55": 159,
+    "0.6": 143,
+    "0.65": 116,
+    "0.7": 71,
+    "0.75": 41,
+    "0.8": 18
+  },
+  "load_ms": 212.78166699994472,
+  "cold_ms": 235.29595800027892,
+  "latency_n": 168,
+  "latency_ms": [
+    19.047124500502832,
+    19.51291249897622
+  ],
+  "live": {
+    "AMI-TS3003b": {
+      "anon": {
+        "n": 32,
+        "correct": 32,
+        "named": 0,
+        "split": 0,
+        "speakers": 4,
+        "merge": 0,
+        "clusters": 4
+      },
+      "enrolled": {
+        "n": 32,
+        "correct": 32,
+        "named": 32,
+        "split": 0,
+        "speakers": 4,
+        "merge": 0,
+        "clusters": 4
+      }
+    },
+    "AliMeeting-R8002_M8003_MS803": {
+      "anon": {
+        "n": 32,
+        "correct": 30,
+        "named": 0,
+        "split": 1,
+        "speakers": 4,
+        "merge": 1,
+        "clusters": 4
+      },
+      "enrolled": {
+        "n": 32,
+        "correct": 32,
+        "named": 32,
+        "split": 0,
+        "speakers": 4,
+        "merge": 0,
+        "clusters": 4
+      }
+    },
+    "ASCEND-test": {
+      "anon": {
+        "n": 16,
+        "correct": 14,
+        "named": 0,
+        "split": 1,
+        "speakers": 2,
+        "merge": 0,
+        "clusters": 3
+      },
+      "enrolled": {
+        "n": 16,
+        "correct": 14,
+        "named": 14,
+        "split": 1,
+        "speakers": 2,
+        "merge": 0,
+        "clusters": 3
+      }
+    }
+  },
+  "recordings": {
+    "AMI-TS3003b": {
+      "ref_s": 86.21000000000001,
+      "miss_s": 15.260000000000039,
+      "fa_s": 0.0,
+      "confusion_s": 0.7620000000000005
+    },
+    "AliMeeting-R8002_M8003_MS803": {
+      "ref_s": 75.27000000000001,
+      "miss_s": 6.618000000000023,
+      "fa_s": 2.7159999999999584,
+      "confusion_s": 7.643999999999977
+    },
+    "ASCEND-test": {
+      "ref_s": 48.470187500000016,
+      "miss_s": 0.7360000000000042,
+      "fa_s": 0.0,
+      "confusion_s": 19.540000000000006
+    }
+  },
+  "peak_rss_mib": 228.234375
+}

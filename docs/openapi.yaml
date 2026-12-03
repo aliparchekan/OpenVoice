@@ -1,0 +1,329 @@
+openapi: 3.1.0
+info:
+  title: OpenVoice gateway
+  version: 0.1.0
+  description: >
+    HTTP part of the OpenVoice gateway contract v0. Prose, principles and the
+    WebSocket stream (/v1/dictate/stream) are in contract.md.
+servers:
+  - url: http://127.0.0.1:8765
+    description: Local gateway on the same Mac
+security:
+  - bearer: []
+  - {}
+paths:
+  /v1/health:
+    get:
+      summary: Gateway and backend status
+      responses:
+        "200":
+          description: Status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /v1/capabilities:
+    get:
+      summary: What this gateway supports
+      responses:
+        "200":
+          description: Capabilities
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Capabilities" }
+  /v1/translate:
+    post:
+      summary: Translate typed or selected text
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text, output_language]
+              properties:
+                text: { type: string, maxLength: 8000 }
+                output_language: { type: string }
+                dictionary: { type: array, maxItems: 500, items: { $ref: "#/components/schemas/DictTerm" } }
+                request_id: { type: string, maxLength: 64 }
+      responses:
+        "200":
+          description: Translation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string }
+                  source: { type: string }
+                  text: { type: string }
+                  output_language: { type: string }
+                  timings_ms: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/confirm:
+    post:
+      summary: Answer a `confirm` event (an MCP action waiting for the user)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, approve]
+              properties:
+                id: { type: string }
+                approve: { type: boolean }
+      responses:
+        "200": { description: Answer delivered; the action runs or is declined }
+        "404": { description: No action is waiting for that id (answered already or timed out) }
+  /v1/speakers:
+    get:
+      summary: List enrolled voices (names only, never voiceprints)
+      responses:
+        "200":
+          description: Enrolled voices
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [model, speakers]
+                properties:
+                  model: { type: string }
+                  speakers:
+                    type: array
+                    items: { $ref: "#/components/schemas/Speaker" }
+        "400": { description: "unsupported_option: speaker labels are unavailable" }
+        "409": { description: "enrolment_failed: the store belongs to another speaker model" }
+    post:
+      summary: Enrol a voice from about 15 s of one person talking (needs their consent)
+      description: >
+        Keeps only the speech and needs 10 s of it. Stores one voiceprint on this computer
+        and discards the audio. Enrolling a name again replaces it.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [name, consent, audio]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 64 }
+                consent: { type: string, enum: ["true"], description: The person being enrolled agrees }
+                audio: { type: string, format: binary }
+      responses:
+        "200":
+          description: Enrolled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Speaker" }
+        "400": { description: "bad_request, too_little_speech or unsupported_option" }
+        "409": { description: "enrolment_failed: the store belongs to another speaker model" }
+  /v1/speakers/{id}:
+    delete:
+      summary: Delete one enrolled voice
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  deleted: { type: boolean }
+        "404": { description: No voice with that id }
+        "409": { description: "enrolment_failed: the store belongs to another speaker model" }
+  /v1/respond:
+    post:
+      summary: Typed request or follow-up in respond mode (add ?stream=1 for server-sent events)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, maxLength: 8000 }
+                output_language: { type: string }
+                history: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Turn" } }
+                context: { $ref: "#/components/schemas/AppContext" }
+                request_id: { type: string, maxLength: 64 }
+      responses:
+        "200":
+          description: Result, or text/event-stream with ?stream=1
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DictateResult" }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/dictate:
+    post:
+      summary: Recognise one recording, then clean up, translate or respond (add ?stream=1 for server-sent events)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [audio]
+              properties:
+                audio:
+                  type: string
+                  format: binary
+                  description: WAV PCM16 16 kHz mono preferred; any ffmpeg-decodable format accepted.
+                options:
+                  type: string
+                  description: DictateOptions as a JSON string.
+                  contentMediaType: application/json
+                  contentSchema: { $ref: "#/components/schemas/DictateOptions" }
+            encoding:
+              options: { contentType: application/json }
+      responses:
+        "200":
+          description: Result (also for empty audio, with empty text)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DictateResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    DictateOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        request_id: { type: string, maxLength: 64 }
+        mode: { type: string, enum: [transcribe, polish, translate, respond], default: polish }
+        language: { type: string, default: auto, description: "BCP-47 hint or 'auto'" }
+        output_language: { type: string, description: "Required for translate, optional for respond, rejected otherwise" }
+        speed: { type: string, enum: [accurate, fast], default: accurate }
+        history:
+          type: array
+          maxItems: 20
+          items: { $ref: "#/components/schemas/Turn" }
+        style: { type: string, enum: [as_is, casual, neutral, formal], default: neutral }
+        instructions: { type: string, maxLength: 2000 }
+        dictionary:
+          type: array
+          maxItems: 500
+          items: { $ref: "#/components/schemas/DictTerm" }
+        context: { $ref: "#/components/schemas/AppContext" }
+    Turn:
+      type: object
+      required: [role, content]
+      additionalProperties: false
+      properties:
+        role: { type: string, enum: [user, assistant] }
+        content: { type: string, maxLength: 8000 }
+    DictTerm:
+      type: object
+      required: [term]
+      additionalProperties: false
+      properties:
+        term: { type: string, maxLength: 100 }
+        aliases:
+          type: array
+          maxItems: 10
+          items: { type: string, maxLength: 100 }
+    AppContext:
+      type: object
+      additionalProperties: false
+      properties:
+        app_id: { type: string }
+        app_name: { type: string }
+        field_kind: { type: string, enum: [chat, email, document, code, search, terminal, other] }
+        text_before: { type: string, maxLength: 2000 }
+        selected_text: { type: string, maxLength: 8000 }
+        url_host: { type: string }
+    DictateResult:
+      type: object
+      required: [request_id, text, raw, mode, warnings, timings_ms, models]
+      properties:
+        request_id: { type: string }
+        text: { type: string }
+        raw: { type: string }
+        language: { type: string }
+        mode: { type: string, enum: [transcribe, polish, translate, respond] }
+        tool_calls:
+          type: array
+          items: { type: object, properties: { name: { type: string }, arguments: { type: object }, ms: { type: integer } } }
+        warnings:
+          type: array
+          items:
+            type: string
+            enum: [polish_failed, polish_not_needed, translate_failed, respond_failed, polish_skipped_empty, dictionary_truncated, context_truncated, language_uncertain]
+        timings_ms:
+          type: object
+          properties:
+            decode: { type: integer }
+            asr: { type: integer }
+            polish: { type: integer }
+            total: { type: integer }
+        models:
+          type: object
+          properties:
+            asr: { type: string }
+            llm: { type: string }
+    Health:
+      type: object
+      required: [status, version]
+      properties:
+        status: { type: string, enum: [ok, degraded, down] }
+        version: { type: string }
+        backends:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              ok: { type: boolean }
+              model: { type: string }
+    Capabilities:
+      type: object
+      required: [contract, modes, streaming, max_audio_seconds]
+      properties:
+        contract: { type: string }
+        modes: { type: array, items: { type: string } }
+        languages: { type: array, items: { type: string } }
+        streaming:
+          type: object
+          properties:
+            available: { type: boolean }
+            partials: { type: boolean }
+        max_audio_seconds: { type: integer }
+        max_dictionary_terms: { type: integer }
+        audio_formats: { type: array, items: { type: string } }
+    Speaker:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, retryable]
+          properties:
+            code:
+              type: string
+              enum: [bad_request, unsupported_option, unauthorized, audio_too_long, bad_audio, rate_limited, asr_failed, backend_unavailable, internal]
+            message: { type: string }
+            retryable: { type: boolean }

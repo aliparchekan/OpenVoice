@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenVoice host demo</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 860px; margin: 32px auto; padding: 0 16px; color: #1d2433; background: #f7f6f2; }
+  h1 { font-size: 26px; margin: 0 0 4px; } h2 { font-size: 18px; margin: 28px 0 8px; }
+  section { background: #fffefb; border: 1px solid #d9d6cc; border-radius: 12px; padding: 16px 20px; }
+  button { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid #14213d; background: #14213d; color: #f7f6f2; cursor: pointer; }
+  button.rec { background: #a34e0e; border-color: #a34e0e; }
+  select, input, textarea { font: inherit; padding: 6px 8px; border: 1px solid #b9b5aa; border-radius: 6px; }
+  textarea { width: 100%; box-sizing: border-box; }
+  .out { white-space: pre-wrap; margin-top: 10px; } .raw { color: #5b6475; } .meta { color: #5b6475; font-size: 14px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .entry { border-top: 1px solid #e3e0d6; padding-top: 8px; margin-top: 8px; }
+  .turn { margin-top: 10px; white-space: pre-wrap; } .turn.you { color: #5b6475; } .turn.bot { color: #1d2433; }
+  .turn.note { color: #a34e0e; font-size: 14px; } .turn .meta { display: block; }
+</style>
+</head>
+<body>
+<h1>OpenVoice host demo</h1>
+<p class="meta" id="health">Checking backends…</p>
+
+<h2>Speak → text (dictate or translate)</h2>
+<section>
+  <div class="row">
+    <label>Mode <select id="mode"><option value="polish">Dictate (clean up)</option><option value="transcribe">Transcribe only</option><option value="translate">Translate</option><option value="respond">Respond (assistant)</option></select></label>
+    <label>Into <select id="target"></select></label>
+    <label id="speedBox" hidden>Speech model <select id="speed"><option value="accurate">Accurate (full)</option><option value="fast">Fast (4-bit)</option></select></label>
+    <button id="rec">Hold to talk</button>
+    <button id="free">Start hands-free</button>
+    <label>Detector <select id="vadModel"><option value="silero">Silero VAD (model)</option><option value="level">Loudness (old, PR #2)</option></select></label>
+    <label>Pause to end <select id="endSilence"><option value="320">0.3 s</option><option value="512" selected>0.5 s</option><option value="800">0.8 s</option><option value="1200">1.2 s</option></select></label>
+    <label id="speakerBox" hidden><input id="speakers" type="checkbox"> Label speakers in hands-free mode</label>
+    <span class="meta" id="freeState"></span>
+  </div>
+  <textarea id="selected" rows="2" placeholder="Optional for Respond: text to work on (like selecting text in an app), e.g. an email to reply to" hidden></textarea>
+  <div class="out raw" id="live" aria-live="polite" hidden></div>
+  <div class="out" id="dictOut" aria-live="polite"></div>
+  <div id="convo" hidden>
+    <div id="thread" aria-live="polite"></div>
+    <div class="row" style="margin-top:12px">
+      <input id="followText" placeholder="Type a follow-up, or just speak again" size="46" aria-label="Follow-up">
+      <button id="followSend">Send</button>
+      <button id="newConvo">New conversation</button>
+    </div>
+  </div>
+</section>
+
+<h2>Text → translation</h2>
+<section>
+  <textarea id="src" rows="3">我们明天下午三点开会，记得带上 WorkSwarm 的 demo。</textarea>
+  <div class="row"><label>Into <select id="target2"></select></label><button id="tr">Translate</button></div>
+  <div class="out" id="trOut" aria-live="polite"></div>
+</section>
+
+<div id="enrolBox" hidden>
+<h2>Enrol a voice (speaker labels)</h2>
+<section>
+  <p class="meta">Records 15 s and stores a voiceprint on this computer only, so hands-free mode can show this name. Labels are a hint, never a permission. Delete it any time.</p>
+  <div class="row">
+    <input id="enrolName" placeholder="Name, e.g. Ali" maxlength="64" aria-label="Name">
+    <label><input id="enrolConsent" type="checkbox"> The person speaking agrees to be enrolled</label>
+    <button id="enrolRec">Record 15 s</button>
+    <span class="meta" id="enrolState" aria-live="polite"></span>
+  </div>
+  <div id="enrolled"></div>
+</section>
+</div>
+
+
+
+<script>
+const $ = id => document.getElementById(id);
+const fail = async r => { const j = await r.json().catch(() => ({})); return (j.error && j.error.message) || r.statusText; };
+
+fetch("/v1/capabilities").then(r => r.json()).then(c => {
+  $("target").add(new Option("same as me", ""));
+  for (const sel of [$("target"), $("target2")]) {
+    for (const code of c.output_languages || []) sel.add(new Option(code, code, false, code === "en"));
+  }
+  $("speakerBox").hidden = !c.listen?.speakers;
+  if (c.listen?.speakers) { $("enrolBox").hidden = false; listVoices(); }
+  $("speedBox").hidden = !(c.speeds || []).includes("fast");
+});
+fetch("/v1/health").then(r => r.json()).then(h => {
+  $("health").textContent = "Backends: " + Object.entries(h.backends).map(([k, v]) => `${k} ${v.ok ? "ok" : "DOWN"}`).join(" · ");
+});
+
+// Hold-to-talk with the browser's own echo cancellation and noise suppression.
+let recorder, chunks = [];
+async function start() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  recorder = new MediaRecorder(stream); chunks = [];
+  recorder.ondataavailable = e => chunks.push(e.data);
+  recorder.onstop = () => { stream.getTracks().forEach(t => t.stop()); send(new Blob(chunks, { type: recorder.mimeType })); };
+  recorder.start(); $("rec").classList.add("rec"); $("rec").textContent = "Listening… release to send";
+}
+function stop() { if (recorder && recorder.state === "recording") recorder.stop(); $("rec").classList.remove("rec"); $("rec").textContent = "Hold to talk"; }
+// Respond mode: a conversation. Answers stream in as the model writes them; every turn is a follow-up
+// until "New conversation" (the earlier turns travel with each request as `history`).
+let history = [];
+// An action an MCP tool wants to take: show it with Yes / No; the host waits (60 s, then no).
+function confirmAction(data, answer, spoken) {
+  const box = turn("note", "", `Allow ${data.label}? ${Object.entries(data.arguments).map(([k, v]) => `${k}: ${v}`).join(", ")}` +
+    (spoken ? "  (or say yes / no)" : "") + " ");
+  for (const [text, yes] of [["Yes", true], ["No", false]]) {
+    const b = Object.assign(document.createElement("button"), { textContent: text });
+    b.onclick = () => { answer(yes); box.querySelectorAll("button").forEach(x => x.disabled = true); };
+    box.append(b, " ");
+  }
+  return box;
+}
+
+function turn(cls, label, text) {
+  const d = document.createElement("div"); d.className = "turn " + cls;
+  if (label) d.append(Object.assign(document.createElement("b"), { textContent: label + ": " }));
+  const span = document.createElement("span"); span.textContent = text || ""; d.append(span);
+  $("thread").append(d); return span;
+}
+async function streamTurn(url, init, typed) {
+  const t0 = performance.now(), selected = $("selected").value.trim();
+  let first = null, out = null, note = null, you = typed ? turn("you", "You", typed) : null;
+  const r = await fetch(url, init);
+  if (!r.ok) { turn("note", "", "Error: " + await fail(r)); return; }
+  const reader = r.body.getReader(), dec = new TextDecoder(); let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read(); if (done) break;
+    buf += dec.decode(value, { stream: true });
+    for (let i; (i = buf.indexOf("\n\n")) >= 0; buf = buf.slice(i + 2)) {
+      const block = buf.slice(0, i), kind = /^event: (.*)$/m.exec(block)[1], data = JSON.parse(/^data: (.*)$/m.exec(block)[1]);
+      if (kind === "transcript") you = turn("you", "You", data.raw);
+      else if (kind === "confirm") confirmAction(data, approve => fetch("/v1/confirm", { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: data.id, approve }) }));
+      else if (kind === "tool") (note = note || turn("note", "", "")).textContent = `Looking up ${data.name.replace("_", " ")}: ${Object.values(data.arguments).join(", ")}…`;
+      else if (kind === "delta") { if (!out) { first = Math.round(performance.now() - t0); out = turn("bot", "OpenVoice", ""); } out.textContent += data.text; }
+      else if (kind === "error") turn("note", "", "Error: " + data.message);
+      else if (kind === "final") {
+        if (!out) out = turn("bot", "OpenVoice", ""); out.textContent = data.text || "(no answer)";  // final text replaces the live preview
+        const total = Math.round(performance.now() - t0), tools = (data.tool_calls || []).map(t => `${t.name} ${t.ms} ms`).join(", ");
+        out.parentElement.append(Object.assign(document.createElement("span"), { className: "meta",
+          textContent: `first words after ${first ?? total} ms · done in ${total} ms` + (tools ? ` · ${tools}` : "") }));
+        const asked = data.raw || typed;
+        history.push({ role: "user", content: selected && history.length === 0 ? `Request: ${asked}\n\nSelected text:\n${selected}` : asked });
+        history.push({ role: "assistant", content: data.text || "" });
+        history = history.slice(-20);
+      }
+    }
+  }
+}
+function respondOptions() {
+  const o = { mode: "respond", history };
+  if ($("target").value) o.output_language = $("target").value;
+  if (!history.length && $("selected").value.trim()) o.context = { selected_text: $("selected").value.trim() };
+  return o;
+}
+$("followSend").onclick = () => {
+  const text = $("followText").value.trim(); if (!text) return; $("followText").value = "";
+  const body = { text, ...respondOptions() }; delete body.mode;
+  streamTurn("/v1/respond?stream=1", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, text);
+};
+$("followText").addEventListener("keydown", e => { if (e.key === "Enter") $("followSend").click(); });
+$("newConvo").onclick = () => {
+  history = []; $("thread").innerHTML = "";
+  if (free?.ws?.readyState === WebSocket.OPEN) free.ws.send(JSON.stringify({ type: "reset" }));  // the live session keeps its own memory
+};
+
+async function send(blob, box = $("dictOut")) {
+  if ($("mode").value === "respond") {
+    const opts = respondOptions(); if (!$("speedBox").hidden) opts.speed = $("speed").value;
+    const form = new FormData(); form.append("audio", blob, "speech.wav"); form.append("options", JSON.stringify(opts));
+    if (box !== $("dictOut")) box.remove();  // hands-free placeholder: the thread shows the turn instead
+    return streamTurn("/v1/dictate?stream=1", { method: "POST", body: form });
+  }
+  const mode = $("mode").value, opts = { mode };
+  if (!$("speedBox").hidden) opts.speed = $("speed").value;
+  if (mode === "translate") opts.output_language = $("target").value || "en";
+  if (mode === "respond") {
+    if ($("target").value) opts.output_language = $("target").value;
+    if ($("selected").value.trim()) opts.context = { selected_text: $("selected").value.trim() };
+  }
+  const form = new FormData(); form.append("audio", blob, "speech.webm"); form.append("options", JSON.stringify(opts));
+  box.textContent = "Working…";
+  const t0 = performance.now(), r = await fetch("/v1/dictate", { method: "POST", body: form });
+  if (!r.ok) { box.textContent = "Error: " + await fail(r); return; }
+  const j = await r.json(), ms = Math.round(performance.now() - t0);
+  box.innerHTML = "";
+  box.append(Object.assign(document.createElement("div"), { textContent: j.text }),
+    Object.assign(document.createElement("div"), { className: "raw", textContent: "heard: " + j.raw }),
+    Object.assign(document.createElement("div"), { className: "meta", textContent: `${ms} ms round trip · ${JSON.stringify(j.timings_ms)}`
+      + (j.tool_calls && j.tool_calls.length ? " · tools: " + j.tool_calls.map(t => `${t.name}(${Object.values(t.arguments).join(", ")}) ${t.ms} ms`).join(", ") : "")
+      + (j.warnings.length ? " · " + j.warnings.join(", ") : "") }));
+}
+// Hands-free: the mic streams to the host's listening session (/v1/listen). The host finds each utterance with a
+// voice-activity model, sends live partial text while you speak, and processes every utterance in the chosen mode.
+let free = null;
+function live(text) { $("live").hidden = !text; $("live").textContent = text || ""; }
+async function startFree() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  const ctx = new AudioContext({ sampleRate: 16000 }), src = ctx.createMediaStreamSource(stream);
+  // shortcut: ScriptProcessor is deprecated but still runs in Chrome and Safari; move to an AudioWorklet if it is removed.
+  const node = ctx.createScriptProcessor(1024, 1, 1);
+  const proto = location.protocol === "https:" ? "wss" : "ws", ws = new WebSocket(`${proto}://${location.host}/v1/listen`);
+  const opts = { mode: $("mode").value };
+  if (!$("speedBox").hidden) opts.speed = $("speed").value;
+  if (opts.mode === "translate") opts.output_language = $("target").value || "en";
+  if (opts.mode === "respond") Object.assign(opts, respondOptions());
+  const turns = {}, ended = {};
+  ws.onopen = () => ws.send(JSON.stringify({ type: "start", speakers: $("speakers").checked, options: opts, vad: { model: $("vadModel").value, end_silence_ms: +$("endSilence").value }, audio: { encoding: "pcm_s16le", sample_rate: 16000, channels: 1 } }));
+  ws.onmessage = m => {
+    const e = JSON.parse(m.data), n = e.utterance, respond = opts.mode === "respond";
+    const speaker = e.speaker?.name || e.speaker?.id;
+    if (e.type === "ready") { $("freeState").textContent = "Listening…"; return; }
+    if (e.type === "speech_start") { $("freeState").textContent = "Hearing you…"; live("…"); }
+    else if (e.type === "partial") live(e.text);
+    else if (e.type === "speech_end") { ended[n] = performance.now(); $("freeState").textContent = "Listening…"; }
+    else if (e.type === "speech_dropped") live("");
+    else if (e.type === "transcript" && e.answer) { live(""); turn("you", speaker || "You", e.raw); }  // a spoken yes / no to a confirm
+    else if (e.type === "transcript") { live(""); if (respond) turns[n] = { you: turn("you", speaker || "You", e.raw) }; }
+    else if (e.type === "confirm") confirmAction(e, approve => ws.send(JSON.stringify({ type: "confirm", id: e.id, approve })), true);
+    else if (e.type === "tool" && respond) (turns[n].note = turns[n].note || turn("note", "", "")).textContent = `Looking up ${e.name.replace("_", " ")}: ${Object.values(e.arguments).join(", ")}…`;
+    else if (e.type === "delta" && respond) { const t = turns[n]; if (!t.out) { t.first = Math.round(performance.now() - ended[n]); t.out = turn("bot", "OpenVoice", ""); } t.out.textContent += e.text; }
+    else if (e.type === "error") turn("note", "", "Error: " + e.error.message);
+    else if (e.type === "final") {
+      live(""); const r = e.result, ms = Math.round(performance.now() - ended[n]);
+      if (respond) {
+        const t = turns[n] || {}; if (!t.out) t.out = turn("bot", "OpenVoice", ""); t.out.textContent = r.text || "(no answer)";
+        t.out.parentElement.append(Object.assign(document.createElement("span"), { className: "meta",
+          textContent: `first words ${t.first ?? ms} ms after you stopped · done ${ms} ms` }));
+        history.push({ role: "user", content: r.raw }, { role: "assistant", content: r.text || "" }); history = history.slice(-20);
+      } else {
+        const box = document.createElement("div"); box.className = "entry"; $("dictOut").append(box);
+        box.append(Object.assign(document.createElement("div"), { textContent: speaker ? speaker + ": " + r.text : r.text }),
+          Object.assign(document.createElement("div"), { className: "raw", textContent: "heard: " + r.raw }),
+          Object.assign(document.createElement("div"), { className: "meta", textContent: `ready ${ms} ms after you stopped · ${JSON.stringify(r.timings_ms)}` }));
+      }
+    }
+  };
+  ws.onclose = () => { if (free) stopFree(); };
+  node.onaudioprocess = e => {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const x = e.inputBuffer.getChannelData(0), pcm = new Int16Array(x.length);
+    for (let i = 0; i < x.length; i++) pcm[i] = Math.max(-1, Math.min(1, x[i])) * 32767;
+    ws.send(pcm.buffer);
+  };
+  src.connect(node); node.connect(ctx.destination);  // a ScriptProcessor only runs while connected
+  free = { stream, ctx, ws };
+  if ($("mode").value !== "respond") $("dictOut").innerHTML = "";
+  $("free").textContent = "Stop hands-free"; $("free").classList.add("rec");
+}
+function stopFree() {
+  const f = free; free = null;
+  f.stream.getTracks().forEach(t => t.stop()); f.ctx.close();
+  if (f.ws.readyState === WebSocket.OPEN) f.ws.send(JSON.stringify({ type: "stop" }));
+  $("free").textContent = "Start hands-free"; $("free").classList.remove("rec"); $("freeState").textContent = ""; live("");
+}
+$("free").onclick = () => free ? stopFree() : startFree();
+$("mode").onchange = () => {
+  const respond = $("mode").value === "respond";
+  $("selected").hidden = $("convo").hidden = !respond; $("dictOut").hidden = respond;
+  $("target").value = respond ? "" : ($("target").value || "en");  // respond: answer in my language unless I pick one
+};
+
+for (const [down, up] of [["mousedown", "mouseup"], ["touchstart", "touchend"]]) {
+  $("rec").addEventListener(down, e => { e.preventDefault(); start(); });
+  $("rec").addEventListener(up, stop);
+}
+$("rec").addEventListener("keydown", e => { if (e.key === " " && !e.repeat) { e.preventDefault(); start(); } });
+$("rec").addEventListener("keyup", e => { if (e.key === " ") stop(); });
+
+$("tr").onclick = async () => {
+  $("trOut").textContent = "Working…";
+  const r = await fetch("/v1/translate", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: $("src").value, output_language: $("target2").value, dictionary: [{ term: "WorkSwarm" }] }) });
+  const j = await r.json();
+  $("trOut").textContent = r.ok ? `${j.text}\n(${j.timings_ms.total} ms, ${j.models.mt})` : "Error: " + j.error.message;
+};
+
+// Voice enrolment: 15 s from the microphone, uploaded once; the host keeps only the voiceprint.
+async function listVoices() {
+  const r = await fetch("/v1/speakers");
+  const box = $("enrolled"); box.textContent = "";
+  if (!r.ok) { box.textContent = "Error: " + await fail(r); return; }
+  for (const s of (await r.json()).speakers) {
+    const row = document.createElement("div"); row.className = "row entry";
+    const del = document.createElement("button"); del.textContent = "Delete";
+    del.setAttribute("aria-label", "Delete " + s.name);
+    del.onclick = async () => { const d = await fetch("/v1/speakers/" + encodeURIComponent(s.id), { method: "DELETE" }); d.ok ? listVoices() : alert(await fail(d)); };
+    row.append(s.name, del); box.append(row);
+  }
+}
+$("enrolRec").onclick = async () => {
+  const name = $("enrolName").value.trim();
+  if (!name || !$("enrolConsent").checked) { $("enrolState").textContent = "Enter a name and tick the consent box first."; return; }
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  const rec = new MediaRecorder(stream), parts = [];
+  rec.ondataavailable = e => parts.push(e.data);
+  rec.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop());
+    $("enrolRec").disabled = false; $("enrolRec").classList.remove("rec"); $("enrolState").textContent = "Enrolling…";
+    const form = new FormData();
+    form.append("name", name); form.append("consent", "true");
+    form.append("audio", new Blob(parts, { type: rec.mimeType }), "enrol.webm");
+    const r = await fetch("/v1/speakers", { method: "POST", body: form });
+    $("enrolState").textContent = r.ok ? `Enrolled ${name}.` : "Error: " + await fail(r);
+    if (r.ok) listVoices();
+  };
+  rec.start(); $("enrolRec").disabled = true; $("enrolRec").classList.add("rec");
+  let left = 15; $("enrolState").textContent = `Keep talking… ${left} s`;
+  const tick = setInterval(() => { left -= 1; $("enrolState").textContent = `Keep talking… ${left} s`; if (left <= 0) { clearInterval(tick); rec.stop(); } }, 1000);
+};
+</script>
+</body>
+</html>
