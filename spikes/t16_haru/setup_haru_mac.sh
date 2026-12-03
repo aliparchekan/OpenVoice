@@ -8,6 +8,8 @@ mkdir -p "$R" && cd "$R"
 [ -d src/.git ] || { git init -q src && git -C src fetch -q --depth 1 https://github.com/higurashi-ai/Haru.git 7fe6b7665f8bf035998f401f8cb779fbe53f2751 && git -C src checkout -q FETCH_HEAD; }
 [ -x "$W/haru-client/bin/python" ] || uv venv -q -p 3.12 "$W/haru-client"
 uv pip install -q -p "$W/haru-client/bin/python" -e src/haru -e src/haru_mlx
+# Default voices (made with our local Qwen3-TTS) so the web page needs no upload: assets/voices/<language>.flac.
+mkdir -p src/haru/haru/assets/voices && cp "$here"/voices/*.flac src/haru/haru/assets/voices/
 cp "$here/serve_haru_mlx_web.py" "$here/serve_haru.sh" "$R/"
 # vLLM-Omni path (optional): private patched copy so the shared vllm-metal install stays untouched.
 V=$W/vllm-metal/.venv-vllm-metal

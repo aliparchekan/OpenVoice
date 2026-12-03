@@ -13,6 +13,7 @@
   textarea { width: 100%; box-sizing: border-box; }
   .out { white-space: pre-wrap; margin-top: 10px; } .raw { color: #5b6475; } .meta { color: #5b6475; font-size: 14px; }
   .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .entry { border-top: 1px solid #e3e0d6; padding-top: 8px; margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -25,6 +26,8 @@
     <label>Mode <select id="mode"><option value="polish">Dictate (clean up)</option><option value="transcribe">Transcribe only</option><option value="translate">Translate</option></select></label>
     <label>Into <select id="target"></select></label>
     <button id="rec">Hold to talk</button>
+    <button id="free">Start hands-free</button>
+    <span class="meta" id="freeState"></span>
   </div>
   <div class="out" id="dictOut" aria-live="polite"></div>
 </section>
@@ -71,19 +74,66 @@ async function start() {
   recorder.start(); $("rec").classList.add("rec"); $("rec").textContent = "Listening… release to send";
 }
 function stop() { if (recorder && recorder.state === "recording") recorder.stop(); $("rec").classList.remove("rec"); $("rec").textContent = "Hold to talk"; }
-async function send(blob) {
+async function send(blob, box = $("dictOut")) {
   const mode = $("mode").value, opts = { mode };
   if (mode === "translate") opts.output_language = $("target").value;
   const form = new FormData(); form.append("audio", blob, "speech.webm"); form.append("options", JSON.stringify(opts));
-  $("dictOut").textContent = "Working…";
+  box.textContent = "Working…";
   const t0 = performance.now(), r = await fetch("/v1/dictate", { method: "POST", body: form });
-  if (!r.ok) { $("dictOut").textContent = "Error: " + await fail(r); return; }
+  if (!r.ok) { box.textContent = "Error: " + await fail(r); return; }
   const j = await r.json(), ms = Math.round(performance.now() - t0);
-  $("dictOut").innerHTML = "";
-  $("dictOut").append(Object.assign(document.createElement("div"), { textContent: j.text }),
+  box.innerHTML = "";
+  box.append(Object.assign(document.createElement("div"), { textContent: j.text }),
     Object.assign(document.createElement("div"), { className: "raw", textContent: "heard: " + j.raw }),
     Object.assign(document.createElement("div"), { className: "meta", textContent: `${ms} ms round trip · ${JSON.stringify(j.timings_ms)} · ${j.warnings.join(", ")}` }));
 }
+// Hands-free: the mic stays open. Speech start and end are detected from the level, and each utterance is
+// sent while listening continues. Results are added in order, newest last.
+let free = null, chain = Promise.resolve();
+function wavBlob(chunks, rate) {
+  const n = chunks.reduce((s, c) => s + c.length, 0), out = new DataView(new ArrayBuffer(44 + n * 2));
+  const str = (o, t) => [...t].forEach((ch, i) => out.setUint8(o + i, ch.charCodeAt(0)));
+  str(0, "RIFF"); out.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt "); out.setUint32(16, 16, true);
+  out.setUint16(20, 1, true); out.setUint16(22, 1, true); out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true);
+  out.setUint16(32, 2, true); out.setUint16(34, 16, true); str(36, "data"); out.setUint32(40, n * 2, true);
+  let o = 44; for (const c of chunks) for (const v of c) { out.setInt16(o, Math.max(-1, Math.min(1, v)) * 32767, true); o += 2; }
+  return new Blob([out], { type: "audio/wav" });
+}
+async function startFree(stream) {
+  stream = stream || await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  const ctx = new AudioContext(), src = ctx.createMediaStreamSource(stream);
+  // shortcut: ScriptProcessor is deprecated but still runs in Chrome and Safari; move to an AudioWorklet if it is removed.
+  const node = ctx.createScriptProcessor(4096, 1, 1), block = 4096 / ctx.sampleRate;
+  let noise = 0.005, pre = [], speech = [], loud = 0, quiet = 0, active = false;
+  node.onaudioprocess = e => {
+    const x = new Float32Array(e.inputBuffer.getChannelData(0));
+    const rms = Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length), threshold = Math.max(0.015, noise * 3);
+    if (!active) {
+      if (rms < threshold) noise = 0.95 * noise + 0.05 * rms;   // learn the room's background level
+      pre.push(x); if (pre.length > 3) pre.shift();             // ~0.25 s kept so the first word is not clipped
+      loud = rms > threshold ? loud + 1 : 0;
+      if (loud >= 2) { active = true; speech = pre; pre = []; quiet = 0; $("freeState").textContent = "Hearing you…"; }
+      return;
+    }
+    speech.push(x); quiet = rms > threshold ? 0 : quiet + 1;
+    if (quiet * block < 0.8 && speech.length * block < 30) return;   // utterance ends after 0.8 s of quiet (30 s max)
+    active = false; loud = 0; $("freeState").textContent = "Listening…";
+    if ((speech.length - quiet) * block < 0.35) return;            // a click or cough, not speech
+    const blob = wavBlob(speech, ctx.sampleRate), box = document.createElement("div");
+    box.className = "entry"; $("dictOut").append(box);
+    chain = chain.then(() => send(blob, box));                    // one request at a time keeps the order
+  };
+  src.connect(node); node.connect(ctx.destination);               // a ScriptProcessor only runs while connected
+  free = { stream, ctx };
+  $("dictOut").innerHTML = ""; $("free").textContent = "Stop hands-free"; $("free").classList.add("rec");
+  $("freeState").textContent = "Listening…";
+}
+function stopFree() {
+  free.stream.getTracks().forEach(t => t.stop()); free.ctx.close(); free = null;
+  $("free").textContent = "Start hands-free"; $("free").classList.remove("rec"); $("freeState").textContent = "";
+}
+$("free").onclick = () => free ? stopFree() : startFree();
+
 for (const [down, up] of [["mousedown", "mouseup"], ["touchstart", "touchend"]]) {
   $("rec").addEventListener(down, e => { e.preventDefault(); start(); });
   $("rec").addEventListener(up, stop);

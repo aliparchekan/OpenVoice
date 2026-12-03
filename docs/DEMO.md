@@ -15,11 +15,12 @@ Everything runs on this Mac (no cloud, no GPU server). About 8 minutes.
 |---|---|---|---|
 | 1 | **Architecture slide**: thin apps → one gateway → vLLM-Omni models | One API for every app (Mac, iOS, Android, web); models are swappable by config, all local | – |
 | 2 | **Dictation on the Mac**: in Notes, hold **right Option**, say "Um, so tomorrow we review the WorkSwarm demo at three, then lunch", release | Speech to clean text at the cursor in about 0.5 s, all on the Mac (Qwen3-ASR-1.7B + Qwen3-4B) | Demo page, *Dictate* mode |
+| 2b | **Hands-free dictation**: demo page, *Start hands-free*, then just talk; pause between sentences | No button to hold: each sentence is detected and sent on its own while it keeps listening | Hold to talk |
 | 3 | **Mixed Chinese-English**: "我们明天 meeting 改到三点半" | Mixed speech is the hard case: 8% error vs 24% for Whisper on 320 clips (T13) | Same, on the page |
 | 4 | **Translate speech**: page, mode *Translate*, into `en`, hold to talk in Chinese | Raw transcript plus translation; questions stay questions; names kept | *Text → translation* box (pre-filled) |
 | 5 | **Translate text** into `ja` or `ko` | 35 target languages; Hy-MT2-7B on the Mac, about 0.4 s; swappable by config | – |
 | 6 | **Speech output** (stage 2): *Speak* with Voice Vivian or Ryan, Style "cheerful" | TTS from the same gateway, about 1.5 s to audio | Play `tts_excited_sample.wav` |
-| 7 | **Full-duplex** (stage 2): open http://127.0.0.1:8998, upload a voice clip (e.g. `~/openvoice-work/haru-runtime/voices/en-neutral.wav`), *Start conversation*, wait for Haru's greeting, ask a clear question, then **interrupt** while it answers | One local model listens and speaks at once (Haru-4B, 8-bit, on this Mac, 4× faster than real time) | Read results from `docs/results/T16.md` |
+| 7 | **Full-duplex** (stage 2): open http://127.0.0.1:8998 (English or 中文 voice is pre-selected), *Start conversation*, wait for Haru's greeting, ask a clear question, then **interrupt** while it answers | One local model listens and speaks at once (Haru-4B, 8-bit, on this Mac, 4× faster than real time) | Read results from `docs/results/T16.md` |
 
 ## Honest limits to mention if asked
 
