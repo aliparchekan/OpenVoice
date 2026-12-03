@@ -104,7 +104,7 @@ async function streamTurn(url, init, typed) {
       else if (kind === "delta") { if (!out) { first = Math.round(performance.now() - t0); out = turn("bot", "OpenVoice", ""); } out.textContent += data.text; }
       else if (kind === "error") turn("note", "", "Error: " + data.message);
       else if (kind === "final") {
-        if (!out) out = turn("bot", "OpenVoice", data.text || "(no answer)");
+        if (!out) out = turn("bot", "OpenVoice", ""); out.textContent = data.text || "(no answer)";  // final text replaces the live preview
         const total = Math.round(performance.now() - t0), tools = (data.tool_calls || []).map(t => `${t.name} ${t.ms} ms`).join(", ");
         out.parentElement.append(Object.assign(document.createElement("span"), { className: "meta",
           textContent: `first words after ${first ?? total} ms · done in ${total} ms` + (tools ? ` · ${tools}` : "") }));
@@ -186,7 +186,7 @@ async function startFree() {
     else if (e.type === "final") {
       live(""); const r = e.result, ms = Math.round(performance.now() - ended[n]);
       if (respond) {
-        const t = turns[n] || {}; if (!t.out) t.out = turn("bot", "OpenVoice", r.text || "(no answer)");
+        const t = turns[n] || {}; if (!t.out) t.out = turn("bot", "OpenVoice", ""); t.out.textContent = r.text || "(no answer)";
         t.out.parentElement.append(Object.assign(document.createElement("span"), { className: "meta",
           textContent: `first words ${t.first ?? ms} ms after you stopped · done ${ms} ms` }));
         history.push({ role: "user", content: r.raw }, { role: "assistant", content: r.text || "" }); history = history.slice(-20);

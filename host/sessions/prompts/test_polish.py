@@ -1,7 +1,7 @@
 """Regression cases for the clean-up guard."""
 import pytest
 
-from . import accepted
+from . import accepted, chinese, tidy
 
 
 def test_real_t1_answer_is_rejected():
@@ -21,3 +21,19 @@ def test_real_t1_answer_is_rejected():
 def test_questions_remain_dictation(raw, clean, answer):
     assert accepted(raw, clean)
     assert not accepted(raw, answer)
+
+
+@pytest.mark.parametrize("answer,clean", [
+    ('当然可以，以下是一个简洁得体的回复，你可以直接发送：\n\n"好的，我们把会议改到周五。"', "好的，我们把会议改到周五。"),
+    ("Sure, here's a reply:\n\nCount me in for Friday.", "Count me in for Friday."),
+    ("1. Boil water.  \n2. Add tea.", "1. Boil water.\n2. Add tea."),
+    ("好的，会议改到周五。", "好的，会议改到周五。"),          # no colon line: an answer, kept
+    ("Here is why: it rains.", "Here is why: it rains."),  # colon but no line break: kept
+])
+def test_tidy_removes_only_an_intro_line(answer, clean):
+    assert tidy(answer) == clean
+
+
+def test_language_hint():
+    assert chinese("我们明天的 meeting 要 reschedule 吗？") and chinese("那我专业是那个ISM，Information Systems Management。")
+    assert not chinese("Please email the 鼎泰丰 team about Friday.") and not chinese("Um, translate this into Chinese.")

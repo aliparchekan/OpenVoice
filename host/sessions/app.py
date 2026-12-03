@@ -244,7 +244,7 @@ def create_app(transport=None, vad_factory=None):
                             call["name"] += (part.get("function") or {}).get("name") or ""
                             call["arguments"] += (part.get("function") or {}).get("arguments") or ""
                 if not pending:
-                    return text.strip() or None, calls
+                    return prompts.tidy(text) or None, calls  # deltas were a preview; final text is what to insert
                 messages.append({"role": "assistant", "content": text, "tool_calls": [
                     {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
                     for c in pending.values()]})

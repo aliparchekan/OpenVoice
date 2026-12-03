@@ -137,6 +137,7 @@ Response: `200 DictateResult`, or an error as above. This is the whole MVP: reco
   - `tool` `{name, arguments}`: when a lookup starts
   - `delta` `{text}`: pieces of the answer as they are written
   - `final` `<result>`: the same object as the non-streaming response
+    - In respond mode, `final.text` is what to insert and can differ slightly from the joined `delta`s: an intro line such as "Sure, here's a reply:" and Markdown line-break spaces are removed. Show the `delta`s as a live preview, then replace them with `final.text`.
   
   On failure the last event is `error` `{code, message, retryable}`. Every mode streams; only respond produces `delta` events.
 
