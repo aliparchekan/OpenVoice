@@ -485,6 +485,72 @@ def test_listen_labels_two_voices(backend, tmp_path, monkeypatch, enrolled):
             assert [label["id"] for label in labels] == ["S1", "S2", "S1"]
 
 
+def enrol_app(backend, tmp_path, monkeypatch):
+    import numpy as np
+    from . import speakers
+
+    monkeypatch.setenv("OPENVOICE_SPEAKERS", str(tmp_path / "voices" / "speakers.json"))
+    def embed(pcm):
+        return np.array([1., 0.] if max(pcm) == 1 else [0., 1.])
+    return create_app(backend[0], vad_factory=FakeVAD, speaker_embedder=embed,
+                      speaker_factory=lambda: speakers.SpeakerSession(embed))
+
+
+def enrol(c, name="Ali", consent="true", seconds=11, voice=b"\1\0"):
+    pcm = b"\0\0" * 16000 + voice * 16000 * seconds + b"\0\0" * 16000  # silence is dropped before embedding
+    return c.post("/v1/speakers", data=dict(name=name, consent=consent), files={"audio": ("a.wav", wav(pcm), "audio/wav")})
+
+
+def test_enrol_list_label_delete(backend, tmp_path, monkeypatch):
+    from . import speakers
+
+    app = enrol_app(backend, tmp_path, monkeypatch)
+    with TestClient(app, base_url="http://127.0.0.1") as c:
+        assert enrol(c, name="  Ali ").json() == {"id": "Ali", "name": "Ali"}
+        assert enrol(c, name="Ali").status_code == 200  # re-enrolling replaces
+        store = tmp_path / "voices" / "speakers.json"
+        assert store.stat().st_mode & 0o777 == 0o600 and store.parent.stat().st_mode & 0o777 == 0o700
+        listed = c.get("/v1/speakers").json()
+        assert listed == {"model": speakers.MODEL_ID, "speakers": [{"id": "Ali", "name": "Ali"}]}  # never vectors
+        with c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+            ws.send_json({"type": "start", "options": {"mode": "transcribe"}, "speakers": True,
+                          "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}})
+            assert ws.receive_json()["type"] == "ready"
+            speak(ws, voice=b"\1\0")
+            assert listen_events(ws, "final")[-1]["speaker"]["name"] == "Ali"
+        assert c.delete("/v1/speakers/Ali").json() == {"id": "Ali", "deleted": True}
+        assert c.get("/v1/speakers").json()["speakers"] == []
+        assert c.delete("/v1/speakers/Ali").status_code == 404
+
+
+@pytest.mark.parametrize("kwargs,code", [
+    (dict(consent="false"), "bad_request"), (dict(name=" "), "bad_request"), (dict(name="A\nB"), "bad_request"),
+    (dict(name="x" * 65), "bad_request"), (dict(seconds=5), "too_little_speech")])
+def test_enrol_refuses(backend, tmp_path, monkeypatch, kwargs, code):
+    with TestClient(enrol_app(backend, tmp_path, monkeypatch), base_url="http://127.0.0.1") as c:
+        r = enrol(c, **kwargs)
+        assert (r.status_code, r.json()["error"]["code"]) == (400, code)
+        assert not (tmp_path / "voices" / "speakers.json").exists()
+
+
+def test_store_of_another_model_is_refused(backend, tmp_path, monkeypatch):
+    app = enrol_app(backend, tmp_path, monkeypatch)
+    store = tmp_path / "voices" / "speakers.json"
+    store.parent.mkdir()
+    store.write_text(json.dumps({"model": "other-model", "voices": {"Bo": [1., 0.]}}))
+    with TestClient(app, base_url="http://127.0.0.1") as c:
+        assert enrol(c).status_code == 409
+        assert c.get("/v1/speakers").status_code == 409
+        assert c.delete("/v1/speakers/Bo").status_code == 409
+    assert "other-model" in store.read_text()  # left untouched
+
+def test_speaker_endpoints_off_without_a_model(backend, monkeypatch):
+    monkeypatch.delenv("OPENVOICE_SPEAKER_MODEL", raising=False)
+    with TestClient(create_app(backend[0]), base_url="http://127.0.0.1") as c:
+        r = c.get("/v1/speakers")
+        assert (r.status_code, r.json()["error"]["code"]) == (400, "unsupported_option")
+
+
 def test_listen_slow_speaker_still_sends_final(backend):
     from threading import Event
 

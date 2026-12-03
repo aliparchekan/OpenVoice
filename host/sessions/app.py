@@ -4,6 +4,7 @@ import io
 import json
 import os
 import time
+import unicodedata
 import uuid
 import wave
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
@@ -111,8 +112,9 @@ async def decode(source, seconds):
     return pcm
 
 
-def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None):
+def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None, speaker_embedder=None):
     """vad_factory: makes one voice-activity scorer per listening session (tests inject a fake).
+    speaker_embedder: PCM -> voiceprint for voice enrolment (tests inject a fake; default: the speaker model).
     mcp: MCP tools to offer in respond mode; by default the servers listed in the OPENVOICE_MCP file."""
     vad_factory = vad_factory or vad_module.SileroVAD
     host = os.getenv("OPENVOICE_HOST", "127.0.0.1")
@@ -504,6 +506,67 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             return sse(work)
         with slot():
             return await work()
+
+    store_lock = asyncio.Lock()
+
+    def speakers_on():
+        if speaker_factory is None and speaker_embedder is None and not speakers.available():
+            raise Fault(400, "unsupported_option", "Speaker labels are unavailable.")
+
+    @app.post("/v1/speakers")
+    async def enrol(request: Request):
+        """Enrol a voice by name: about 10 s of the person's own speech, with their consent. Only the voiceprint is
+        kept (in the local store); the audio is discarded. Labels are advisory and never authorise anything."""
+        auth(request)
+        speakers_on()
+        try:
+            async with request.form(max_files=1, max_fields=2) as form:
+                audio, name = form.get("audio"), str(form.get("name", "")).strip()
+                if not isinstance(audio, UploadFile) or form.get("consent") != "true":
+                    raise invalid()
+                if not 1 <= len(name) <= 64 or any(unicodedata.category(c)[0] == "C" for c in name):
+                    raise invalid()
+                pcm = await decode(audio, 60)
+        except (ValueError, TypeError, HTTPException):
+            raise invalid() from None
+        vad, size = vad_factory(), vad_module.CHUNK_BYTES
+        speech = b"".join(c for c in (pcm[i:i + size] for i in range(0, len(pcm) - size + 1, size)) if vad(c) >= 0.35)
+        if len(speech) < speakers.ENROL_BYTES:
+            raise Fault(400, "too_little_speech", "Need about 10 s of speech from one person; record a little longer.")
+        embed = speaker_embedder or speakers.load_embedder()
+        try:
+            vector = await asyncio.to_thread(speakers.enrol_vector, embed, speech)
+            async with store_lock:
+                voices = speakers.read_store()
+                voices[name] = vector.tolist()  # re-enrolling a name replaces it
+                speakers.write_store(voices)
+        except ValueError as exc:
+            raise Fault(409 if "another speaker model" in str(exc) else 400, "enrolment_failed", str(exc)) from None
+        return dict(id=name, name=name)
+
+    @app.get("/v1/speakers")
+    async def enrolled(request: Request):
+        auth(request)
+        speakers_on()
+        try:
+            names = list(speakers.read_store())
+        except ValueError as exc:
+            raise Fault(409, "enrolment_failed", str(exc)) from None
+        return dict(model=speakers.MODEL_ID, speakers=[dict(id=n, name=n) for n in names])
+
+    @app.delete("/v1/speakers/{speaker_id}")
+    async def unenrol(request: Request, speaker_id: str):
+        auth(request)
+        speakers_on()
+        async with store_lock:
+            try:
+                voices = speakers.read_store()
+            except ValueError as exc:
+                raise Fault(409, "enrolment_failed", str(exc)) from None
+            if voices.pop(speaker_id, None) is None:
+                raise Fault(404, "not_found", "No voice is enrolled under that id.")
+            speakers.write_store(voices)
+        return dict(id=speaker_id, deleted=True)
 
     @app.post("/v1/confirm")
     async def confirm(request: Request):

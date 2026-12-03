@@ -69,3 +69,9 @@ Measured on an M1 Max, with live speech at real-time pace:
 - 1.5 s of key clicks and 1.5 s of loud noise started nothing
 - the end of speech was detected about 0.5 s after the speaker stopped
 - the final text arrived 0.46 s (5 s sentence) to 0.84 s (8 s sentence) later
+
+## Who is speaking (optional)
+
+With `sherpa-onnx` installed and `OPENVOICE_SPEAKER_MODEL` pointing at the CAM++ model, `GET /v1/capabilities` shows `listen.speakers: true`. Send `"speakers": true` in the listen `start` message and each `transcript` and `final` carries `speaker: {id, name?, score}`. Voices are `S1`, `S2`, … within a session.
+
+To show names, enrol a person once: `POST /v1/speakers` with `name`, `consent=true` and about 15 s of them talking. The demo page has an "Enrol a voice" panel that does this. The voiceprint stays on the host's computer and can be deleted with `DELETE /v1/speakers/{id}`. Use labels for display and notes only, never to allow an action. See reference.md.

@@ -76,6 +76,65 @@ paths:
       responses:
         "200": { description: Answer delivered; the action runs or is declined }
         "404": { description: No action is waiting for that id (answered already or timed out) }
+  /v1/speakers:
+    get:
+      summary: List enrolled voices (names only, never voiceprints)
+      responses:
+        "200":
+          description: Enrolled voices
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [model, speakers]
+                properties:
+                  model: { type: string }
+                  speakers:
+                    type: array
+                    items: { $ref: "#/components/schemas/Speaker" }
+        "400": { description: "unsupported_option: speaker labels are unavailable" }
+        "409": { description: "enrolment_failed: the store belongs to another speaker model" }
+    post:
+      summary: Enrol a voice from about 15 s of one person talking (needs their consent)
+      description: >
+        Keeps only the speech and needs 10 s of it. Stores one voiceprint on this computer
+        and discards the audio. Enrolling a name again replaces it.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [name, consent, audio]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 64 }
+                consent: { type: string, enum: ["true"], description: The person being enrolled agrees }
+                audio: { type: string, format: binary }
+      responses:
+        "200":
+          description: Enrolled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Speaker" }
+        "400": { description: "bad_request, too_little_speech or unsupported_option" }
+        "409": { description: "enrolment_failed: the store belongs to another speaker model" }
+  /v1/speakers/{id}:
+    delete:
+      summary: Delete one enrolled voice
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  deleted: { type: boolean }
+        "404": { description: No voice with that id }
+        "409": { description: "enrolment_failed: the store belongs to another speaker model" }
   /v1/respond:
     post:
       summary: Typed request or follow-up in respond mode (add ?stream=1 for server-sent events)
@@ -249,6 +308,12 @@ components:
         max_audio_seconds: { type: integer }
         max_dictionary_terms: { type: integer }
         audio_formats: { type: array, items: { type: string } }
+    Speaker:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
     Error:
       type: object
       required: [error]

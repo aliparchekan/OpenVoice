@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import tempfile
 from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
@@ -55,6 +56,46 @@ class Embedder:
             return unit(self.extractor.compute(stream))
 
 
+ENROL_BYTES = 320000  # 10 s of 16 kHz PCM16 speech, as calibrated in T20
+
+
+def enrol_vector(embed, pcm):
+    """One reference voiceprint: the mean of four 2.5 s embeddings over the first 10 s of speech (T20 method)."""
+    if len(pcm) < ENROL_BYTES:
+        raise ValueError("Supply ten seconds of single-speaker speech")
+    pcm = pcm[:ENROL_BYTES]
+    return unit(np.mean([embed(pcm[i : i + 80000]) for i in range(0, ENROL_BYTES, 80000)], axis=0))
+
+
+def store_path():
+    return Path(os.getenv("OPENVOICE_SPEAKERS") or Path.home() / ".openvoice" / "speakers.json")
+
+
+def read_store(path=None):
+    """Enrolled voices {name: vector}; empty when there is no store. Refuses a store made with another model."""
+    path = Path(path or store_path())
+    if not path.is_file():
+        return {}
+    store = json.loads(path.read_text())
+    if store.get("model") != MODEL_ID:
+        raise ValueError("Enrolment belongs to another speaker model")
+    return store["voices"]
+
+
+def write_store(voices, path=None):
+    """Replace the store atomically, readable only by this user (voiceprints are biometric data)."""
+    path = Path(path or store_path())
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")  # created 0600
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump({"model": MODEL_ID, "voices": voices}, f)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
 @lru_cache(maxsize=1)
 def _load(path):
     digest = hashlib.sha256()
@@ -76,13 +117,7 @@ class SpeakerSession:
         self.embedder = embedder
         self.threshold = threshold
         if enrolled is None:
-            enrolled = {}
-            path = os.getenv("OPENVOICE_SPEAKERS")
-            if path and Path(path).is_file():
-                store = json.loads(Path(path).read_text())
-                if store["model"] != MODEL_ID:
-                    raise ValueError("Enrolment belongs to another speaker model")
-                enrolled = store["voices"]
+            enrolled = read_store()
         self.names = list(enrolled)
         self.sums = [unit(enrolled[name]) for name in self.names]
 

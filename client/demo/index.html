@@ -53,6 +53,20 @@
   <div class="out" id="trOut" aria-live="polite"></div>
 </section>
 
+<div id="enrolBox" hidden>
+<h2>Enrol a voice (speaker labels)</h2>
+<section>
+  <p class="meta">Records 15 s and stores a voiceprint on this computer only, so hands-free mode can show this name. Labels are a hint, never a permission. Delete it any time.</p>
+  <div class="row">
+    <input id="enrolName" placeholder="Name, e.g. Ali" maxlength="64" aria-label="Name">
+    <label><input id="enrolConsent" type="checkbox"> The person speaking agrees to be enrolled</label>
+    <button id="enrolRec">Record 15 s</button>
+    <span class="meta" id="enrolState" aria-live="polite"></span>
+  </div>
+  <div id="enrolled"></div>
+</section>
+</div>
+
 
 
 <script>
@@ -65,6 +79,7 @@ fetch("/v1/capabilities").then(r => r.json()).then(c => {
     for (const code of c.output_languages || []) sel.add(new Option(code, code, false, code === "en"));
   }
   $("speakerBox").hidden = !c.listen?.speakers;
+  if (c.listen?.speakers) { $("enrolBox").hidden = false; listVoices(); }
   $("speedBox").hidden = !(c.speeds || []).includes("fast");
 });
 fetch("/v1/health").then(r => r.json()).then(h => {
@@ -257,7 +272,39 @@ $("tr").onclick = async () => {
   $("trOut").textContent = r.ok ? `${j.text}\n(${j.timings_ms.total} ms, ${j.models.mt})` : "Error: " + j.error.message;
 };
 
-
+// Voice enrolment: 15 s from the microphone, uploaded once; the host keeps only the voiceprint.
+async function listVoices() {
+  const r = await fetch("/v1/speakers");
+  const box = $("enrolled"); box.textContent = "";
+  if (!r.ok) { box.textContent = "Error: " + await fail(r); return; }
+  for (const s of (await r.json()).speakers) {
+    const row = document.createElement("div"); row.className = "row entry";
+    const del = document.createElement("button"); del.textContent = "Delete";
+    del.setAttribute("aria-label", "Delete " + s.name);
+    del.onclick = async () => { const d = await fetch("/v1/speakers/" + encodeURIComponent(s.id), { method: "DELETE" }); d.ok ? listVoices() : alert(await fail(d)); };
+    row.append(s.name, del); box.append(row);
+  }
+}
+$("enrolRec").onclick = async () => {
+  const name = $("enrolName").value.trim();
+  if (!name || !$("enrolConsent").checked) { $("enrolState").textContent = "Enter a name and tick the consent box first."; return; }
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  const rec = new MediaRecorder(stream), parts = [];
+  rec.ondataavailable = e => parts.push(e.data);
+  rec.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop());
+    $("enrolRec").disabled = false; $("enrolRec").classList.remove("rec"); $("enrolState").textContent = "Enrolling…";
+    const form = new FormData();
+    form.append("name", name); form.append("consent", "true");
+    form.append("audio", new Blob(parts, { type: rec.mimeType }), "enrol.webm");
+    const r = await fetch("/v1/speakers", { method: "POST", body: form });
+    $("enrolState").textContent = r.ok ? `Enrolled ${name}.` : "Error: " + await fail(r);
+    if (r.ok) listVoices();
+  };
+  rec.start(); $("enrolRec").disabled = true; $("enrolRec").classList.add("rec");
+  let left = 15; $("enrolState").textContent = `Keep talking… ${left} s`;
+  const tick = setInterval(() => { left -= 1; $("enrolState").textContent = `Keep talking… ${left} s`; if (left <= 0) { clearInterval(tick); rec.stop(); } }, 1000);
+};
 </script>
 </body>
 </html>

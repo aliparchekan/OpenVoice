@@ -165,7 +165,7 @@ Translate typed, pasted or selected text. JSON body `{"text": "...", "output_lan
 The client streams the microphone; the host finds utterances, shows live text, and processes each one.
 
 **Client → host:**
-1. `{"type": "start", "options": DictateOptions, "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}, "vad"?: {"end_silence_ms": 512, "partials": true}}`. `end_silence_ms` must be 200–2000.
+1. `{"type": "start", "options": DictateOptions, "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}, "vad"?: {"end_silence_ms": 512, "partials": true}, "speakers"?: true}`. `end_silence_ms` must be 200–2000. `speakers` turns on speaker labels (below); it is off by default.
 2. Binary PCM frames of any length, continuously, silence included.
 3. `{"type": "reset"}` forgets the conversation (respond mode).
    - `{"type": "confirm", "id": "...", "approve": true}` answers a `confirm` event. Speaking works too: while an action waits, the next utterance is transcribed and checked for a yes or no (yes, okay, 好的, no, cancel, 算了…). The host sends it as `transcript` `{raw, answer: "yes"|"no"}`. Anything else declines the action and is handled as a new request.
@@ -185,6 +185,31 @@ The client streams the microphone; the host finds utterances, shows live text, a
 - noise, music and key clicks do not start an utterance
 
 In respond mode the session keeps the conversation (20 turns), so each utterance is a follow-up. `history` in `start` seeds it.
+
+**Speaker labels** (opt-in, when `GET /v1/capabilities` shows `listen.speakers: true`): `transcript` and `final` get `"speaker": {"id": "S1", "name"?: "Ali", "score": 0.83}`.
+- `id` is `S1`, `S2`, … for voices new to this session, or the enrolled name. `name` is present only for an enrolled voice.
+- `score` is the cosine similarity to the matched voice (threshold 0.35), not a probability.
+- The field is left out when labelling takes over 45 ms or fails; the utterance carries on without it.
+- The host needs the optional `sherpa-onnx` package and the CAM++ model at `OPENVOICE_SPEAKER_MODEL` (SHA-256 checked). Without them, `speakers: true` gets `400 unsupported_option`.
+- Labels are a hint for display and notes. They never authorise an action and are not sent to the language model.
+
+### Voice enrolment: `/v1/speakers` (needs speaker labels)
+
+Enrolment lets labels show a person's name. All three routes need auth and return `400 unsupported_option` when speaker labels are unavailable.
+
+- `POST /v1/speakers`, multipart: `name` (1–64 characters, no control characters; spaces around it are trimmed), `consent` = `true`, and `audio` (any format `/v1/dictate` takes, up to 60 s).
+  - `consent: true` states that the person being enrolled agrees. Without it the request is `400 bad_request`.
+  - The host keeps only the speech (Silero VAD) and needs 10 s of it, from one person; otherwise `400 too_little_speech`. Recording about 15 s is enough.
+  - It stores one voiceprint, the mean of four 2.5 s embeddings, then discards the audio. Enrolling a name again replaces it.
+  - Returns `{"id": "Ali", "name": "Ali"}`. Today the id is the name.
+- `GET /v1/speakers` returns `{"model": "...", "speakers": [{"id", "name"}]}`. Voiceprints are never returned.
+- `DELETE /v1/speakers/{id}` returns `{"id", "deleted": true}`, or `404 not_found`.
+- A store written for another speaker model is refused with `409 enrolment_failed`; delete the file and enrol again.
+
+**Privacy.** A voiceprint is biometric data.
+- It stays on the host's computer, in `OPENVOICE_SPEAKERS` (default `~/.openvoice/speakers.json`). The folder is 0700 and the file 0600; it is never sent anywhere.
+- Deleting an enrolment, or the file, removes it for new sessions. A running session keeps its copy until it ends.
+- Enrol only people who agree, and treat labels as advisory: two people can sound alike (in T20 tests, 3 of 208 other speakers' turns got the enrolled name).
 
 ## WebSocket: `GET /v1/dictate/stream`
 
