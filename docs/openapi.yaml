@@ -124,7 +124,7 @@ components:
           type: array
           items:
             type: string
-            enum: [polish_failed, polish_skipped_empty, dictionary_truncated, context_truncated, language_uncertain]
+            enum: [polish_failed, polish_not_needed, polish_skipped_empty, dictionary_truncated, context_truncated, language_uncertain]
         timings_ms:
           type: object
           properties:

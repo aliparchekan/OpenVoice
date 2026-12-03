@@ -30,9 +30,9 @@ Machine-readable form of the HTTP part: [`openapi.yaml`](openapi.yaml). The WebS
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `request_id` | string (≤ 64) | generated | Client-generated id. Repeating a finished id within 10 minutes returns the same result (safe retry). |
-| `mode` | `"transcribe"` \| `"polish"` | `"polish"` | `transcribe` = recognition only. `polish` = recognition, then LLM clean-up (fillers, false starts, punctuation, formatting). Reserved for later: `"translate"`, `"rewrite"`, `"command"`. |
+| `mode` | `"transcribe"` \| `"polish"` \| `"translate"` | `"polish"` | `transcribe` = recognition only. `polish` = recognition, then LLM clean-up (fillers, false starts, punctuation, formatting). `translate` (contract 0.3) = recognition, then translation of the **raw** transcript into `output_language`; `raw` keeps what was said. Reserved for later: `"rewrite"`, `"command"`. |
 | `language` | string | `"auto"` | BCP-47 hint (`en`, `zh`, `zh-Hant`, `yue`, ...) or `auto`. Mixed Chinese-English is normal and needs no flag. |
-| `output_language` | string | same as spoken | For `polish` only: write the result in this language. Reserved: v0 gateways may reject it with `400 unsupported_option`. |
+| `output_language` | string | none | Required for `translate`, rejected for other modes (`400 unsupported_option`). One of `capabilities.output_languages` (`en`, `zh`, `zh-Hant`, `yue`, `ja`, `ko`, `fr`, `de`, `es`, …). |
 | `style` | `"as_is"` \| `"casual"` \| `"neutral"` \| `"formal"` | `"neutral"` | Tone for `polish`. `as_is` keeps the wording and only fixes fillers and punctuation. |
 | `instructions` | string (≤ 2000) | none | The user's own rule for this app or for all apps ("use British spelling", "bullets for lists"). Added to the polish prompt. |
 | `dictionary` | `DictTerm[]` (≤ 500) | `[]` | Names and jargon. Sent to the speech model as context where it supports that, and always to the LLM. |
@@ -67,7 +67,7 @@ Machine-readable form of the HTTP part: [`openapi.yaml`](openapi.yaml). The WebS
 ```
 
 - `text` is what the app inserts. `raw` is the recognizer's output, kept for history and retry.
-- `warnings` values: `polish_failed` (`text` equals `raw`), `polish_skipped_empty`, `dictionary_truncated`, `context_truncated`, `language_uncertain`.
+- `warnings` values: `polish_failed` (`text` equals `raw`), `polish_not_needed` (the transcript had no fillers, repeats or dictionary aliases, so the clean-up model was skipped and `text` equals `raw`), `translate_failed` (`text` equals `raw`), `respond_failed` (no answer; `text` is empty), `polish_skipped_empty`, `dictionary_truncated`, `context_truncated`, `language_uncertain`.
 - `timings_ms` is measured on the gateway. Apps add their own upload and insert times for end-to-end numbers.
 - An empty recording gives `200` with `text: ""` and `raw: ""`, never an error.
 
@@ -89,6 +89,8 @@ Every non-2xx response has this body:
 | 429 | `rate_limited` | yes | Too many concurrent sessions. `Retry-After` header set. |
 | 502 | `asr_failed` | yes | The speech model returned an error. |
 | 503 | `backend_unavailable` | yes | The speech model is not reachable or still loading. |
+| 502 | `mt_failed` | yes | `/v1/translate`: the translation model gave no usable output. |
+| 502 | `tts_failed` | yes | `/v1/speak`: the TTS model returned an error. |
 | 500 | `internal` | yes | Anything else. |
 
 The LLM never causes an error response; its failures become `warnings: ["polish_failed"]`.
@@ -123,6 +125,30 @@ Apps read this at start and hide what is not available.
 
 Response: `200 DictateResult`, or an error as above. This is the whole MVP: record until the hotkey is released, send, insert `text`.
 
+### Respond mode, streaming and follow-ups (contract 0.4)
+
+- **`mode: "respond"`** on `/v1/dictate`: the spoken request is answered or carried out (Voxt-style Ask/Rewrite).
+  - The model may call tools: weather, and a Wikipedia lookup.
+  - Options: `output_language` (optional reply language) and `context.selected_text` (text the request is about).
+  - The result adds `tool_calls: [{name, arguments, ms}]`. If no answer is produced, `text` is empty and the warning is `respond_failed`.
+- **`history`:** a list of `{role: "user"|"assistant", content}`, up to 20 turns. It carries the earlier conversation, so a request can be a follow-up ("now in Chinese", "shorter").
+- **`POST /v1/respond`:** a typed request or follow-up. JSON body `{text, history?, output_language?, context?, request_id?}`. Same result shape as `/v1/dictate`.
+- **Streaming:** add `?stream=1` to `/v1/dictate` or `/v1/respond`. The response is `text/event-stream` with these events, in order:
+  - `transcript` `{raw, language}`: speech only, right after recognition
+  - `tool` `{name, arguments}`: when a lookup starts
+  - `delta` `{text}`: pieces of the answer as they are written
+  - `final` `<result>`: the same object as the non-streaming response
+  
+  On failure the last event is `error` `{code, message, retryable}`. Every mode streams; only respond produces `delta` events.
+
+### `POST /v1/translate` (contract 0.3)
+
+Translate typed, pasted or selected text. JSON body `{"text": "...", "output_language": "en", "dictionary": [DictTerm], "request_id": "..."}` (text ≤ 8000 characters). Returns `{"request_id", "source", "text", "output_language", "warnings", "timings_ms", "models"}`. Dictionary terms are kept as spelled. If the model gives no usable translation, the response is `502 mt_failed` (retryable): there is no recording to keep here.
+
+### `POST /v1/speak` (contract 0.3, stage 2)
+
+Text to speech. JSON body `{"input": "...", "voice": "Ryan", "language": "English", "instructions": "calm, warm", "response_format": "wav"}`; only `input` is required (≤ 4000 characters). `instructions` carries style or emotion for models that support it. Returns the audio bytes (`audio/wav` by default). Errors: `503 backend_unavailable` (TTS not configured or unreachable), `502 tts_failed`. `capabilities.speak.available` says whether it is on.
+
 ## WebSocket: `GET /v1/dictate/stream`
 
 For live text while speaking, and to start recognition before the user stops. Auth uses the same bearer header, or `?token=` for clients that cannot set headers (browsers).
@@ -153,9 +179,27 @@ Rules:
 - **Streaming partials:** either repeated recognition of the growing buffer, or the backend's realtime endpoint where it exists. This is an internal choice behind the same WebSocket.
 - **Local Mac:** the same gateway runs against vllm-metal on `127.0.0.1`.
 
-## Out of scope for v0 (reserved)
+## WebSocket: `GET /v1/converse` (full-duplex, contract 0.2)
 
-- Full-duplex voice conversation. Later this will use vLLM-Omni `/v1/realtime` (MiniCPM-o) behind a new `/v1/converse` endpoint.
+A live spoken conversation: the user and the assistant can talk at the same time, and the model decides when to speak.
+
+- **Protocol:** the gateway relays the [vLLM-Omni realtime duplex protocol](https://github.com/vllm-project/vllm-omni/blob/main/docs/serving/realtime_duplex_api.md) unchanged, in both directions. That protocol is the OpenAI Realtime event vocabulary plus duplex extensions: one JSON object per text frame, audio as base64 inside it. Apps use any client for that protocol, for example `vllm_omni.clients.duplex.DuplexClient` pointed at the gateway's URL.
+- **What the gateway adds:** auth (the same bearer header, or `?token=` as for `/v1/dictate/stream`), the shared session limit, and one place to hold context, instructions and tools later.
+- **Errors before or during relaying** use this contract's shape (`{"type": "error", "error": {code, message, retryable}}`), then the gateway closes the socket:
+  - `backend_unavailable` (close code 1011): duplex not configured, the model is unreachable, or it dropped the connection.
+  - `bad_request` (1008): a binary frame (the protocol is text frames only).
+  - `unauthorized` (1008).
+  
+  Errors the model sends arrive as its own realtime `error` events.
+- **Capabilities:** `GET /v1/capabilities` has `converse: {"available": bool, "protocol": "openai-realtime+vllm-omni-duplex"}`. `GET /v1/health` lists a `duplex` backend when one is configured.
+- **Apps must:**
+  - cancel their own echo (Apple voice processing, Android `AcousticEchoCanceler`), since the microphone stays open while the answer plays
+  - stop playback the moment the user starts talking
+  - report playback as the protocol describes
+- **Server config:** `OPENVOICE_DUPLEX_URL`, for example `ws://127.0.0.1:8097/v1/realtime?duplex=1`. Unset means `/v1/converse` is off.
+
+## Out of scope (reserved)
+
 - Actions and task execution (`mode: "command"`). Later these will go through MCP tools on the device; the gateway returns a proposed tool call, and the app confirms and runs it.
 - Translate and rewrite modes.
 - User accounts, sync and history on the server.
