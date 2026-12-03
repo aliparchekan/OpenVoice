@@ -16,7 +16,7 @@ Everything runs on one Mac: no cloud, no GPU server. About 6 minutes.
 |---|---|---|---|
 | 1 | Architecture: client → host (sessions, router) → local model workers | One API for every client; every model is local and swappable by config | – |
 | 2 | **Dictation**: *Dictate*, hold to talk: "Um, so tomorrow we review the demo at three, then lunch" | Clean text in about 0.3 s; fillers removed, and clean sentences skip the LLM entirely | *Transcribe only* |
-| 3 | **Hands-free**: *Start hands-free*, then just talk; pause between sentences | No button: each sentence is detected and sent while it keeps listening | Hold to talk |
+| 3 | **Hands-free**: *Start hands-free*, then just talk; pause between sentences | No button: the host hears each sentence end, shows live text while you speak, and keeps listening | Hold to talk |
 | 4 | **Speed switch**: *Speech model → Fast (4-bit)*, same sentence | About 215 ms instead of about 320 ms; slightly more errors on mixed Chinese-English | Stay on *Accurate* |
 | 5 | **Mixed language and translation**: "我们明天 meeting 改到三点半", then mode *Translate* into `en` | Mixed speech is the hard case (8% error vs 24% for Whisper on 320 clips); translation adds about 0.2 s | *Text → translation* box |
 | 6 | **Respond**: mode *Respond*: "How's the weather in Toronto? Answer in Chinese." Then paste an email into the selected-text box: "Reply to this, I'll be ten minutes late" | It answers and writes, live, word by word; looks up weather on its own when tools are on | "What is the capital of Japan?" |
@@ -24,8 +24,7 @@ Everything runs on one Mac: no cloud, no GPU server. About 6 minutes.
 
 ## Limits to mention if asked
 
-- Text appears after you stop speaking; there is no live partial transcript while speaking yet.
-- Hands-free uses a simple level-based detector: noise can trigger it, and a long pause splits a sentence.
+- Hands-free uses Silero VAD on the host: typing and room noise do not trigger it, and live text appears while you speak. A pause longer than about half a second ends the sentence.
 - Speech output (TTS) and full-duplex are later phases.
 
 ## After
