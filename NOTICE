@@ -1,0 +1,26 @@
+OpenVoice
+Copyright 2026 ThinkFlowLab
+Licensed under the Apache License 2.0 (LICENSE).
+
+Third-party material in this repository
+---------------------------------------
+
+Clean-up prompt (host/sessions/prompts/cleanup.txt)
+  Adapted from VoxtNew, Copyright 2026 ActNow and the SGLang-Omni Team, Apache License 2.0.
+  Details, pinned source and upstream notices: host/sessions/prompts/NOTICE and host/sessions/prompts/LICENSE-Voxt.
+
+Silero VAD (host/sessions/models/silero_vad_16k_op15.onnx), bundled
+  snakers4/silero-vad, commit 446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4, MIT License
+  (host/sessions/models/LICENSE-silero-vad). Provenance and SHA-256: host/sessions/models/README.md.
+
+ASCEND transcript excerpts (a few words quoted in host/eval/README.md)
+  ASCEND, Lovenia et al., LREC 2022 (CAiRE/ASCEND on Hugging Face), CC BY-SA 4.0.
+
+Optional models, not bundled (downloaded by the user, see host/README.md)
+---------------------------------------------------------------------------
+
+CAM++ speaker embeddings: 3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx from the
+  k2-fsa/sherpa-onnx release "speaker-recongition-models" (3D-Speaker CAM++), Apache License 2.0.
+Nemotron-3-Diarization (Q8 GGUF): nvidia/Nemotron-3-Diarization on Hugging Face, revision
+  52a432672732425e4c19765b9fec9b5810e6f4ba, OpenMDW License 1.1.
+NeMo-Speech.cpp 0.3.1 (C library that runs it): NVIDIA/NeMo-Speech.cpp release v0.3.1, Apache License 2.0.

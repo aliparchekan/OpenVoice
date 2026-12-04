@@ -1,0 +1,9 @@
+fastapi>=0.115,<1
+httpx>=0.28,<1
+python-multipart>=0.0.20,<1
+uvicorn[standard]>=0.34,<1
+numpy>=1.26,<3
+onnxruntime>=1.20,<2
+mcp>=1.9,<2
+# shortcut: fastapi 0.165 calls get_logger(name, version, provider), which opentelemetry-api 1.46 rejects; lift when fastapi is fixed
+opentelemetry-api<1.46

@@ -1,16 +1,16 @@
 name: CI
 on: [push, pull_request]
 jobs:
-  skeleton:
+  host:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Placeholder
-        run: echo "TODO: add build / test / lint jobs per module"
-
-
-
-
-
-
-
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ffmpeg (compressed uploads)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install host
+        run: pip install -r host/requirements.txt pytest
+      - name: Test host (no models needed; backends are faked)
+        run: python -m pytest -q host

@@ -1,0 +1,13 @@
+The OpenVoice cleanup prompt adapts the editing rules in VoxtNew's
+internal/compose/templates/en/cleanup.txt. OpenVoice rewrote the instructions
+for a JSON transcript envelope, added bilingual examples and specified how to
+handle dictated questions and commands.
+
+VoxtNew
+Copyright 2026 ActNow (https://actnow.dev) and the SGLang-Omni Team.
+Licensed under the Apache License 2.0 (LICENSE-Voxt).
+Source: https://github.com/sgl-project/sglang-omni/blob/f494d63a5d2651e25454d67ba7f402039c5e8cfa/Voxt/internal/compose/templates/en/cleanup.txt
+Upstream notices: https://github.com/sgl-project/sglang-omni/blob/f494d63a5d2651e25454d67ba7f402039c5e8cfa/Voxt/NOTICE
+
+The ASCEND transcript excerpts quoted in host/eval/README.md derive from ASCEND
+(Holy Lovenia et al., LREC 2022, CAiRE/ASCEND on Hugging Face), CC BY-SA 4.0.
