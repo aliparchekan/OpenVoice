@@ -31,4 +31,13 @@ See `docs/subsystems/` for one doc per subsystem.
 
 ## Status
 
-Empty skeleton. Docs layout follows yetone/magpie.
+Phase 1 host runs locally on Apple silicon: dictation (accurate / fast speech model), clean-up, translation, and a
+Voxt-style respond mode with live streamed answers and follow-ups. See `docs/subsystems/asr-pipeline.md` for latency.
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r host/requirements.txt
+host/workers/start_local.sh        # local models + host; then open http://127.0.0.1:8765/demo
+```
+
+API: `docs/reference.md` · clients: `docs/integrating.md` · demo: `docs/demo.md`.
+Docs layout follows yetone/magpie.

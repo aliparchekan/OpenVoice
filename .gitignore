@@ -16,6 +16,7 @@ build/
 # local models / audio / secrets
 *.gguf
 *.onnx
+!host/sessions/models/silero_vad_16k_op15.onnx
 *.bin
 *.wav
 *.mp3

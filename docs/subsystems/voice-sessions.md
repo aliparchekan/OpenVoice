@@ -1,5 +1,17 @@
 # Voice Sessions
 
-状态：待编写（TBD）。
+状态：首期已实现（phase 1 implemented）· `host/sessions/`
 
-语音会话：采集、打断、返回结果；会话生命周期与状态机。
+One request = one voice session: capture (on the client) → recognize → clean up, translate or respond → return. Sessions are stateless on the host: a respond-mode conversation is carried by the client as `history`. API: [../reference.md](../reference.md).
+
+| Step | Where | Notes |
+|---|---|---|
+| Capture | client | Hold-to-talk (one recording), or hands-free: a listening session (`/v1/listen`) where the host runs Silero VAD (`vad.py`), sends live partials and processes each utterance |
+| Decode | `app.decode` | 16 kHz mono PCM16 WAV is read directly (no ffmpeg, about 35 ms saved); other formats go through ffmpeg (pipe only, bounded by `OPENVOICE_MAX_AUDIO_SECONDS`) |
+| Recognize | ASR worker | Accurate or fast route, per request (`speed`); see provider-router.md |
+| Post-process | `app.process` | `transcribe` / `polish` (asr-pipeline.md) / `translate` (translation.md) / `respond` |
+| Return | `/v1/dictate` | JSON, or server-sent events with `?stream=1` (`transcript`, `tool`, `delta`, `final`) |
+
+- **Limits:** `OPENVOICE_MAX_SESSIONS` concurrent sessions (429 above it), and the audio length cap. Results are kept 10 minutes by `request_id`, so a client can retry safely after a dropped connection.
+- **Respond mode:** the LLM answers the request. With `context.selected_text` it works on that text (rewrite, reply, explain), Voxt-style. The answer is streamed. Tools (`host/sessions/tools.py`: weather, Wikipedia) are offered only with `OPENVOICE_TOOLS=1`, because their queries leave the device. Answers are plain text, since they are typed into other apps.
+- **Interrupt:** a client cancels by closing the stream. `/v1/dictate/stream` (WebSocket) also accepts `{"type": "cancel"}`.

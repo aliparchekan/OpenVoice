@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mac": {
+      "command": "python",
+      "args": ["-m", "host.mcp_servers.mac"]
+    }
+  }
+}
