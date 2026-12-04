@@ -20,7 +20,7 @@ from . import prompts, tools
 from pathlib import Path
 
 from .options import Options, RespondRequest, TranslateRequest, Turn
-from . import speakers, vad as vad_module
+from . import diarizer, speakers, vad as vad_module
 from .mcp_tools import MCPTools
 
 
@@ -211,7 +211,9 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
         auth(request)
         return dict(contract="0.6", modes=["transcribe", "polish", "translate", "respond"],
                     listen=dict(available=vad_module.MODEL.is_file(), vad="silero", vad_models=["silero", "level"],
-                                speakers=speaker_factory is not None or speakers.available()),
+                                speakers=speaker_factory is not None or diarizer.available() or speakers.available(),
+                                speaker_model=(diarizer.MODEL_ID if diarizer.available() else speakers.MODEL_ID
+                                               if speakers.available() else None)),
                     speeds=["accurate", "fast"] if "asr_fast" in urls else ["accurate"],
                     output_languages=sorted(prompts.LANGUAGES), tools=dict(enabled=tools_on, mcp=sorted(mcp_tools.tools)), languages=["auto", "en", "zh"],
                     streaming=dict(available=True, partials=False), max_audio_seconds=limit,
@@ -644,7 +646,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
         sends live partial text while the user speaks, and processes each utterance in the chosen mode.
         In respond mode the session keeps the conversation, so each utterance is a follow-up."""
         await ws.accept()
-        lock, queue, tasks = asyncio.Lock(), asyncio.Queue(), []
+        lock, queue, tasks, closers = asyncio.Lock(), asyncio.Queue(), [], []
 
         waiting = [None]  # id of the action this session was last asked to confirm
 
@@ -680,20 +682,28 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                     raise invalid()
                 speaker_session = None
                 if enabled:
-                    if speaker_factory is None and not speakers.available():
+                    if speaker_factory is None and not (diarizer.available() or speakers.available()):
                         raise Fault(400, "unsupported_option", "Speaker labels are unavailable.")
-                    factory = speaker_factory or (lambda: speakers.SpeakerSession(speakers.load_embedder()))
+                    # The streaming diarizer when installed (stable labels for whole meetings, overlap); else CAM++.
+                    factory = speaker_factory or (lambda: diarizer.DiarSession(diarizer.load()) if diarizer.available()
+                                                  else speakers.SpeakerSession(speakers.load_embedder()))
                     speaker_session = await asyncio.to_thread(factory)
+                    if hasattr(speaker_session, "close"):
+                        closers.append(speaker_session.close)
+                streaming = hasattr(speaker_session, "feed")  # hears all audio; labels by time span
+                fed = 0  # 32 ms pieces this session has heard
                 previous_job = None
 
-                def start_label(pcm):
+                def start_label(pcm, trailing_s=end_ms / 1000):
                     nonlocal previous_job
                     if (speaker_session is None or len(speaker_jobs) >= capacity
-                            or (previous_job is not None and not previous_job.done())):
+                            or (not streaming and previous_job is not None and not previous_job.done())):
                         return None
+                    end = fed * vad_module.CHUNK_BYTES / 32000
+                    span = (end - len(pcm) / 32000, end - trailing_s)  # trailing_s: the silence that ended it
                     def label():
                         try:
-                            return {"speaker": speaker_session.label(pcm)}
+                            return {"speaker": speaker_session.label(pcm, span) if streaming else speaker_session.label(pcm)}
                         except Exception:
                             return {}  # Optional labelling must never discard a transcript.
                     previous_job = asyncio.get_running_loop().run_in_executor(None, label)
@@ -703,7 +713,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
 
                 async def speaker_fields(job):
                     if job is not None:
-                        done, _ = await asyncio.wait([job], timeout=0.045)
+                        done, _ = await asyncio.wait([job], timeout=getattr(speaker_session, "wait_s", 0) + 0.045)
                         if done:
                             return job.result()
                     return {}
@@ -781,7 +791,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                         event = seg.flush()
                         if event and event[0] == "end":
                             await send(dict(type="speech_end", utterance=current[0]))
-                            await queue.put((current[0], event[1], start_label(event[1])))
+                            await queue.put((current[0], event[1], start_label(event[1], 0)))
                         await queue.put(None)
                         await worker
                         await send(dict(type="done"))
@@ -793,6 +803,9 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                     while len(buf) >= vad_module.CHUNK_BYTES:
                         piece = bytes(buf[:vad_module.CHUNK_BYTES])
                         del buf[:vad_module.CHUNK_BYTES]
+                        if streaming:
+                            speaker_session.feed(piece)
+                        fed += 1
                         event = seg.feed(piece, vad(piece))
                         if event and event[0] == "start":
                             current[0] += 1
@@ -819,6 +832,8 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
         finally:
             for task in tasks:
                 task.cancel()
+            for close in closers:
+                close()
 
     async def ws_fail(ws, exc):
         if isinstance(exc, Fault):

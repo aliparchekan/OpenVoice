@@ -187,17 +187,18 @@ The client streams the microphone; the host finds utterances, shows live text, a
 
 In respond mode the session keeps the conversation (20 turns), so each utterance is a follow-up. `history` in `start` seeds it.
 
-**Speaker labels** (opt-in, when `GET /v1/capabilities` shows `listen.speakers: true`): `transcript` and `final` get `"speaker": {"id": "S1", "name"?: "Ali", "score": 0.83}`.
-- `id` is the session's label for the voice (`S1`, `S2`, …). `name` is added when the voice matches an enrolled one.
-- `score` is the cosine similarity to the matched voice (threshold 0.35), not a probability.
-- The field is left out when labelling takes over 45 ms or fails; the utterance carries on without it.
-- The host needs the optional `sherpa-onnx` package and the CAM++ model at `OPENVOICE_SPEAKER_MODEL` (SHA-256 checked). Without them, `speakers: true` gets `400 unsupported_option`.
+**Speaker labels** (opt-in, when `GET /v1/capabilities` shows `listen.speakers: true`): `transcript` and `final` get `"speaker": {"id": "S1", "name"?: "Ali", "score": 0.83, "also"?: ["S2"]}`. `listen.speaker_model` names the labeller in use.
+- `id` is the session's label for the voice (`S1`, `S2`, …).
+- **Nemotron-3-Diarization** (preferred when set up): every 32 ms of the session's audio goes into one streaming diarizer, and a sentence takes the speaker who talked most during it. `score` is that speaker's share of the talk; `also` lists anyone else who spoke over them (≥ 0.3 s and 15% of the sentence). Up to 8 speakers per session, no enrolled names. Needs `OPENVOICE_DIAR_LIB` (the `libnemo_speech_asr_c` library from NeMo-Speech.cpp) and `OPENVOICE_DIAR_MODEL` (the Q8 GGUF, SHA-256 checked). On an M1 Max: no added wait (median speech end → transcript 480 ms vs 525 ms without labels), 48/48 labels right on a two-voice test, about 20% of one CPU core while listening.
+- **CAM++** (fallback): one voiceprint per sentence. `name` is added when the voice matches an enrolled one; `score` is the cosine similarity to the matched voice (threshold 0.35), not a probability. Needs the optional `sherpa-onnx` package and the CAM++ model at `OPENVOICE_SPEAKER_MODEL` (SHA-256 checked).
+- With neither, `speakers: true` gets `400 unsupported_option`.
+- The field is left out when labelling is late (45 ms for CAM++, 1.5 s for Nemotron) or fails; the utterance carries on without it.
 - In respond mode the model is told who spoke: each request it sees starts with `[Speaker S1]` (or the name), so it keeps track of who said what. `raw` and `text` stay untagged.
 - Labels are a hint for display, notes and the conversation. They never authorise an action.
 
 ### Voice enrolment: `/v1/speakers` (needs speaker labels)
 
-Enrolment lets labels show a person's name. All three routes need auth and return `400 unsupported_option` when speaker labels are unavailable.
+Enrolment lets CAM++ labels show a person's name (Nemotron labels don't use it). All three routes need auth and return `400 unsupported_option` when CAM++ is not set up.
 
 - `POST /v1/speakers`, multipart: `name` (1–64 characters, no control characters; spaces around it are trimmed), `consent` = `true`, and `audio` (any format `/v1/dictate` takes, up to 60 s).
   - `consent: true` states that the person being enrolled agrees. Without it the request is `400 bad_request`.

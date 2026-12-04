@@ -210,7 +210,7 @@ async function startFree() {
   ws.onopen = () => ws.send(JSON.stringify({ type: "start", speakers: $("speakers").checked, options: opts, vad: { model: $("vadModel").value, end_silence_ms: +$("endSilence").value }, audio: { encoding: "pcm_s16le", sample_rate: 16000, channels: 1 } }));
   ws.onmessage = m => {
     const e = JSON.parse(m.data), n = e.utterance, respond = opts.mode === "respond";
-    const speaker = e.speaker?.name || e.speaker?.id;
+    const speaker = e.speaker && [e.speaker.name || e.speaker.id, ...(e.speaker.also || [])].join(" + ");  // "S1 + S2" when they overlap
     if (e.type === "ready") { $("freeState").textContent = "Listening…"; return; }
     if (e.type === "speech_start") { $("freeState").textContent = "Hearing you…"; live("…"); }
     else if (e.type === "partial") live(e.text);

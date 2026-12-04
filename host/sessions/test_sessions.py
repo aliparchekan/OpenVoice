@@ -614,6 +614,47 @@ def test_listen_respond_tells_the_model_who_spoke(backend):
     assert [m["content"] for m in last if m["role"] == "assistant"] == ["[To S1] Hi there.", "[To S2] Hi there."]
 
 
+def test_listen_streaming_labeller_hears_all_audio_and_labels_by_time(backend):
+    class FakeDiarizer:
+        """Like diarizer.DiarSession: fed every 32 ms piece, asked for the speaker over a time span."""
+        wait_s = 0.2
+        def __init__(self):
+            self.voices, self.spans, self.closed = [], [], False
+        def feed(self, piece):
+            self.voices.append(max(piece))
+        def label(self, pcm, span):
+            self.spans.append(span)
+            heard = {v for v in self.voices[int(span[0] / 0.032):int(span[1] / 0.032)] if v}
+            return {"id": "S1" if heard == {1} else "S2", "score": 1.0, **({"also": ["S1"]} if 2 in heard else {})}
+        def close(self):
+            self.closed = True
+
+    fake = FakeDiarizer()
+    app = create_app(backend[0], vad_factory=FakeVAD, speaker_factory=lambda: fake)
+    with TestClient(app, base_url="http://127.0.0.1") as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({"type": "start", "options": {"mode": "transcribe"}, "speakers": True, "vad": {"partials": False},
+                      "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}})
+        assert ws.receive_json()["type"] == "ready"
+        labels = []
+        for voice in (b"\1\0", b"\2\0"):
+            speak(ws, voice=voice)  # 0.3 s quiet, 1 s speech, 0.8 s quiet
+            labels.append(listen_events(ws, "final")[-1]["speaker"])
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    assert labels == [{"id": "S1", "score": 1.0}, {"id": "S2", "score": 1.0, "also": ["S1"]}]
+    assert len(fake.voices) >= 125  # every piece, silence included: 4.2 s of audio
+    assert fake.spans[0][0] <= 0.3 and abs(fake.spans[0][1] - 1.3) < 0.1  # the speech, without the ending pause
+    assert fake.closed
+
+
+def test_diarizer_pick_main_speaker_and_overlap():
+    from .diarizer import pick
+    segs = [(0.0, 2.0, 1), (1.5, 1.9, 2), (5.0, 6.0, 3)]
+    assert pick(segs, 0.0, 2.0) == {"id": "S1", "score": 0.833, "also": ["S2"]}
+    assert pick(segs, 0.0, 4.0) == {"id": "S1", "score": 0.833}  # 0.4 s is under 15% of a 4 s sentence
+    assert pick(segs, 3.0, 4.0) is None
+
+
 def test_untag_strips_the_reply_tag_even_mid_stream():
     from .prompts import untag
     assert untag("[To S2] You prefer sushi.") == untag(" [To Ali] You prefer sushi.") == "You prefer sushi."
