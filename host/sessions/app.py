@@ -390,10 +390,11 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
             timings["respond"] = round((time.monotonic()-t)*1000)
             extra["tool_calls"] = calls
         if opts.mode == "translate" and raw:
-            # Translate the raw transcript: polishing first risks answering or changing the language (T9).
+            # Translate the raw transcript, fillers aside: LLM polishing first risks answering or changing the language (T9).
             t = time.monotonic()
             used["mt"] = models["mt"]
-            translation, problem = await translate(raw, opts.output_language, opts.dictionary)
+            source = prompts.unfill(raw) if opts.clean_up else raw
+            translation, problem = await translate(source, opts.output_language, opts.dictionary)
             text = translation or raw
             if problem:
                 warnings.append(problem)

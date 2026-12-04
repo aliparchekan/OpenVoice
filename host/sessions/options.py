@@ -35,6 +35,7 @@ class Options(Fields):
     language: str = Field(default="auto", pattern=r"^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$")
     output_language: str = Field(default="", pattern=r"^([a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*)?$")
     style: Literal["as_is", "casual", "neutral", "formal"] = "neutral"
+    clean_up: bool = True  # translate: drop um, uh, 呃, 嗯 before translating
     speed: Literal["accurate", "fast"] = "accurate"  # fast: the 4-bit speech model, when the host has one
     history: list[Turn] = Field(default_factory=list, max_length=20)  # respond: earlier turns, for follow-ups
     instructions: str = Field(default="", max_length=2000)

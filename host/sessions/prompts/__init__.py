@@ -101,6 +101,19 @@ def translation(text, target, dictionary=()):
                                         f"the translated result without any additional explanation:{text}"}]
 
 
+# Hesitations only, with the commas around them. Not "you know", 那个 or repeats: those can carry meaning, and
+# running the LLM clean-up before translating risked answering or changing the language (T9).
+FILLER = re.compile(r"(?:[,，、]\s*)?(?:\b(?:u+h+m*|u+m+|a+h+|e+r+m*|h+m+|m{2,})\b|[呃嗯]+)(?:\s*[,，、])?", re.I)
+
+
+def unfill(text):
+    """The transcript without um, uh, ah, er, hmm, 呃, 嗯; the transcript itself when nothing else is left."""
+    t = re.sub(r"([.!?。！？])(?: +\.|\s*。)", r"\1", FILLER.sub("", text))  # "again. Hmm. Can" left "again. . Can"
+    t = re.sub(r"\s+([,.!?，。！？])", r"\1", re.sub(r"[ \t]{2,}", " ", t))
+    t = re.sub(r"^[\s,，、.。]+", "", t).rstrip(" ,，、")
+    return t or text
+
+
 def translated(source, candidate):
     """Reject empty or runaway output; translation length varies too much across scripts for a tighter check."""
     return isinstance(candidate, str) and bool(candidate.strip()) and len(candidate) <= 4 * len(source) + 40

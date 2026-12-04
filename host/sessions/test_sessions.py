@@ -178,7 +178,13 @@ def test_dictate_translate_returns_translation_and_keeps_source(backend):
     assert body["raw"] == "um hi there" and body["text"] == "Hi there." and body["models"]["mt"]
     assert "translate" in body["timings_ms"] and body["warnings"] == []
     prompt = json.loads(backend[1][-1].read())["messages"][0]["content"]
-    assert "into Simplified Chinese" in prompt and prompt.endswith(":um hi there")
+    assert "into Simplified Chinese" in prompt and prompt.endswith(":hi there")  # fillers dropped first
+
+
+def test_translate_clean_up_can_be_turned_off(backend):
+    with connect(backend) as c:
+        assert post(c, {"mode": "translate", "output_language": "zh", "clean_up": False}).status_code == 200
+    assert json.loads(backend[1][-1].read())["messages"][0]["content"].endswith(":um hi there")
 
 
 def test_translate_needs_supported_language_and_only_in_translate_mode(backend):
