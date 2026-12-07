@@ -2,8 +2,8 @@ from datetime import datetime
 
 import pytest
 
-from ..options import Options, Term, Turn
-from . import accepted, chinese, corrected, needs_polish, respond, text_call, tidy, unfill
+from ..options import Options, Replacement, Term, Turn
+from . import accepted, chinese, corrected, needs_polish, replaced, respond, text_call, tidy, unfill
 
 
 @pytest.mark.parametrize("raw, clean", [
@@ -134,3 +134,16 @@ def test_self_correction_cue(raw, cue):
     ("I mean, the results are, um, honestly not great.", "The results are honestly not great.", True)])  # "I mean" as filler
 def test_guard_lets_a_correction_delete_but_not_add(raw, edit, ok):
     assert accepted(raw, edit) is ok
+
+
+@pytest.mark.parametrize("text,out", [
+    ("Btw, send it asap.", "By the way, send it ASAP."),
+    ("请发到我的邮箱。", "请发到sam@example.com。"),
+    ("Use open-voice today", "Use OpenVoice today"),
+    ("My email: sam", "sam@example.com: sam"),  # a single token is never capitalised
+    ("Bitwise ops", "Bitwise ops"),           # whole words only
+])
+def test_replacements(text, out):
+    table = [Replacement(say=s, write=w) for s, w in [("btw", "by the way"), ("asap", "ASAP"), ("my email", "sam@example.com"),
+                                                        ("我的邮箱", "sam@example.com"), ("open voice", "OpenVoice")]]
+    assert replaced(text, table) == out
