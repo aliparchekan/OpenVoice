@@ -3,3 +3,7 @@ Copyright 2026 ThinkFlowLab
 Licensed under the Apache License 2.0 (LICENSE).
 
 Third-party material in this repository is listed below, each entry added by the change that brings it in.
+
+Silero VAD (host/sessions/models/silero_vad_16k_op15.onnx), bundled
+  snakers4/silero-vad, commit 446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4, MIT License
+  (host/sessions/models/LICENSE-silero-vad). Provenance and SHA-256: host/sessions/models/README.md.
