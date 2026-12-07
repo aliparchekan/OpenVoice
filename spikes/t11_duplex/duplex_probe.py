@@ -50,13 +50,20 @@ async def main():
     ap.add_argument("--ids", required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--realtime", action="store_true")
+    ap.add_argument("--haru-reference", type=Path, help="Select Haru's frame protocol and supply an authorized voice WAV.")
     a = ap.parse_args()
     rows = {r["id"]: r for r in map(json.loads, a.manifest.open())}
     root, results = a.manifest.parent.parent, []
     for cid in a.ids.split(","):
         r = rows[cid]
         try:
-            res = await ask(a.url, a.model, root / r["path"], a.out.with_name(f"{cid}.reply.wav"), a.realtime)
+            clip = root / r["path"]
+            reply = a.out.with_name(f"{cid}.reply.wav")
+            if a.haru_reference:
+                from haru_probe import ask_haru
+                res = await ask_haru(a.url, clip, reply, a.realtime, a.haru_reference)
+            else:
+                res = await ask(a.url, a.model, clip, reply, a.realtime)
         except Exception as e:  # keep going; report the failure per clip
             res = {"error": repr(e)[:300]}
         results.append({"id": cid, "question": r["ref"], **res})
