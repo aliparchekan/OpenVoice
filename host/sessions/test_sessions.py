@@ -114,8 +114,14 @@ def test_dictate_translate_returns_translation_and_keeps_source(backend):
     assert body["raw"] == "um hi there" and body["text"] == "Hi there." and body["warnings"] == []
     assert body["models"]["mt"] == "mlx-community/Qwen3-4B-Instruct-2507-4bit" and "translate" in body["timings_ms"]
     prompt = json.loads(backend[1][-1].read())["messages"][0]["content"]
-    assert "into Simplified Chinese" in prompt and prompt.endswith(":um hi there")
+    assert "into Simplified Chinese" in prompt and prompt.endswith(":hi there")  # the "um" is not translated
     assert "OpenVoice translates to OpenVoice" in prompt  # dictionary terms stay as they are
+
+
+def test_translate_clean_up_can_be_turned_off(backend):
+    with connect(backend) as c:
+        assert post(c, {"mode": "translate", "output_language": "zh", "clean_up": False}).status_code == 200
+    assert json.loads(backend[1][-1].read())["messages"][0]["content"].endswith(":um hi there")
 
 
 @pytest.mark.parametrize("opts", [{"mode": "translate"}, {"mode": "translate", "output_language": "xx"},
