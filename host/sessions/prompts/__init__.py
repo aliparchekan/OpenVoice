@@ -228,15 +228,36 @@ DATED = re.compile(r"\b(?:today|tonight|tomorrow|yesterday|date|day|days|week|we
                    r"这个月|下个月|上个月|现在|几天|多久|节日|生日|春节|圣诞", re.I)
 
 
-def respond(raw, options, actions=False):
+TAG = re.compile(r"^\s*\[(?:To|Speaker) [^\]\n]{1,64}\]\s*")
+
+
+def untag(text):
+    """The answer without the [To S2] tag the model copies from its tagged history; "" while a tag may still be
+    arriving in a stream."""
+    if TAG.match(text):
+        return TAG.sub("", text, count=1)
+    start = text.lstrip()
+    return "" if start.startswith("[") and "]" not in start and len(start) < 72 else text
+
+
+def respond(raw, options, actions=False, speakers=False):
     """Messages for respond mode: answer the request, or rewrite the selected text.
-    actions: tools that act on the user's computer (MCP) are offered."""
+    actions: tools that act on the user's computer (MCP) are offered.
+    speakers: user turns start with a voice tag ("[Speaker S1] ") because several people may be talking."""
     system = RESPOND
     # The model has no clock (asked the date, it said April 2025), but a date in the prompt also broke its arithmetic
     # ("15% of 80" -> 10.4), so it is given only when the request or the conversation is about time, or when tools
     # may set reminders.
     if actions or any(DATED.search(t) for t in [raw, *(turn.content for turn in options.history)]):
         system += f" Today is {datetime.now():%A %d %B %Y}."
+    if speakers:
+        # Without the [To ...] tags on its own replies the model sometimes answered as if it were a speaker.
+        system += (" Several people may be talking. Each message from them begins with a tag like [Speaker S1] saying "
+                   "who spoke, recognised from their voice, and each of your replies begins with [To S1], the person it "
+                   "answered. Keep track of who said what: I, me and my mean that speaker. You are only the assistant: "
+                   "answer that speaker in one reply and never write lines for the speakers. Refer to anyone other than "
+                   "the person you answer by their label, such as S2; I and me are only ever you, the assistant, who eats "
+                   "and wants nothing. When people want different things, suggest something that works for everyone.")
     if actions:
         system += (" Some tools act on the user's computer or accounts. When the user asks for such an action, call the "
                    "tool right away: the user is asked to confirm every action before it runs, so never ask for "
