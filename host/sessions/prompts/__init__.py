@@ -2,6 +2,7 @@
 import json
 import re
 import unicodedata
+from collections import Counter
 from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -27,7 +28,7 @@ DISFLUENCY = re.compile(
 
 # Words a spoken self-correction may use ("2 p.m. No, 3 p.m.", "John, I mean Jake", "七点，不对，八点"), anywhere and with or
 # without punctuation: live recognition often drops it. A look-alike ("there's no milk") only costs one clean-up
-# call (~0.2 s); the model leaves it as it is.
+# call (~0.2 s); the model leaves it as it is, and the guard only lets a correction delete words.
 CORRECTION = re.compile(r"\b(?:no|nope|not|sorry|actually|wait|i mean|rather|make it|make that|scratch that|change that|instead)\b"
                         r"|不对|不是|哦不|噢不|啊不|说错|我是说|我的意思是|改成|应该是|更正|不[，,、 ]", re.I)
 
@@ -63,9 +64,36 @@ def words(s):
     return re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)*|[^\W_]", normalized)
 
 
+MEANING_NEGATION = re.compile(r"\b(?:not|never|nothing)\b|n't\b|不要|不想|不能|不会|不用|没|别", re.I)
+CUE_WORDS = {"no", "nope", "not", "sorry", "actually", "wait", "i", "mean", "rather", "make", "it", "that", "scratch",
+             "change", "instead", "oh", "um", "uh", "ah", "hmm", "er", "erm"}
+
+
+def tokens(s):
+    return re.findall(r"\d+|[a-z]+(?:'[a-z]+)*|[^\W\d_]", unicodedata.normalize("NFKC", s).casefold()
+                      .replace("’", "'").replace("p.m.", "pm").replace("a.m.", "am"))
+
+
+def bad_correction(raw, candidate):
+    """An edit of a sentence with a correction cue that changes its meaning: it drops every negation ("not the 3 p.m.
+    one" -> "the 3 p.m. slot"), or drops only cue words such as "sorry" or "actually" while replacing nothing."""
+    if MEANING_NEGATION.search(raw) and not MEANING_NEGATION.search(candidate):
+        return True
+    lost = Counter(tokens(raw)) - Counter(tokens(candidate))
+    return bool(lost) and set(lost) <= CUE_WORDS and bool(set(lost) & {"sorry", "actually", "no", "nope", "wait", "instead", "rather"})
+
+
+def only_deleted(raw, candidate):
+    """A self-correction only removes words: the edit adds at most one new word in ten, and keeps at least 30%."""
+    before, after = tokens(raw), tokens(candidate)
+    added = sum((Counter(after) - Counter(before)).values())
+    return bool(after) and added <= len(after) // 10 and 0.3 * len(before) <= len(after) <= len(before)
+
+
 def accepted(raw, candidate, dictionary=()):
-    """Whether the clean-up model's edit may replace the transcript. A dictated question must stay the same
-    question (the model sometimes answers it), and any other edit must stay close to what was said."""
+    """Whether the clean-up model's edit may replace the transcript. A spoken self-correction may delete words but
+    not add any or flip the meaning; a dictated question must stay the same question (the model sometimes answers
+    it); any other edit must stay close to what was said."""
     if not isinstance(candidate, str) or not candidate.strip():
         return False
     comparable = raw
@@ -76,6 +104,11 @@ def accepted(raw, candidate, dictionary=()):
                     comparable = re.sub(r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])",
                                         lambda _: entry.term, comparable, flags=re.I)
     before, after = words(comparable), words(candidate)
+    if corrected(raw):
+        if bad_correction(comparable, candidate):
+            return False
+        if only_deleted(comparable, candidate):
+            return True
     question = re.sub(r"^(?:(?:um|uh|erm|so|well)\b[\s,.]*)+", "", raw, flags=re.I)
     if QUESTION.search(question):
         # A question may lose hesitation or gain punctuation, never acquire an answer.
