@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException
 
 from .. import router
 from . import vad as vad_module
+from .noise import without_noise
 from .options import Options
 
 # Transcription only for now; clean-up, translation and answers arrive with the PRs that follow.
@@ -250,7 +251,8 @@ def create_app(transport=None, vad_factory=None):
         if opts.speed == "fast" and "asr_fast" not in urls:
             raise Fault(400, "unsupported_option", "This host has no fast speech model.")
         warnings = []
-        raw, language = "", opts.language
+        raw = heard = ""  # heard: the recognizer output; raw: the same without coughs or sound tags
+        language = opts.language
         timings = dict(decode=decode_ms, asr=0)
         asr = "asr_fast" if opts.speed == "fast" else "asr"
         if pcm and pcm.count(0) != len(pcm):
@@ -281,12 +283,15 @@ def create_app(transport=None, vad_factory=None):
             except (httpx.HTTPStatusError, ValueError, KeyError, TypeError):
                 raise Fault(502, "asr_failed", "Recognizer returned an invalid response.") from None
             timings["asr"] = round((time.monotonic()-t)*1000)
+            heard, raw = raw, without_noise(raw)
+            if raw != heard:
+                warnings.append("noise_removed")  # a cough or sneeze written as a word, or only hesitation
             if emit:
-                await emit("transcript", dict(raw=raw, language=language))
+                await emit("transcript", dict(raw=heard, language=language))
             if language == "auto":
                 warnings.append("language_uncertain")
         timings["total"] = round((time.monotonic()-start)*1000)
-        return dict(request_id=opts.request_id, mode=opts.mode, raw=raw, text=raw, language=language,
+        return dict(request_id=opts.request_id, mode=opts.mode, raw=heard, text=raw, language=language,
                     warnings=warnings, timings_ms=timings, models=dict(asr=models[asr]))
 
     async def finish(opts, audio, start):
@@ -384,8 +389,8 @@ def create_app(transport=None, vad_factory=None):
                     p = opts.model_copy(update=partial_route)
                     try:
                         result = await process(p, pcm, time.monotonic(), 0)
-                        if result["raw"] and seg.active and current[0] == n:
-                            await send(dict(type="partial", utterance=n, text=result["raw"]))
+                        if result["text"] and seg.active and current[0] == n:
+                            await send(dict(type="partial", utterance=n, text=result["text"]))
                     except Fault:
                         pass  # a missed partial is harmless; the final transcript follows
 
