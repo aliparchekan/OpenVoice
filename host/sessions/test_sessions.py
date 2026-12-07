@@ -15,7 +15,7 @@ START = {"type": "start", "audio": {"encoding": "pcm_s16le", "sample_rate": 1600
 
 @pytest.fixture
 def backend(monkeypatch):
-    for k in ("HOST", "TOKEN", "ASR_URL", "ASR_MODEL", "ASR_FAST_URL", "ASR_FAST_MODEL", "LLM_URL", "LLM_MODEL", "MT_URL", "MT_MODEL"):
+    for k in ("HOST", "TOKEN", "ASR_URL", "ASR_MODEL", "ASR_FAST_URL", "ASR_FAST_MODEL", "LLM_URL", "LLM_MODEL", "MT_URL", "MT_MODEL", "TOOLS", "MCP"):
         monkeypatch.delenv("OPENVOICE_" + k, raising=False)
     monkeypatch.setenv("OPENVOICE_MAX_AUDIO_SECONDS", "5")
     monkeypatch.setenv("OPENVOICE_ASR_FAST_URL", "none")
@@ -448,6 +448,118 @@ def test_web_search_reads_wikipedia_summaries():
             return await tools.run(client, "web_search", {"query": "F1 champion"})
     assert asyncio.run(go(httpx.MockTransport(serve))) == "A: first\n\nB: second"
     assert "lookup failed" in asyncio.run(go(httpx.MockTransport(lambda req: httpx.Response(503))))
+
+
+# --- MCP tools ---
+
+from .mcp_tools import MCPTools  # noqa: E402
+
+
+class FakeMCP(MCPTools):
+    """Two tools from a "mac" server: a read-only clock and an action that needs confirmation."""
+    def __init__(self):
+        super().__init__()
+        self.ran = []
+        self.add("mac", "now", "Current local time.", None, None, confirm=False)
+        self.add("mac", "open_url", "Open a web page.", {"type": "object", "properties": {"url": {"type": "string"}}}, None, confirm=True)
+        self.add("web", "now", "Clashes with mac's now.", None, None, confirm=False)
+
+    async def call(self, name, args):
+        self.ran.append((name, args))
+        return "Opened." if name == "open_url" else "14:05"
+
+
+def mcp_backend(tool, asr=("open example.com",)):
+    """The model asks for `tool` on the user's turn, then answers with the tool result; the speech model hears `asr`
+    in turn."""
+    heard = list(asr)
+    def serve(req):
+        body = req.read()
+        if req.url.path == "/v1/audio/transcriptions":
+            return httpx.Response(200, json={"text": "language English<asr_text>" + (heard.pop(0) if len(heard) > 1 else heard[0])})
+        msgs = json.loads(body)["messages"]
+        if msgs[-1]["role"] == "user":
+            assert any(t["function"]["name"] == tool for t in json.loads(body)["tools"])
+            return sse_chat(tool_calls=[{"id": "c1", "function": {"name": tool, "arguments": "{\"url\": \"https://example.com\"}"}}])
+        return sse_chat("Result: " + msgs[-1]["content"])
+    return httpx.MockTransport(serve)
+
+
+def test_read_only_mcp_tool_runs_without_asking():
+    mcp = FakeMCP()
+    with TestClient(create_app(mcp_backend("now"), mcp=mcp), base_url="http://127.0.0.1") as c:
+        assert c.get("/v1/capabilities").json()["tools"] == {"enabled": False, "mcp": ["now", "open_url", "web__now"]}
+        body = c.post("/v1/respond", json={"text": "what time is it"}).json()
+    assert mcp.ran == [("now", {"url": "https://example.com"})] and body["text"] == "Result: 14:05"
+    assert body["tool_calls"][0]["name"] == "now" and "approved" not in body["tool_calls"][0]
+
+
+def test_mcp_action_is_not_run_without_confirmation():
+    mcp = FakeMCP()
+    with TestClient(create_app(mcp_backend("open_url"), mcp=mcp), base_url="http://127.0.0.1") as c:
+        body = c.post("/v1/respond", json={"text": "open example.com"}).json()
+    assert mcp.ran == [] and body["tool_calls"][0]["approved"] is False and "confirmation" in body["text"]
+
+
+def test_mcp_clash_is_checked_on_the_model_facing_name():
+    m = MCPTools()
+    m.add("a", "open_url", "", None, None, confirm=True)
+    m.add("b", "open.url", "", None, None, confirm=False)
+    m.add("c", "open_url", "", None, None, confirm=False)
+    m.add("c", "open url", "", None, None, confirm=False)
+    assert m.needs_confirm("open_url") and m.label("open_url") == "a: open_url"
+    assert sorted(m.tools) == ["b__open_url", "c__open_url", "c__open_url_2", "open_url"]
+    assert len({t["function"]["name"] for t in m.specs}) == 4
+
+
+def test_mcp_results_tell_the_model_what_happened():
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    class Session:
+        async def call_tool(self, tool, args):
+            return NS(isError=tool == "bad", content=[NS(type="text", text=f"{tool} ok")])
+    m = MCPTools()
+    for tool, action in (("now", False), ("add", True), ("bad", True)):
+        m.add("mac", tool, "", None, Session(), action)
+    run = lambda name: asyncio.run(m.call(name, {}))  # noqa: E731
+    assert run("now") == "now ok"
+    assert run("add").startswith("Done. add ok") and "did not work" in run("bad")
+
+
+def test_mcp_failures_log_no_arguments_or_results(caplog):
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    class Session:
+        async def call_tool(self, tool, args):
+            if tool == "boom":
+                raise RuntimeError("secret-result")
+            return NS(isError=True, content=[NS(type="text", text="secret-result")])
+    m = MCPTools()
+    m.add("mac", "boom", "", None, Session(), True)
+    m.add("mac", "bad", "", None, Session(), True)
+    with caplog.at_level("WARNING", logger="openvoice.mcp"):
+        for name in ("boom", "bad"):
+            asyncio.run(m.call(name, {"note": "secret-argument"}))
+    assert [r.getMessage() for r in caplog.records] == ["MCP mac.boom failed: RuntimeError", "MCP mac.bad returned an error"]
+
+
+def test_mcp_servers_start_from_the_config_file(tmp_path, monkeypatch):
+    server = tmp_path / "clock.py"
+    server.write_text("from mcp.server.fastmcp import FastMCP\nfrom mcp.types import ToolAnnotations\n"
+                      "mcp = FastMCP('clock')\n@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))\n"
+                      "def now() -> str:\n    return '14:05'\n@mcp.tool()\ndef ring() -> str:\n    return 'rang'\n"
+                      "mcp.run()\n")
+    config = tmp_path / "mcp.json"
+    config.write_text(json.dumps({"mcpServers": {"clock": {"command": "python", "args": [str(server)]},
+                                                 "broken": {"command": str(tmp_path / "missing")}}}))
+    monkeypatch.setenv("OPENVOICE_MCP", str(config))
+    with TestClient(create_app(mcp_backend("now")), base_url="http://127.0.0.1") as c:  # the broken one is skipped
+        assert c.get("/v1/capabilities").json()["tools"]["mcp"] == ["now", "ring"]
+        assert c.post("/v1/respond", json={"text": "time?"}).json()["text"] == "Result: 14:05"  # read-only: runs
+    with TestClient(create_app(mcp_backend("ring")), base_url="http://127.0.0.1") as c:
+        assert c.post("/v1/respond", json={"text": "ring"}).json()["tool_calls"][0]["approved"] is False  # no hint: asks
 
 
 def test_retry_gets_the_kept_result(backend):
