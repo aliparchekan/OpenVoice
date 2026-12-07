@@ -344,10 +344,14 @@ def create_app(transport=None, vad_factory=None):
             warnings.append("polish_skipped_empty")
         if opts.mode == "translate" and raw:
             # The raw transcript is translated, not a cleaned-up one: clean-up first risked answering a dictated
-            # question or changing its language. Only clear hesitations go first. `raw` keeps what was said.
+            # question or changing its language. Only clear hesitations go first, and a spoken self-correction is
+            # resolved by the guarded clean-up, which may only delete words. `raw` keeps what was said.
             t = time.monotonic()
             used["mt"] = models["mt"]
             source = prompts.unfill(raw) if opts.clean_up else raw
+            if opts.clean_up and prompts.corrected(source):  # "2 p.m. No, 3 p.m.": translate only what was meant
+                used["llm"] = models["llm"]
+                source = await clean(source, opts) or source
             translation, problem = await translate(source, opts.output_language, opts.dictionary)
             text = translation or raw
             if problem:
