@@ -33,6 +33,34 @@ CORRECTION = re.compile(r"\b(?:no|nope|not|sorry|actually|wait|i mean|rather|mak
                         r"|不对|不是|哦不|噢不|啊不|说错|我是说|我的意思是|改成|应该是|更正|不[，,、 ]", re.I)
 
 
+CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+
+
+def replaced(text, replacements):
+    """Applies the user's replacements: any case, whole words ("btw" -> "by the way", "my email" -> the address)."""
+    table = {}
+    for r in replacements:
+        key = " ".join(r.say.split()).casefold()
+        if key:
+            table.setdefault(key, r.write)
+    if not text or not table:
+        return text
+    alternatives = []
+    for key in sorted(table, key=len, reverse=True):  # longest first: "my work email" before "my email"
+        body = r"[\s-]+".join(re.escape(w) for w in key.split(" "))
+        alternatives.append(body if CJK.search(key) else rf"(?<!\w){body}(?!\w)")  # CJK has no word boundaries
+
+    def write(m):
+        said = m.group(0)
+        out = table.get(re.sub(r"[\s-]+", " ", said).casefold(), said)
+        # shortcut: capitalises a phrase at a capitalised spot ("Btw" -> "By the way"), never a single token
+        # such as an address; per-entry casing would need a field.
+        if said[:1].isupper() and out[:1].islower() and " " in out:
+            out = out[0].upper() + out[1:]
+        return out
+    return re.compile("|".join(alternatives), re.I).sub(write, text)
+
+
 def corrected(raw):
     return bool(CORRECTION.search(raw))
 

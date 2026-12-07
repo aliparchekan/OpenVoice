@@ -17,7 +17,7 @@ from starlette.exceptions import HTTPException
 from .. import router
 from . import prompts, tools, vad as vad_module
 from .noise import without_noise
-from .options import Options, RespondRequest, TranslateRequest, Turn
+from .options import Options, RespondRequest, Term, TranslateRequest, Turn
 
 MODES = ("transcribe", "polish", "translate", "respond")
 
@@ -429,11 +429,16 @@ def create_app(transport=None, vad_factory=None):
             if opts.clean_up and prompts.corrected(source):  # "2 p.m. No, 3 p.m.": translate only what was meant
                 used["llm"] = models["llm"]
                 source = await clean(source, opts) or source
-            translation, problem = await translate(source, opts.output_language, opts.dictionary)
+            source = prompts.replaced(source, opts.replacements)
+            # What a replacement wrote is kept as it is, like a dictionary term (an address must not be translated).
+            kept = [Term(term=r.write) for r in opts.replacements if r.write in source and len(r.write) <= 100]
+            translation, problem = await translate(source, opts.output_language, [*opts.dictionary, *kept])
             text = translation or raw
             if problem:
                 warnings.append(problem)
             timings["translate"] = round((time.monotonic()-t)*1000)
+        if opts.mode in ("transcribe", "polish"):
+            text = prompts.replaced(text, opts.replacements)  # after clean-up, so the model never sees the expansion
         if opts.mode == "respond" and raw:
             t = time.monotonic()
             used["llm"] = models["llm"]
