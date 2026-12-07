@@ -12,7 +12,7 @@ from .app import create_app, wav
 
 @pytest.fixture
 def backend(monkeypatch):
-    for k in ("HOST", "TOKEN", "ASR_URL", "ASR_MODEL"):
+    for k in ("HOST", "TOKEN", "ASR_URL", "ASR_MODEL", "ASR_FAST_URL", "ASR_FAST_MODEL"):
         monkeypatch.delenv("OPENVOICE_" + k, raising=False)
     monkeypatch.setenv("OPENVOICE_MAX_AUDIO_SECONDS", "1")
     calls = []
@@ -64,6 +64,18 @@ def test_dictate(backend):
         assert result["warnings"] == [] and result["models"] == {"asr": "Qwen/Qwen3-ASR-1.7B"}
         assert b"OpenVoice" in backend[1][-1].content  # dictionary terms go to the speech model as hints
         assert post(c).json()["request_id"] != post(c).json()["request_id"]
+
+
+def test_speed_switch_picks_the_fast_model(backend, monkeypatch):
+    monkeypatch.setenv("OPENVOICE_ASR_FAST_URL", "http://fast")
+    with connect(backend) as c:
+        assert c.get("/v1/capabilities").json()["speeds"] == ["accurate", "fast"]
+        assert list(c.get("/v1/health").json()["backends"]) == ["asr", "asr_fast"]
+        body = post(c, {"speed": "fast"}).json()
+        asr_calls = [r for r in backend[1] if r.url.path.endswith("transcriptions")]
+        assert asr_calls[-1].url.host == "fast" and body["models"]["asr"] == "Qwen3-ASR-1.7B-4bit"
+        post(c)
+        assert [r for r in backend[1] if r.url.path.endswith("transcriptions")][-1].url.host == "127.0.0.1"
 
 
 def test_retry_gets_the_kept_result(backend):

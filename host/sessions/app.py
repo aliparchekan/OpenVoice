@@ -174,31 +174,32 @@ def create_app(transport=None):
                 return any(row["id"] == models[k] for row in response.json()["data"])
             except (httpx.HTTPError, KeyError, TypeError, ValueError):
                 return False
-        backends = {k: dict(ok=await probe(k), model=models[k]) for k in ("asr",)}
+        backends = {k: dict(ok=await probe(k), model=models[k]) for k in ("asr", "asr_fast") if k in urls}
         return dict(status="ok" if backends["asr"]["ok"] else "down", version="0.1.0", backends=backends)
 
     @app.get("/v1/capabilities")
     async def capabilities(request: Request):
         auth(request)
         return dict(contract="0.7", modes=list(MODES), listen=dict(available=False, speakers=False, speaker_model=None),
-                    speeds=["accurate"], languages=["auto", "en", "zh"], max_audio_seconds=limit,
+                    speeds=["accurate", "fast"] if "asr_fast" in urls else ["accurate"], languages=["auto", "en", "zh"], max_audio_seconds=limit,
                     max_dictionary_terms=500, audio_formats=["wav", "m4a", "webm", "mp3"])
 
     async def process(opts, pcm, start, decode_ms):
-        if opts.speed == "fast":
+        if opts.speed == "fast" and "asr_fast" not in urls:
             raise Fault(400, "unsupported_option", "This host has no fast speech model.")
         warnings = []
         raw, language = "", opts.language
         timings = dict(decode=decode_ms, asr=0)
+        asr = "asr_fast" if opts.speed == "fast" else "asr"
         if pcm and pcm.count(0) != len(pcm):
             t = time.monotonic()
-            data = {"model": models["asr"]}
+            data = {"model": models[asr]}
             if opts.language != "auto":
                 data["language"] = opts.language
             if opts.dictionary:
                 data["prompt"] = ", ".join(item.term for item in opts.dictionary)
             try:
-                r = await app.state.client.post(urls["asr"] + "/v1/audio/transcriptions", data=data,
+                r = await app.state.client.post(urls[asr] + "/v1/audio/transcriptions", data=data,
                                                 files={"file": ("audio.wav", wav(pcm), "audio/wav")})
                 if r.status_code == 503:
                     raise Fault(503, "backend_unavailable", "Recognizer is unavailable.")
@@ -222,7 +223,7 @@ def create_app(transport=None):
                 warnings.append("language_uncertain")
         timings["total"] = round((time.monotonic()-start)*1000)
         return dict(request_id=opts.request_id, mode=opts.mode, raw=raw, text=raw, language=language,
-                    warnings=warnings, timings_ms=timings, models=dict(asr=models["asr"]))
+                    warnings=warnings, timings_ms=timings, models=dict(asr=models[asr]))
 
     async def finish(opts, audio, start):
         """A retry with the same request_id within 10 minutes gets the kept result, not a second recognition."""
