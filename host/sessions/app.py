@@ -178,8 +178,11 @@ def create_app(transport=None, vad_factory=None):
                 return any(row["id"] == models[k] for row in response.json()["data"])
             except (httpx.HTTPError, KeyError, TypeError, ValueError):
                 return False
-        backends = {k: dict(ok=await probe(k), model=models[k]) for k in ("asr", "asr_fast") if k in urls}
-        return dict(status="ok" if backends["asr"]["ok"] else "down", version="0.1.0", backends=backends)
+        names = [k for k in ("asr", "llm", "asr_fast") if k in urls]
+        backends = {k: dict(ok=ok, model=models[k]) for k, ok in zip(names, await asyncio.gather(*map(probe, names)))}
+        # Speech is what the host cannot do without; without the text model only the modes that need it suffer.
+        status = "down" if not backends["asr"]["ok"] else "ok" if backends["llm"]["ok"] else "degraded"
+        return dict(status=status, version="0.1.0", backends=backends)
 
     @app.get("/v1/capabilities")
     async def capabilities(request: Request):

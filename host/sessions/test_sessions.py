@@ -15,7 +15,7 @@ START = {"type": "start", "audio": {"encoding": "pcm_s16le", "sample_rate": 1600
 
 @pytest.fixture
 def backend(monkeypatch):
-    for k in ("HOST", "TOKEN", "ASR_URL", "ASR_MODEL", "ASR_FAST_URL", "ASR_FAST_MODEL"):
+    for k in ("HOST", "TOKEN", "ASR_URL", "ASR_MODEL", "ASR_FAST_URL", "ASR_FAST_MODEL", "LLM_URL", "LLM_MODEL"):
         monkeypatch.delenv("OPENVOICE_" + k, raising=False)
     monkeypatch.setenv("OPENVOICE_MAX_AUDIO_SECONDS", "1")
     monkeypatch.setenv("OPENVOICE_ASR_FAST_URL", "none")
@@ -24,7 +24,7 @@ def backend(monkeypatch):
         calls.append(req)
         body = req.read()
         if req.url.path == "/v1/models":
-            return httpx.Response(200, json={"data": [{"id": "Qwen/Qwen3-ASR-1.7B"}]})
+            return httpx.Response(200, json={"data": [{"id": "Qwen/Qwen3-ASR-1.7B"}, {"id": "mlx-community/Qwen3-4B-Instruct-2507-4bit"}]})
         assert req.url.path == "/v1/audio/transcriptions"
         if b"offline" in body:
             raise httpx.ConnectError("offline")
@@ -50,8 +50,15 @@ def post(client, opts=None, data=None):
 
 def test_health(backend):
     with connect(backend) as c:
-        assert c.get("/v1/health").json() == dict(
-            status="ok", version="0.1.0", backends=dict(asr=dict(ok=True, model="Qwen/Qwen3-ASR-1.7B")))
+        assert c.get("/v1/health").json() == dict(status="ok", version="0.1.0", backends=dict(
+            asr=dict(ok=True, model="Qwen/Qwen3-ASR-1.7B"), llm=dict(ok=True, model="mlx-community/Qwen3-4B-Instruct-2507-4bit")))
+
+
+def test_health_degraded_without_the_text_model(backend, monkeypatch):
+    monkeypatch.setenv("OPENVOICE_LLM_MODEL", "not-loaded")
+    with connect(backend) as c:
+        health = c.get("/v1/health").json()
+    assert health["status"] == "degraded" and health["backends"]["llm"] == dict(ok=False, model="not-loaded")
 
 
 def test_health_down(monkeypatch):
@@ -79,7 +86,7 @@ def test_speed_switch_picks_the_fast_model(backend, monkeypatch):
     monkeypatch.setenv("OPENVOICE_ASR_FAST_URL", "http://fast")
     with connect(backend) as c:
         assert c.get("/v1/capabilities").json()["speeds"] == ["accurate", "fast"]
-        assert list(c.get("/v1/health").json()["backends"]) == ["asr", "asr_fast"]
+        assert list(c.get("/v1/health").json()["backends"]) == ["asr", "llm", "asr_fast"]
         body = post(c, {"speed": "fast"}).json()
         asr_calls = [r for r in backend[1] if r.url.path.endswith("transcriptions")]
         assert asr_calls[-1].url.host == "fast" and body["models"]["asr"] == "Qwen3-ASR-1.7B-4bit"
