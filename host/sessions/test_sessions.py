@@ -246,6 +246,44 @@ def test_typed_follow_up_sends_the_conversation(backend):
         assert c.post("/v1/respond", json={"text": "x", "output_language": "xx"}).status_code == 400
 
 
+# --- streamed answers over HTTP (?stream=1) ---
+
+def events(response):
+    """A server-sent-event body as [(event, data)]."""
+    return [(lines["event"], json.loads(lines["data"])) for lines in
+            (dict(line.split(": ", 1) for line in block.splitlines()) for block in response.text.strip().split("\n\n"))]
+
+
+def test_streamed_dictation_sends_the_transcript_then_answer_pieces(backend):
+    with connect(backend) as c:
+        r = c.post("/v1/dictate?stream=1", files={"audio": ("a.wav", wav(b"\1\0" * 1600))},
+                   data={"options": json.dumps({"mode": "respond", "request_id": "s1"})})
+        assert r.headers["content-type"].startswith("text/event-stream")
+        ev = events(r)
+        assert ev[0] == ("transcript", {"raw": "um hi there", "language": "en"})
+        assert [d["text"] for k, d in ev if k == "delta"] == ["Hi ", "there."]
+        assert ev[-1][0] == "final" and ev[-1][1]["text"] == "Hi there."
+        calls = len(backend[1])
+        assert post(c, {"mode": "respond", "request_id": "s1"}).json() == ev[-1][1]  # a lost stream can be retried
+        assert len(backend[1]) == calls
+
+
+def test_streamed_transcription_and_typed_answer(backend):
+    with connect(backend) as c:
+        ev = events(c.post("/v1/dictate?stream=1", files={"audio": ("a.wav", wav(b"\1\0" * 1600))}))
+        assert [k for k, _ in ev] == ["transcript", "final"] and ev[-1][1]["text"] == "um hi there"
+        ev = events(c.post("/v1/respond?stream=1", json={"text": "Say hi."}))
+        assert [k for k, _ in ev] == ["delta", "delta", "final"] and ev[-1][1]["text"] == "Hi there."
+
+
+def test_streamed_failure_ends_with_an_error_event(backend):
+    with connect(backend) as c:
+        ev = events(c.post("/v1/dictate?stream=1", files={"audio": ("a.wav", wav(b"\1\0" * 1600))},
+                           data={"options": json.dumps({"dictionary": [{"term": "offline"}]})}))
+        assert ev == [("error", {"code": "backend_unavailable", "message": ev[0][1]["message"], "retryable": True})]
+        assert c.post("/v1/dictate?stream=1", files={"audio": ("a.wav", b"invalid")}).status_code == 415  # before streaming
+
+
 def test_retry_gets_the_kept_result(backend):
     with connect(backend) as c:
         result = post(c, {"request_id": "abc"}).json()
