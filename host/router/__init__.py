@@ -16,6 +16,12 @@ class Route:
 def load():
     """Stage -> Route from the environment. Optional stages appear only when configured."""
     env = os.environ.get
-    return {
+    routes = {
         "asr": Route(env("OPENVOICE_ASR_URL", "http://127.0.0.1:8100").rstrip("/"), env("OPENVOICE_ASR_MODEL", "Qwen/Qwen3-ASR-1.7B")),
     }
+    # Faster speech model, chosen per request with speed="fast" (Qwen3-ASR with a 4-bit decoder). The default is the
+    # server host/workers/start_local.sh starts; "none" turns the fast route off.
+    fast = env("OPENVOICE_ASR_FAST_URL", "http://127.0.0.1:8103")
+    if fast != "none":
+        routes["asr_fast"] = Route(fast.rstrip("/"), env("OPENVOICE_ASR_FAST_MODEL", "Qwen3-ASR-1.7B-4bit"))
+    return routes
