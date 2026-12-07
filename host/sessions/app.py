@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager, contextmanager
 
 import httpx
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 
@@ -303,6 +303,11 @@ def create_app(transport=None, vad_factory=None):
         return dict(request_id=opts.request_id, mode=opts.mode, raw=raw, text=text, language=language,
                     warnings=warnings, timings_ms=timings, models=used)
 
+    def keep(key, result):
+        cache[key] = result
+        asyncio.get_running_loop().call_later(600, cache.pop, key, None)
+        return result
+
     async def finish(opts, audio, start):
         """A retry with the same request_id within 10 minutes gets the kept result, not a second recognition."""
         key = opts.request_id
@@ -315,10 +320,7 @@ def create_app(transport=None, vad_factory=None):
         try:
             t = time.monotonic()
             pcm = b"" if audio.size == 0 else await decode(audio, limit)
-            result = await process(opts, pcm, start, round((time.monotonic()-t)*1000))
-            cache[key] = result
-            asyncio.get_running_loop().call_later(600, cache.pop, key, None)
-            return result
+            return keep(key, await process(opts, pcm, start, round((time.monotonic()-t)*1000)))
         finally:
             pending.pop(key)
             done.set()
@@ -343,8 +345,35 @@ def create_app(transport=None, vad_factory=None):
                         output_language=req.output_language, warnings=[], timings_ms=dict(translate=ms, total=ms),
                         models=dict(mt=models["mt"]))
 
+    def sse(work):
+        """Runs `work(emit)` and streams its events as server-sent events; the last one is `final` or `error`."""
+        async def events():
+            queue = asyncio.Queue()
+
+            async def emit(kind, data):
+                await queue.put((kind, data))
+
+            async def run():
+                try:
+                    with slot():
+                        await emit("final", await work(emit))
+                except Fault as fault:
+                    await emit("error", fault.detail)
+                except Exception:
+                    await emit("error", Fault(500, "internal", "Host error.").detail)
+            task = asyncio.create_task(run())
+            try:
+                while True:
+                    kind, data = await queue.get()
+                    yield f"event: {kind}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+                    if kind in ("final", "error"):
+                        break
+            finally:
+                task.cancel()  # the client went away: stop the model too
+        return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
     @app.post("/v1/respond")
-    async def respond_text(request: Request):
+    async def respond_text(request: Request, stream: bool = False):
         """A typed request or follow-up in respond mode: the same answers as speech, without audio."""
         auth(request)
         try:
@@ -353,17 +382,43 @@ def create_app(transport=None, vad_factory=None):
             raise invalid() from None
         opts = options(dict(mode="respond", request_id=req.request_id, output_language=req.output_language,
                             history=[t.model_dump() for t in req.history], context=req.context.model_dump()))
-        with slot():
+
+        async def work(emit=None):
             start = time.monotonic()
-            text = await respond(req.text, opts)
+            text = await respond(req.text, opts, emit)
             return dict(request_id=opts.request_id, mode="respond", raw=req.text, text=text or "",
                         warnings=[] if text else ["respond_failed"],
                         timings_ms=dict(respond=round((time.monotonic()-start)*1000)), models=dict(llm=models["llm"]))
+        if stream:
+            return sse(work)
+        with slot():
+            return await work()
 
     @app.post("/v1/dictate")
-    async def dictate(request: Request):
+    async def dictate(request: Request, stream: bool = False):
         auth(request)
         start = time.monotonic()
+        if stream:
+            # The upload is closed with the form, so decode it first; recognition and the answer then stream.
+            try:
+                with slot():  # the decode (ffmpeg, up to the audio limit) counts against the session limit too
+                    async with request.form(max_files=1, max_fields=1) as form:
+                        audio = form.get("audio")
+                        if not isinstance(audio, UploadFile):
+                            raise invalid()
+                        opts = options(json.loads(form.get("options", "{}")))
+                        t = time.monotonic()
+                        pcm = b"" if audio.size == 0 or opts.request_id in cache else await decode(audio, limit)
+            except (ValueError, TypeError, HTTPException):
+                raise invalid() from None
+            decode_ms = round((time.monotonic()-t)*1000)
+
+            async def work(emit):
+                # shortcut: a streamed request is kept for retries, but two identical ones at once both run.
+                if opts.request_id not in cache:
+                    keep(opts.request_id, await process(opts, pcm, start, decode_ms, emit))
+                return cache[opts.request_id]
+            return sse(work)
         with slot():
             try:
                 async with request.form(max_files=1, max_fields=1) as form:
