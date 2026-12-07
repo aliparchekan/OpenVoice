@@ -117,7 +117,13 @@ def test_dictate_translate_returns_translation_and_keeps_source(backend):
     prompt = json.loads(backend[1][-1].read())["messages"][0]["content"]
     assert prompt == ("Reference the following translations:\nOpenVoice translates to OpenVoice\n\n"  # terms stay as they are
                       "Translate the following text into Simplified Chinese. Note that you must ONLY output the translated "
-                      "result without any additional explanation:\n\num hi there")
+                      "result without any additional explanation:\n\nhi there")  # the "um" is not translated
+
+
+def test_translate_clean_up_can_be_turned_off(backend):
+    with connect(backend) as c:
+        assert post(c, {"mode": "translate", "output_language": "zh", "clean_up": False}).status_code == 200
+    assert json.loads(backend[1][-1].read())["messages"][0]["content"].endswith("\n\num hi there")
 
 
 @pytest.mark.parametrize("opts", [{"mode": "translate"}, {"mode": "translate", "output_language": "xx"},
