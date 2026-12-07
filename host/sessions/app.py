@@ -183,6 +183,7 @@ def create_app(transport=None, vad_factory=None, mcp=None):
         return result
     active = 0
     mcp_tools = mcp or MCPTools()
+    confirmations = {}  # confirm id -> Future[bool], while an action waits for the user
 
     @asynccontextmanager
     async def lifespan(app):
@@ -293,7 +294,7 @@ def create_app(transport=None, vad_factory=None, mcp=None):
         """The answer to the spoken request (or the rewrite of the selected text), calling the built-in tools and MCP
         tools when it needs to. The model is streamed: each piece of the answer goes to `emit("delta", ...)` as it is written.
         Returns (the answer, or None when the model fails; the tool calls made)."""
-        emit = emit or (lambda kind, data: asyncio.sleep(0))
+        can_ask, emit = emit is not None, emit or (lambda kind, data: asyncio.sleep(0))
         specs = (tools.SPECS if tools_on else []) + mcp_tools.specs
         offered = {t["function"]["name"] for t in specs}
         messages, calls = prompts.respond(raw, opts, actions=bool(mcp_tools.specs)), []
@@ -339,22 +340,46 @@ def create_app(transport=None, vad_factory=None, mcp=None):
                         messages.append({"role": "tool", "tool_call_id": c["id"],
                                          "content": f"There is no {c['name']} tool. Answer without it."})
                         continue
+                    approved = None
                     if c["name"] in mcp_tools and mcp_tools.needs_confirm(c["name"]):
-                        # An action asks the user first, and this request has no way to ask (AGENTS.md safety rules).
+                        # An action asks the user first (AGENTS.md safety rules); a plain request cannot ask.
+                        approved = can_ask and await ask(emit, c["name"], args)
+                    if approved is False:
                         calls.append(dict(name=c["name"], arguments=args, ms=0, approved=False))
-                        messages.append({"role": "tool", "tool_call_id": c["id"], "content":
-                                         "Not done: this action needs the user's confirmation, which this request "
-                                         "cannot ask for. Say so in a few words."})
+                        messages.append({"role": "tool", "tool_call_id": c["id"], "content": (
+                            "The user declined this action; it was not done. Say so in a few words." if can_ask else
+                            "Not done: this action needs the user's confirmation, which this request cannot ask "
+                            "for. Tell the user to ask again in a live session.")})
                         continue
                     await emit("tool", dict(name=c["name"], arguments=args))
                     t = time.monotonic()
                     result = await (mcp_tools.call(c["name"], args) if c["name"] in mcp_tools
                                     else tools.run(app.state.client, c["name"], args))
-                    calls.append(dict(name=c["name"], arguments=args, ms=round((time.monotonic()-t)*1000)))
+                    calls.append(dict(name=c["name"], arguments=args, ms=round((time.monotonic()-t)*1000),
+                                      **({} if approved is None else dict(approved=True))))
                     messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
         except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
             pass
         return None, calls
+
+    async def ask(emit, name, args, wait=60):
+        """Sends a `confirm` event and waits for POST /v1/confirm, a listen-session answer, or the timeout (= no)."""
+        cid = uuid.uuid4().hex
+        confirmations[cid] = answer = asyncio.get_running_loop().create_future()
+        try:
+            await emit("confirm", dict(id=cid, name=name, label=mcp_tools.label(name), arguments=args, timeout_s=wait))
+            return await asyncio.wait_for(answer, wait)
+        except TimeoutError:
+            return False
+        finally:
+            confirmations.pop(cid, None)
+
+    def resolve(cid, approve):
+        answer = confirmations.get(cid)
+        if answer is None or answer.done():
+            return False
+        answer.set_result(bool(approve))
+        return True
 
     async def process(opts, pcm, start, decode_ms, emit=None):
         if opts.speed == "fast" and "asr_fast" not in urls:
@@ -565,6 +590,21 @@ def create_app(transport=None, vad_factory=None, mcp=None):
             except (ValueError, TypeError, HTTPException):
                 raise invalid() from None
 
+    @app.post("/v1/confirm")
+    async def confirm(request: Request):
+        """The answer to a `confirm` event: {"id": ..., "approve": true|false}."""
+        auth(request)
+        try:
+            body = json.loads(await request.body())
+            cid, approve = body["id"], body["approve"]
+            if not isinstance(cid, str) or not isinstance(approve, bool):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            raise invalid() from None
+        if not resolve(cid, approve):
+            raise Fault(404, "not_found", "No action is waiting for that id.")
+        return dict(id=cid, approve=approve)
+
     @app.websocket("/v1/listen")
     async def listen(ws: WebSocket):
         """Hands-free session: the client streams the microphone; the host finds utterances with a VAD model,
@@ -573,8 +613,11 @@ def create_app(transport=None, vad_factory=None, mcp=None):
         await ws.accept()
         # Bounded: while recognition lags, reading the socket pauses, so audio can't pile up (backpressure).
         lock, queue, tasks = asyncio.Lock(), asyncio.Queue(maxsize=QUEUED_UTTERANCES), []
+        waiting = [None]  # id of the action this session was last asked to confirm
 
         async def send(event):
+            if event.get("type") == "confirm":
+                waiting[0] = event["id"]
             async with lock:
                 await ws.send_json(event)
 
@@ -634,6 +677,23 @@ def create_app(transport=None, vad_factory=None, mcp=None):
                             history.extend([Turn(role="user", content=result["raw"][:8000]),
                                             Turn(role="assistant", content=result["text"][:8000])])
 
+                async def reply(n, pcm, cid):
+                    """An utterance while action `cid` waits: a yes or no answers it; anything else declines it and is
+                    processed as a new request. Once `cid` is answered or expired, nothing here can resolve another."""
+                    p = opts.model_copy(update=dict(mode="transcribe", output_language="", **partial_route))
+                    try:
+                        heard = (await process(p, pcm, time.monotonic(), 0))["text"]  # without coughs
+                    except Fault:
+                        heard = ""
+                    if not heard:
+                        return  # a cough, or nothing recognised: the action keeps waiting
+                    said = prompts.yes_or_no(heard)
+                    resolve(cid, said is True)
+                    if said is None:
+                        await queue.put((n, pcm))
+                    else:
+                        await send(dict(type="transcript", utterance=n, raw=heard, answer="yes" if said else "no"))
+
                 async def partial(n, pcm):
                     p = opts.model_copy(update=dict(mode="transcribe", output_language="", **partial_route))
                     try:
@@ -664,7 +724,10 @@ def create_app(transport=None, vad_factory=None, mcp=None):
                             partial_task.cancel()
                         await send(dict(type="speech_end" if event[0] == "end" else "speech_dropped", utterance=current[0],
                                         **span()))
-                        if event[0] == "end":
+                        if event[0] == "end" and waiting[0] in confirmations:
+                            # the action asked about now, not whichever is waiting once the reply is recognised
+                            tasks.append(asyncio.create_task(reply(current[0], event[1], waiting[0])))
+                        elif event[0] == "end":
                             await queue.put((current[0], event[1]))
                     elif seg.active and partials:
                         heard = len(seg.audio())
@@ -681,6 +744,9 @@ def create_app(transport=None, vad_factory=None, mcp=None):
                         msg = json.loads(frame.get("text") or "null")
                         if msg == {"type": "reset"}:
                             await queue.put("reset")
+                            continue
+                        if isinstance(msg, dict) and msg.get("type") == "confirm":
+                            resolve(msg.get("id"), msg.get("approve") is True)
                             continue
                         if msg != {"type": "stop"}:
                             raise invalid()
