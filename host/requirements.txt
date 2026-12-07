@@ -1,0 +1,5 @@
+fastapi>=0.115,<1
+httpx>=0.28,<1
+uvicorn[standard]>=0.34,<1
+# shortcut: fastapi 0.165 calls get_logger(name, version, provider), which opentelemetry-api 1.46 rejects; lift when fastapi is fixed
+opentelemetry-api<1.46
