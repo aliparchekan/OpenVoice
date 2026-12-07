@@ -6,7 +6,7 @@ import os
 import time
 import uuid
 import wave
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 
 import httpx
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException
 
 from .. import router
 from . import prompts, tools, vad as vad_module
+from .mcp_tools import MCPTools
 from .noise import without_noise
 from .options import Options, RespondRequest, Term, TranslateRequest, Turn
 
@@ -150,8 +151,9 @@ async def decode(source, seconds):
     return pcm
 
 
-def create_app(transport=None, vad_factory=None):
-    """vad_factory: makes one voice-activity scorer per listening session (tests inject a fake)."""
+def create_app(transport=None, vad_factory=None, mcp=None):
+    """vad_factory: makes one voice-activity scorer per listening session (tests inject a fake).
+    mcp: MCP tools to offer in respond mode; by default the servers listed in the OPENVOICE_MCP file."""
     vad_factory = vad_factory or vad_module.SileroVAD
     host = os.getenv("OPENVOICE_HOST", "127.0.0.1")
     token = os.getenv("OPENVOICE_TOKEN", "")
@@ -180,11 +182,14 @@ def create_app(transport=None, vad_factory=None):
         cache[key] = (now + KEEP_SECONDS, result)
         return result
     active = 0
+    mcp_tools = mcp or MCPTools()
 
     @asynccontextmanager
     async def lifespan(app):
-        async with httpx.AsyncClient(transport=transport, timeout=60, trust_env=False) as client:
+        async with httpx.AsyncClient(transport=transport, timeout=60, trust_env=False) as client, AsyncExitStack() as stack:
             app.state.client = client
+            if mcp is None and os.getenv("OPENVOICE_MCP"):
+                await mcp_tools.start(os.environ["OPENVOICE_MCP"], stack)
             yield
         cache.clear()
 
@@ -251,7 +256,7 @@ def create_app(transport=None, vad_factory=None):
                     listen=dict(available=vad_module.MODEL.is_file(), vad="silero", vad_models=["silero", "level", "off"],
                                 speakers=False, speaker_model=None),
                     speeds=["accurate", "fast"] if "asr_fast" in urls else ["accurate"], languages=["auto", "en", "zh"],
-                    output_languages=sorted(prompts.LANGUAGES), tools=dict(enabled=tools_on, mcp=[]),
+                    output_languages=sorted(prompts.LANGUAGES), tools=dict(enabled=tools_on, mcp=sorted(mcp_tools.tools)),
                     max_audio_seconds=limit, max_dictionary_terms=500,
                     audio_formats=["wav", "pcm_s16le", "m4a", "webm", "mp3"])
 
@@ -285,13 +290,13 @@ def create_app(transport=None, vad_factory=None):
             return None
 
     async def respond(raw, opts, emit=None):
-        """The answer to the spoken request (or the rewrite of the selected text), calling the built-in tools when it
-        needs to. The model is streamed: each piece of the answer goes to `emit("delta", ...)` as it is written.
+        """The answer to the spoken request (or the rewrite of the selected text), calling the built-in tools and MCP
+        tools when it needs to. The model is streamed: each piece of the answer goes to `emit("delta", ...)` as it is written.
         Returns (the answer, or None when the model fails; the tool calls made)."""
         emit = emit or (lambda kind, data: asyncio.sleep(0))
-        specs = tools.SPECS if tools_on else []
+        specs = (tools.SPECS if tools_on else []) + mcp_tools.specs
         offered = {t["function"]["name"] for t in specs}
-        messages, calls = prompts.respond(raw, opts), []
+        messages, calls = prompts.respond(raw, opts, actions=bool(mcp_tools.specs)), []
         try:
             for turn in range(3):  # at most two tool rounds, then a final answer without tools
                 text, shown, pending, last = "", 0, {}, turn == 2
@@ -334,9 +339,17 @@ def create_app(transport=None, vad_factory=None):
                         messages.append({"role": "tool", "tool_call_id": c["id"],
                                          "content": f"There is no {c['name']} tool. Answer without it."})
                         continue
+                    if c["name"] in mcp_tools and mcp_tools.needs_confirm(c["name"]):
+                        # An action asks the user first, and this request has no way to ask (AGENTS.md safety rules).
+                        calls.append(dict(name=c["name"], arguments=args, ms=0, approved=False))
+                        messages.append({"role": "tool", "tool_call_id": c["id"], "content":
+                                         "Not done: this action needs the user's confirmation, which this request "
+                                         "cannot ask for. Say so in a few words."})
+                        continue
                     await emit("tool", dict(name=c["name"], arguments=args))
                     t = time.monotonic()
-                    result = await tools.run(app.state.client, c["name"], args)
+                    result = await (mcp_tools.call(c["name"], args) if c["name"] in mcp_tools
+                                    else tools.run(app.state.client, c["name"], args))
                     calls.append(dict(name=c["name"], arguments=args, ms=round((time.monotonic()-t)*1000)))
                     messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
         except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
