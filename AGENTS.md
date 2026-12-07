@@ -25,5 +25,8 @@ Guidance for agents working in this repo.
 - Work for a later milestone may land early, but only behind a Labs
   switch that is off by default. TTS stays behind it until Speak, and
   full duplex until Converse.
+- Audio streams to the host only over the `/v1/listen` WebSocket (#47).
+  Don't add a second streaming endpoint: extend `/v1/listen` instead
+  (push-to-talk is its `vad: {"model": "off"}` option).
 - MCP tools that change anything must ask the user first. Speaker labels
   are advisory and never authorize an action.
