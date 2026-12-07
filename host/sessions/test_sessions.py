@@ -435,6 +435,24 @@ def test_listen_respond_streams_the_answer_and_keeps_the_conversation(backend):
     assert chat[-1]["messages"][2]["content"] == "Hi there."
 
 
+def test_listen_reset_forgets_the_conversation(backend):
+    with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, "options": {"mode": "respond", "history": [{"role": "user", "content": "Earlier."},
+                      {"role": "assistant", "content": "Noted."}]}, "vad": {"partials": False}})
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws)
+        ws.send_json({"type": "reset"})  # sent before the first answer is out: it still waits for it
+        events = listen_events(ws, "reset")
+        assert [e["type"] for e in events][-2:] == ["final", "reset"]
+        speak(ws)
+        listen_events(ws, "final")
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    chat = [json.loads(r.read()) for r in backend[1] if r.url.path == "/v1/chat/completions"]
+    assert [m["role"] for m in chat[0]["messages"]] == ["system", "user", "assistant", "user"]
+    assert [m["role"] for m in chat[-1]["messages"]] == ["system", "user"]  # neither the given nor the spoken turns
+
+
 def test_listen_level_vad_and_pause_are_chosen_per_session(backend):
     with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
         ws.send_json({**START, "vad": {"model": "level", "end_silence_ms": 800}})
