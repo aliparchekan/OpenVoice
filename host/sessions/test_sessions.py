@@ -15,7 +15,7 @@ START = {"type": "start", "audio": {"encoding": "pcm_s16le", "sample_rate": 1600
 
 @pytest.fixture
 def backend(monkeypatch):
-    for k in ("HOST", "TOKEN", "ASR_URL", "ASR_MODEL", "ASR_FAST_URL", "ASR_FAST_MODEL", "LLM_URL", "LLM_MODEL", "MT_URL", "MT_MODEL", "TOOLS", "MCP"):
+    for k in ("HOST", "TOKEN", "ASR_URL", "ASR_MODEL", "ASR_FAST_URL", "ASR_FAST_MODEL", "LLM_URL", "LLM_MODEL", "MT_URL", "MT_MODEL", "TOOLS", "MCP", "LABS", "DIAR_LIB", "DIAR_MODEL"):
         monkeypatch.delenv("OPENVOICE_" + k, raising=False)
     monkeypatch.setenv("OPENVOICE_MAX_AUDIO_SECONDS", "5")
     monkeypatch.setenv("OPENVOICE_ASR_FAST_URL", "none")
@@ -1079,7 +1079,7 @@ def test_listen_level_vad_and_pause_are_chosen_per_session(backend):
     ({**START, "vad": {"end_silence_ms": 50}}, "bad_request"), ({**START, "vad": {"model": "webrtc"}}, "bad_request"),
     ({**START, "audio": {"encoding": "pcm_s16le", "sample_rate": 44100, "channels": 1}}, "bad_request"),
     ({"type": "stop"}, "bad_request"), ({**START, "speakers": "yes"}, "bad_request"),
-    ({**START, "speakers": True}, "unsupported_option"),  # speaker labels arrive later, behind Labs
+    ({**START, "speakers": True}, "unsupported_option"),  # speaker labels are a Labs feature, off by default
 ])
 def test_listen_rejects_bad_start(backend, start, code):
     with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
@@ -1129,3 +1129,162 @@ def test_listen_drops_a_cough(backend):
         assert all(e["type"] != "partial" for e in events)  # nothing to show while coughing
         assert events[-1]["result"]["text"] == "" and events[-1]["result"]["warnings"] == ["noise_removed", "polish_skipped_empty"]
         assert events[-1]["result"]["raw"] == "Cough."
+
+
+class FakeDiarizer:
+    """Like diarizer.DiarSession: fed every 32 ms piece of the session, asked for the speaker over a time span.
+    The test voice b"\\1\\0" is S1, any other voice S2; a sentence with both gets S2 with S1 "also" speaking."""
+    wait_s = 0.2
+
+    def __init__(self):
+        self.voices, self.spans, self.closed = [], [], False
+
+    def feed(self, piece):
+        self.voices.append(max(piece))
+
+    def label(self, pcm, span):
+        self.spans.append(span)
+        heard = {v for v in self.voices[int(span[0] / 0.032):int(span[1] / 0.032)] if v}
+        return {"id": "S1" if heard == {1} else "S2", "score": 1.0, **({"also": ["S1"]} if 1 in heard and len(heard) > 1 else {})}
+
+    def close(self):
+        self.closed = True
+
+
+def labelled(transport, monkeypatch, factory=FakeDiarizer, labs="1"):
+    if labs:
+        monkeypatch.setenv("OPENVOICE_LABS", labs)
+    return TestClient(create_app(transport, vad_factory=FakeVAD, speaker_factory=factory), base_url="http://127.0.0.1")
+
+
+@pytest.mark.parametrize("labs", ["", "0"])
+def test_speaker_labels_stay_off_without_labs(backend, monkeypatch, labs):
+    with labelled(backend[0], monkeypatch, labs=labs) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        assert c.get("/v1/capabilities").json()["listen"]["speakers"] is False
+        ws.send_json({**START, "speakers": True})
+        assert ws.receive_json()["error"]["code"] == "unsupported_option"
+
+
+def test_speaker_labels_need_an_opt_in_per_session(backend, monkeypatch):
+    def unused():
+        pytest.fail("speaker labelling needs \"speakers\": true")
+    with labelled(backend[0], monkeypatch, factory=unused) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json(START)
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws)
+        assert all("speaker" not in e for e in listen_events(ws, "final"))
+
+
+def test_listen_labels_speakers_by_time_span(backend, monkeypatch):
+    from . import diarizer
+    fake = FakeDiarizer()
+    with labelled(backend[0], monkeypatch, factory=lambda: fake) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        listen = c.get("/v1/capabilities").json()["listen"]
+        assert (listen["speakers"], listen["speaker_model"]) == (True, diarizer.MODEL_ID)
+        ws.send_json({**START, "options": {"mode": "transcribe"}, "speakers": True, "vad": {"partials": False}})
+        assert ws.receive_json()["type"] == "ready"
+        labels = []
+        for voice in (b"\1\0", b"\2\0", b"\1\0"):
+            speak(ws, voice=voice)  # 0.3 s quiet, 1 s speech, 0.8 s quiet
+            events = listen_events(ws, "final")
+            assert next(e for e in events if e["type"] == "transcript")["speaker"] == events[-1]["speaker"]
+            labels.append(events[-1]["speaker"]["id"])
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    assert labels == ["S1", "S2", "S1"]
+    assert len(fake.voices) >= 190  # every piece, silence included: 6.3 s of audio
+    assert fake.spans[0][0] <= 0.3 and abs(fake.spans[0][1] - 1.3) < 0.1  # the speech, without the ending pause
+    assert fake.closed
+
+
+def test_listen_push_to_talk_label_spans_the_whole_press(backend, monkeypatch):
+    fake = FakeDiarizer()
+    with labelled(backend[0], monkeypatch, factory=lambda: fake) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, "speakers": True, "vad": {"model": "off", "partials": False}})
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws, voice=b"\1\0", seconds_quiet_after=0.2)
+        speak(ws, voice=b"\2\0", seconds_quiet_before=0, seconds_quiet_after=0.2)
+        ws.send_json({"type": "stop"})
+        final = listen_events(ws, "final")[-1]
+        assert final["speaker"] == {"id": "S2", "score": 1.0, "also": ["S1"]}  # both people spoke in one press
+    assert fake.spans == [(0.0, 2.7)]  # all 2.7 s sent, the last part-piece included
+
+
+def test_listen_slow_labeller_still_sends_final(backend, monkeypatch):
+    from threading import Event
+    release = Event()
+
+    class Slow(FakeDiarizer):
+        def label(self, pcm, span):
+            release.wait(timeout=3)
+            return {"id": "S1", "score": 1.0}
+
+    with labelled(backend[0], monkeypatch, factory=Slow) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, "speakers": True})
+        assert ws.receive_json()["type"] == "ready"
+        try:
+            for _ in range(2):
+                speak(ws)
+                assert all("speaker" not in e for e in listen_events(ws, "final"))
+        finally:
+            release.set()
+
+
+def test_listen_respond_tells_the_model_who_spoke(backend, monkeypatch):
+    with labelled(backend[0], monkeypatch) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, "options": {"mode": "respond"}, "speakers": True, "vad": {"partials": False}})
+        ws.receive_json()
+        for voice in (b"\1\0", b"\2\0", b"\1\0"):
+            speak(ws, voice=voice)
+            assert listen_events(ws, "final")[-1]["result"]["raw"] == "um hi there"  # the client still gets plain text
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    last = [json.loads(r.read()) for r in backend[1] if r.url.path == "/v1/chat/completions"][-1]["messages"]
+    assert "Several people" in last[0]["content"]
+    assert [m["content"] for m in last if m["role"] == "user"] == [
+        "[Speaker S1] um hi there", "[Speaker S2] um hi there", "[Speaker S1] um hi there"]
+    assert [m["content"] for m in last if m["role"] == "assistant"] == ["[To S1] Hi there.", "[To S2] Hi there."]
+
+
+def test_untag_strips_the_reply_tag_even_mid_stream():
+    from .prompts import untag
+    assert untag("[To S2] You prefer sushi.") == untag(" [To S1] You prefer sushi.") == "You prefer sushi."
+    assert untag("[To S") == untag("[") == ""  # held back until the tag is complete
+    assert untag("[1] is a footnote") == "[1] is a footnote" and untag("Hi") == "Hi"
+
+
+def test_diarizer_pick_main_speaker_and_overlap():
+    from .diarizer import pick
+    segs = [(0.0, 2.0, 1), (1.5, 1.9, 2), (5.0, 6.0, 3)]
+    assert pick(segs, 0.0, 2.0) == {"id": "S1", "score": 0.833, "also": ["S2"]}
+    assert pick(segs, 0.0, 4.0) == {"id": "S1", "score": 0.833}  # 0.4 s is under 15% of a 4 s sentence
+    assert pick(segs, 3.0, 4.0) is None
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # the crash is the test
+def test_diarizer_that_died_drops_audio_and_fails_fast():
+    import time
+    from . import diarizer
+
+    class Lib:
+        nemo_speech_diar_stream_open = lambda self, handle, out: 0  # noqa: E731
+        nemo_speech_diar_stream_push_f32 = lambda self, *a: 1  # noqa: E731  the C library fails on the first push
+        nemo_speech_diar_stream_close = lambda self, stream: None  # noqa: E731
+
+    class Model:
+        lib, handle = Lib(), None
+
+        def check(self, status):
+            if status:
+                raise RuntimeError("push failed")
+
+    s = diarizer.DiarSession(Model())
+    s.feed(b"\0\0" * 512)
+    s.thread.join(1)
+    for _ in range(100):
+        s.feed(b"\0\0" * 512)
+    assert s.jobs.qsize() == 0
+    t = time.monotonic()
+    with pytest.raises(ValueError):
+        s.label(b"", span=(0, 1))
+    assert time.monotonic() - t < 0.1
