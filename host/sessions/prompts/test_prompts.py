@@ -1,6 +1,9 @@
+from datetime import datetime
+
 import pytest
 
-from . import chinese, tidy, unfill
+from ..options import Options, Turn
+from . import chinese, respond, tidy, unfill
 
 
 @pytest.mark.parametrize("raw, clean", [
@@ -34,3 +37,11 @@ def test_tidy_removes_only_an_intro_line(answer, clean):
 def test_language_hint():
     assert chinese("我们明天的 meeting 要 reschedule 吗？") and chinese("那我专业是那个ISM，Information Systems Management。")
     assert not chinese("Please email the 鼎泰丰 team about Friday.") and not chinese("Um, translate this into Chinese.")
+
+
+def test_the_date_is_given_only_for_time_questions():
+    today = f"Today is {datetime.now():%A %d %B %Y}."
+    ask = lambda q, history=(): respond(q, Options(mode="respond", history=list(history)))[0]["content"]  # noqa: E731
+    assert today in ask("what's the date today") and today in ask("今天星期几") and today in ask("how many days until Friday")
+    assert today not in ask("What's 15% of 80?")  # a date in the prompt made the model answer 10.4
+    assert today in ask("And after that?", [Turn(role="user", content="What day is it?"), Turn(role="assistant", content="Monday.")])
