@@ -193,6 +193,35 @@ what you mean.
 - **Cross-device handoff.** Continue long content on your phone from
   where the desktop stopped.
 
+## Run the host
+
+The Personal Host runs the Listen milestone on a Mac with Apple silicon (macOS 15+). Everything stays on the
+computer: the models run locally and the host listens on `127.0.0.1` only.
+
+1. Install [vllm-metal](https://github.com/vllm-project/vllm-metal) under `~/openvoice-work` (see
+   `docs/subsystems/model-workers.md`), then start the model servers: `host/workers/start_local.sh`. The first start
+   downloads the speech and text models (about 7 GB).
+2. Install the host and start it:
+
+   ```bash
+   python3 -m venv .venv && .venv/bin/pip install -r host/requirements.txt
+   .venv/bin/python -m host.sessions
+   ```
+
+3. Check it and dictate a recording:
+
+   ```bash
+   curl -s http://127.0.0.1:8765/v1/health
+   curl -s -F audio=@hello.wav -F 'options={"mode": "polish"}' http://127.0.0.1:8765/v1/dictate
+   ```
+
+Optional, all off by default:
+- `OPENVOICE_TOOLS=1`: weather and web search in respond mode (these send the query off the computer).
+- `OPENVOICE_MCP=host/mcp.example.json`: MCP tools, such as the example macOS server; actions ask before they run.
+- `OPENVOICE_LABS=1`: features from later milestones, today speaker labels (setup in `host/README.md`).
+
+`docs/reference.md` has the API and every setting; `.venv/bin/python -m pytest -q host` runs the tests.
+
 ## Docs
 
 - `docs/product-definition.md` — product definition, target users, architecture, roadmap (中文: `docs/product-definition.zh-CN.md`)
