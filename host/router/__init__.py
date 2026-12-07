@@ -18,6 +18,7 @@ def load():
     env = os.environ.get
     routes = {
         "asr": Route(env("OPENVOICE_ASR_URL", "http://127.0.0.1:8100").rstrip("/"), env("OPENVOICE_ASR_MODEL", "Qwen/Qwen3-ASR-1.7B")),
+        "llm": Route(env("OPENVOICE_LLM_URL", "http://127.0.0.1:8101").rstrip("/"), env("OPENVOICE_LLM_MODEL", "mlx-community/Qwen3-4B-Instruct-2507-4bit")),
     }
     # Faster speech model, chosen per request with speed="fast" (Qwen3-ASR with a 4-bit decoder). The default is the
     # server host/workers/start_local.sh starts; "none" turns the fast route off.
