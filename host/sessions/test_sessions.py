@@ -15,7 +15,7 @@ START = {"type": "start", "audio": {"encoding": "pcm_s16le", "sample_rate": 1600
 
 @pytest.fixture
 def backend(monkeypatch):
-    for k in ("HOST", "TOKEN", "ASR_URL", "ASR_MODEL", "ASR_FAST_URL", "ASR_FAST_MODEL", "LLM_URL", "LLM_MODEL"):
+    for k in ("HOST", "TOKEN", "ASR_URL", "ASR_MODEL", "ASR_FAST_URL", "ASR_FAST_MODEL", "LLM_URL", "LLM_MODEL", "MT_URL", "MT_MODEL"):
         monkeypatch.delenv("OPENVOICE_" + k, raising=False)
     monkeypatch.setenv("OPENVOICE_MAX_AUDIO_SECONDS", "5")
     monkeypatch.setenv("OPENVOICE_ASR_FAST_URL", "none")
@@ -25,6 +25,10 @@ def backend(monkeypatch):
         body = req.read()
         if req.url.path == "/v1/models":
             return httpx.Response(200, json={"data": [{"id": "Qwen/Qwen3-ASR-1.7B"}, {"id": "mlx-community/Qwen3-4B-Instruct-2507-4bit"}]})
+        if req.url.path == "/v1/chat/completions":
+            if b"fail-llm" in body:
+                return httpx.Response(200, json={"choices": []})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "Hi there."}}]})
         assert req.url.path == "/v1/audio/transcriptions"
         if b"offline" in body:
             raise httpx.ConnectError("offline")
@@ -72,7 +76,7 @@ def test_health_down(monkeypatch):
 def test_dictate(backend):
     with connect(backend) as c:
         caps = c.get("/v1/capabilities").json()
-        assert caps["contract"] == "0.7" and caps["modes"] == ["transcribe"] and caps["audio_formats"] == ["wav", "pcm_s16le", "m4a", "webm", "mp3"]
+        assert caps["contract"] == "0.7" and caps["modes"] == ["transcribe", "translate"] and caps["audio_formats"] == ["wav", "pcm_s16le", "m4a", "webm", "mp3"]
         assert caps["listen"]["available"] and not caps["listen"]["speakers"] and caps["speeds"] == ["accurate"]
         opts = {"dictionary": [{"term": "OpenVoice", "aliases": ["open voice"]}], "language": "en"}
         result = post(c, opts).json()
@@ -100,6 +104,51 @@ def test_the_fast_route_defaults_to_the_start_script_server(monkeypatch):
     assert router.load()["asr_fast"].url == "http://127.0.0.1:8103"
     monkeypatch.setenv("OPENVOICE_ASR_FAST_URL", "none")
     assert "asr_fast" not in router.load()
+
+# --- translation ---
+
+
+def test_dictate_translate_returns_translation_and_keeps_source(backend):
+    with connect(backend) as c:
+        body = post(c, {"mode": "translate", "output_language": "zh", "dictionary": [{"term": "OpenVoice"}]}).json()
+        assert "zh" in c.get("/v1/capabilities").json()["output_languages"]
+    assert body["raw"] == "um hi there" and body["text"] == "Hi there." and body["warnings"] == []
+    assert body["models"]["mt"] == "mlx-community/Qwen3-4B-Instruct-2507-4bit" and "translate" in body["timings_ms"]
+    prompt = json.loads(backend[1][-1].read())["messages"][0]["content"]
+    assert "into Simplified Chinese" in prompt and prompt.endswith(":um hi there")
+    assert "OpenVoice translates to OpenVoice" in prompt  # dictionary terms stay as they are
+
+
+@pytest.mark.parametrize("opts", [{"mode": "translate"}, {"mode": "translate", "output_language": "xx"},
+                                  {"output_language": "en"}])
+def test_translate_needs_a_supported_language_and_only_in_translate_mode(backend, opts):
+    with connect(backend) as c:
+        assert post(c, opts).json()["error"]["code"] == "unsupported_option"
+
+
+def test_translate_failure_keeps_the_transcript(backend):
+    with connect(backend) as c:
+        body = post(c, {"mode": "translate", "output_language": "en", "dictionary": [{"term": "fail-llm"}]}).json()
+    assert body["text"] == "um hi there" and body["warnings"] == ["translate_failed"]
+
+
+def test_translate_text_endpoint(backend):
+    with connect(backend) as c:
+        r = c.post("/v1/translate", json={"text": "你好", "output_language": "en"})
+        assert r.status_code == 200 and (r.json()["text"], r.json()["source"]) == ("Hi there.", "你好")
+        assert c.post("/v1/translate", json={"text": "x", "output_language": "xx"}).status_code == 400
+        assert c.post("/v1/translate", json={"text": "", "output_language": "en"}).status_code == 400
+        r = c.post("/v1/translate", json={"text": "fail-llm", "output_language": "en"})
+        assert r.status_code == 502 and r.json()["error"]["code"] == "mt_failed"
+
+
+def test_a_separate_translation_model(backend, monkeypatch):
+    monkeypatch.setenv("OPENVOICE_MT_URL", "http://mt")
+    monkeypatch.setenv("OPENVOICE_MT_MODEL", "Hy-MT")
+    with connect(backend) as c:
+        assert list(c.get("/v1/health").json()["backends"]) == ["asr", "llm", "mt"]
+        assert post(c, {"mode": "translate", "output_language": "en"}).json()["models"]["mt"] == "Hy-MT"
+    assert backend[1][-1].url.host == "mt"
 
 
 def test_retry_gets_the_kept_result(backend):
@@ -265,6 +314,7 @@ def test_other_origins_work_with_the_token(backend, monkeypatch):
 
 # --- coughs and sneezes written as words ---
 
+
 @pytest.mark.parametrize("raw,kept", [
     ("Cough.", ""), ("Cough, cough.", ""), ("咳嗽", ""), ("Sneeze!", ""),
     ("Cough. Book me a meeting at 3pm.", "Book me a meeting at 3pm."),
@@ -294,6 +344,7 @@ def test_a_cough_written_as_a_word_is_dropped():
 
 
 # --- hands-free listening (/v1/listen) ---
+
 
 class FakeVAD:
     """Non-silent chunks are speech."""
@@ -458,6 +509,17 @@ def test_listen_stops_reading_while_recognition_lags(monkeypatch):
         finals = [e for e in listen_events(ws, "done") if e["type"] == "final"]
     assert held < 4 * 65  # one recognising, one queued, one waiting to be queued: the rest was left unread
     assert len(finals) == 8  # nothing was dropped
+
+
+def test_listen_translates_each_utterance_but_partials_stay_raw(backend):
+    with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, "options": {"mode": "translate", "output_language": "zh"}})
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws, seconds_speech=2.0)
+        events = listen_events(ws, "final")
+    assert {e["text"] for e in events if e["type"] == "partial"} == {"um hi there"}  # no translation call per partial
+    assert events[-1]["result"]["raw"] == "um hi there" and events[-1]["result"]["text"] == "Hi there."
+    assert sum(r.url.path == "/v1/chat/completions" for r in backend[1]) == 1
 
 
 def test_listen_level_vad_and_pause_are_chosen_per_session(backend):
