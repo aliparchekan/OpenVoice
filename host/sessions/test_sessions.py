@@ -171,6 +171,36 @@ def test_translate_applies_a_correction_before_translating():
     assert len(sent) == 1 and "2 p.m. No, 3 p.m." in sent[0]  # clean_up off: translated as spoken, no extra call
 
 
+# --- replacements: personal shortcuts ---
+
+SHORTCUTS = [{"say": "btw", "write": "by the way"}, {"say": "my email", "write": "sam@example.com"}]
+
+
+def test_replacements_apply_after_clean_up_but_raw_stays_as_heard():
+    sent = []
+    with TestClient(create_app(correction_backend("Cough. Btw, send it to my email.", sent)), base_url="http://127.0.0.1") as c:
+        r = post(c, {"mode": "transcribe", "replacements": SHORTCUTS}).json()
+        assert r["raw"] == "Cough. Btw, send it to my email." and r["text"] == "By the way, send it to sam@example.com."
+        r = post(c, {"replacements": SHORTCUTS, "style": "formal"}).json()  # polish (this edit fails the guard)
+        assert r["text"] == "By the way, send it to sam@example.com." and r["warnings"] == ["noise_removed", "polish_failed"]
+        assert "Btw" in sent[-1] and "sam@example.com" not in sent[-1]  # the model never sees the expansion
+        r = post(c, {"mode": "respond", "replacements": SHORTCUTS}).json()
+        assert "sam@example.com" not in json.dumps(r)  # respond mode does not use them
+
+
+def test_translate_gets_the_replacement_and_keeps_it_as_a_term():
+    sent = []
+    with TestClient(create_app(correction_backend("Send it to my email", sent)), base_url="http://127.0.0.1") as c:
+        post(c, {"mode": "translate", "output_language": "fr", "replacements": SHORTCUTS})
+    assert sent[-1].endswith("Send it to sam@example.com") and "sam@example.com translates to sam@example.com" in sent[-1]
+
+
+def test_replacements_are_validated(backend):
+    with connect(backend) as c:
+        assert post(c, {"replacements": [{"say": "", "write": "x"}]}).status_code == 400
+        assert post(c, {"replacements": [{"say": "btw"}]}).status_code == 400
+
+
 def test_speed_switch_picks_the_fast_model(backend, monkeypatch):
     monkeypatch.setenv("OPENVOICE_ASR_FAST_URL", "http://fast")
     with connect(backend) as c:

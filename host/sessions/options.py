@@ -15,6 +15,12 @@ class Term(Fields):
     aliases: list[TermText] = Field(default_factory=list, max_length=10)
 
 
+class Replacement(Fields):
+    """A personal shortcut: what the user says (a short form, a phrase) and what to write instead."""
+    say: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    write: Annotated[str, StringConstraints(min_length=1, max_length=2000)]
+
+
 class Context(Fields):
     app_id: str = ""
     app_name: str = ""
@@ -40,6 +46,7 @@ class Options(Fields):
     history: list[Turn] = Field(default_factory=list, max_length=20)  # respond: earlier turns, for follow-ups
     instructions: str = Field(default="", max_length=2000)
     dictionary: list[Term] = Field(default_factory=list, max_length=500)
+    replacements: list[Replacement] = Field(default_factory=list, max_length=500)  # not used in respond mode
     context: Context = Field(default_factory=Context)
 
 
