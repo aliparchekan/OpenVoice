@@ -17,10 +17,10 @@ from starlette.exceptions import HTTPException
 from .. import router
 from . import prompts, vad as vad_module
 from .noise import without_noise
-from .options import Options, TranslateRequest
+from .options import Options, RespondRequest, TranslateRequest, Turn
 
-# Clean-up (polish) and voice answers (respond) arrive with the PRs that follow.
-MODES = ("transcribe", "translate")
+# Clean-up (polish) arrives with the PRs that follow.
+MODES = ("transcribe", "translate", "respond")
 
 
 class Fault(Exception):
@@ -83,9 +83,9 @@ def options(data):
         opts = Options.model_validate(data)
     except ValueError:
         raise invalid() from None
-    if (opts.mode == "translate") != bool(opts.output_language) or (
-            opts.output_language and opts.output_language not in prompts.LANGUAGES):
-        raise Fault(400, "unsupported_option", "translate needs a supported output_language; other modes none.")
+    if (opts.mode == "translate" and not opts.output_language) or (opts.output_language and (
+            opts.mode not in ("translate", "respond") or opts.output_language not in prompts.LANGUAGES)):
+        raise Fault(400, "unsupported_option", "translate needs a supported output_language; respond may take one; other modes none.")
     if not opts.request_id:
         opts.request_id = uuid.uuid4().hex
     return opts
@@ -269,6 +269,29 @@ def create_app(transport=None, vad_factory=None):
         except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
             return None, "translate_failed"
 
+    async def respond(raw, opts, emit=None):
+        """The answer to the spoken request (or the rewrite of the selected text); None when the model fails.
+        The model is streamed: each piece of the answer goes to `emit("delta", ...)` as it is written."""
+        text, shown = "", 0
+        try:
+            async with app.state.client.stream("POST", urls["llm"] + "/v1/chat/completions", json={
+                    "model": models["llm"], "messages": prompts.respond(raw, opts), "temperature": 0,
+                    "max_tokens": 400, "stream": True}) as r:
+                r.raise_for_status()
+                async for line in r.aiter_lines():
+                    if not line.startswith("data: ") or line == "data: [DONE]":
+                        continue
+                    piece = (json.loads(line[6:])["choices"][0].get("delta") or {}).get("content")
+                    if piece:
+                        # shortcut: drops Markdown bold the model still emits sometimes; a "*" split across pieces can slip through.
+                        text += piece.replace("**", "")
+                        if emit and text.strip() and len(text) > shown:  # no event for leading whitespace alone
+                            await emit("delta", dict(text=text[shown:]))
+                            shown = len(text)
+        except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
+            return None
+        return prompts.tidy(text) or None  # the deltas were a preview; this is the text to insert
+
     async def process(opts, pcm, start, decode_ms, emit=None):
         if opts.speed == "fast" and "asr_fast" not in urls:
             raise Fault(400, "unsupported_option", "This host has no fast speech model.")
@@ -325,6 +348,14 @@ def create_app(transport=None, vad_factory=None):
             if problem:
                 warnings.append(problem)
             timings["translate"] = round((time.monotonic()-t)*1000)
+        if opts.mode == "respond" and raw:
+            t = time.monotonic()
+            used["llm"] = models["llm"]
+            text = await respond(raw, opts, emit)
+            if text is None:
+                text = ""
+                warnings.append("respond_failed")
+            timings["respond"] = round((time.monotonic()-t)*1000)
         timings["total"] = round((time.monotonic()-start)*1000)
         return dict(request_id=opts.request_id, mode=opts.mode, raw=heard, text=text, language=language,
                     warnings=warnings, timings_ms=timings, models=used)
@@ -366,6 +397,23 @@ def create_app(transport=None, vad_factory=None):
                         output_language=req.output_language, warnings=[], timings_ms=dict(translate=ms, total=ms),
                         models=dict(mt=models["mt"]))
 
+    @app.post("/v1/respond")
+    async def respond_text(request: Request):
+        """A typed request or follow-up in respond mode: the same answers as speech, without audio."""
+        auth(request)
+        try:
+            req = RespondRequest.model_validate_json(await request.body())
+        except ValueError:
+            raise invalid() from None
+        opts = options(dict(mode="respond", request_id=req.request_id, output_language=req.output_language,
+                            history=[t.model_dump() for t in req.history], context=req.context.model_dump()))
+        with slot():
+            start = time.monotonic()
+            text = await respond(req.text, opts)
+            return dict(request_id=opts.request_id, mode="respond", raw=req.text, text=text or "",
+                        warnings=[] if text else ["respond_failed"],
+                        timings_ms=dict(respond=round((time.monotonic()-start)*1000)), models=dict(llm=models["llm"]))
+
     @app.post("/v1/dictate")
     async def dictate(request: Request):
         auth(request)
@@ -384,7 +432,8 @@ def create_app(transport=None, vad_factory=None):
     @app.websocket("/v1/listen")
     async def listen(ws: WebSocket):
         """Hands-free session: the client streams the microphone; the host finds utterances with a VAD model,
-        sends live partial text while the user speaks, and transcribes each utterance."""
+        sends live partial text while the user speaks, and processes each utterance in the chosen mode.
+        In respond mode the session keeps the conversation, so each utterance is a follow-up."""
         await ws.accept()
         # Bounded: while recognition lags, reading the socket pauses, so audio can't pile up (backpressure).
         lock, queue, tasks = asyncio.Lock(), asyncio.Queue(maxsize=QUEUED_UTTERANCES), []
@@ -427,18 +476,23 @@ def create_app(transport=None, vad_factory=None):
                 partial_route = dict(speed="fast") if "asr_fast" in urls else {}
                 await send(dict(type="ready", request_id=opts.request_id))
 
+                history = list(opts.history)
+
                 async def utterances():
                     while (item := await queue.get()) is not None:
                         n, pcm = item
                         async def emit(kind, data, n=n):
                             await send(dict(type=kind, utterance=n, **data))
-                        u = opts.model_copy(update=dict(request_id=f"{opts.request_id}-{n}"))
+                        u = opts.model_copy(update=dict(history=history[-20:], request_id=f"{opts.request_id}-{n}"))
                         try:
                             result = await process(u, pcm, time.monotonic(), 0, emit)
                         except Fault as fault:
                             await send(dict(type="error", utterance=n, error=fault.detail))
                             continue
                         await send(dict(type="final", utterance=n, result=result))
+                        if opts.mode == "respond" and result["raw"] and result["text"]:
+                            history.extend([Turn(role="user", content=result["raw"][:8000]),
+                                            Turn(role="assistant", content=result["text"][:8000])])
 
                 async def partial(n, pcm):
                     p = opts.model_copy(update=dict(mode="transcribe", output_language="", **partial_route))

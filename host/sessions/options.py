@@ -49,3 +49,12 @@ class TranslateRequest(Fields):
     text: str = Field(min_length=1, max_length=8000)
     output_language: str = Field(pattern=r"^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$")
     dictionary: list[Term] = Field(default_factory=list, max_length=500)
+
+
+class RespondRequest(Fields):
+    """A typed request or follow-up for respond mode (no audio)."""
+    request_id: str = Field(default="", max_length=64)
+    text: str = Field(min_length=1, max_length=8000)
+    output_language: str = Field(default="", pattern=r"^([a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*)?$")
+    history: list[Turn] = Field(default_factory=list, max_length=20)
+    context: Context = Field(default_factory=Context)
