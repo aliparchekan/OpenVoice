@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: OpenVoice host API
-  version: 0.1.0
+  version: "0.7"  # the contract version; GET /v1/capabilities reports the same
   description: >
-    HTTP part of the OpenVoice host API, contract 0.6. Principles, auth and the
-    streaming WebSocket routes are in reference.md.
+    HTTP part of the OpenVoice host API, contract 0.7. Principles, auth and the
+    one streaming route, the /v1/listen WebSocket, are in reference.md.
 servers:
   - url: http://127.0.0.1:8765
     description: Local host on the same Mac
@@ -21,6 +21,16 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Health" }
+  /v1/listen:
+    get:
+      summary: Hands-free listening session (WebSocket; the one streaming route)
+      description: >
+        A WebSocket. Its messages, events, order and close codes are in reference.md,
+        because OpenAPI has no WebSocket type. Auth may also be sent as ?token=.
+      parameters:
+        - { name: token, in: query, required: false, schema: { type: string } }
+      responses:
+        "101": { description: "Switching to the WebSocket protocol; errors arrive as error events, then close 1008 or 1011" }
   /v1/capabilities:
     get:
       summary: What this host supports
@@ -296,16 +306,19 @@ components:
               model: { type: string }
     Capabilities:
       type: object
-      required: [contract, modes, streaming, max_audio_seconds]
+      required: [contract, modes, listen, max_audio_seconds]
       properties:
         contract: { type: string }
         modes: { type: array, items: { type: string } }
         languages: { type: array, items: { type: string } }
-        streaming:
+        listen:
           type: object
           properties:
-            available: { type: boolean }
-            partials: { type: boolean }
+            available: { type: boolean, description: The host can run /v1/listen sessions }
+            vad: { type: string }
+            vad_models: { type: array, items: { type: string } }
+            speakers: { type: boolean }
+            speaker_model: { type: [string, "null"] }
         max_audio_seconds: { type: integer }
         max_dictionary_terms: { type: integer }
         audio_formats: { type: array, items: { type: string } }

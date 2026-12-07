@@ -1,8 +1,8 @@
-# Reference: the OpenVoice host API (contract 0.6)
+# Reference: the OpenVoice host API (contract 0.7)
 
 This is the only interface between OpenVoice clients (desktop input method, phone, web) and the Personal Host. Clients never call model servers directly. The host's voice-session service (`host/sessions`) sits in front of local model workers (`host/workers`), chosen by the provider router (`host/router`). It may run on the same Mac (`http://127.0.0.1:<port>`) or on a GPU server; apps cannot tell the difference.
 
-Machine-readable form of the HTTP part: [`openapi.yaml`](openapi.yaml). The WebSocket part is specified below only.
+Machine-readable form of the HTTP part: [`openapi.yaml`](openapi.yaml). The one WebSocket, `/v1/listen`, is specified below only (OpenAPI has no WebSocket type).
 
 **Status:** this is the API of the host in #3, which is being merged in small PRs (#46). Until they land, `main` has no host code. Each part arrives with:
 
@@ -13,7 +13,6 @@ Machine-readable form of the HTTP part: [`openapi.yaml`](openapi.yaml). The WebS
 | `respond` mode, `POST /v1/respond`, `?stream=1`, follow-ups, built-in tools | the voice answers PR |
 | `POST /v1/confirm`, `confirm` events, MCP tools | the MCP confirmations PR |
 | `/v1/speakers`, speaker fields in `/v1/listen` | the speaker labels PR (Meetings, behind Labs) |
-| `/v1/dictate/stream` | to be decided in #47 (one streaming route) |
 
 ## Principles
 
@@ -43,9 +42,10 @@ Without a token, the host serves only this machine's own pages: a request whose 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `request_id` | string (≤ 64) | generated | Client-generated id. Repeating a finished id within 10 minutes returns the same result (safe retry). |
-| `mode` | `"transcribe"` \| `"polish"` \| `"translate"` \| `"respond"` | `"polish"` | `transcribe` = recognition only. `polish` = recognition, then LLM clean-up (fillers, false starts, self-corrections such as "2 p.m. No, 3 p.m." → "3 p.m.", punctuation, formatting). `translate` (since 0.3) = recognition, then translation of the **raw** transcript into `output_language`; `raw` keeps what was said. Reserved for later: `"rewrite"`, `"command"`. |
+| `mode` | `"transcribe"` \| `"polish"` \| `"translate"` \| `"respond"` | `"polish"` | `transcribe` = recognition only. `polish` = recognition, then LLM clean-up (fillers, false starts, self-corrections such as "2 p.m. No, 3 p.m." → "3 p.m.", punctuation, formatting). `translate` = recognition, then translation of the **raw** transcript into `output_language`; `raw` keeps what was said. Reserved for later: `"rewrite"`, `"command"`. |
 | `language` | string | `"auto"` | BCP-47 hint (`en`, `zh`, `zh-Hant`, `yue`, ...) or `auto`. Mixed Chinese-English is normal and needs no flag. |
 | `output_language` | string | none | Required for `translate`, rejected for other modes (`400 unsupported_option`). One of `capabilities.output_languages` (`en`, `zh`, `zh-Hant`, `yue`, `ja`, `ko`, `fr`, `de`, `es`, …). |
+| `speed` | `"accurate"` \| `"fast"` | `"accurate"` | `fast` uses the 4-bit speech model: about 100 ms faster, slightly more errors on mixed Chinese-English. `400 unsupported_option` when `capabilities.speeds` lacks it. |
 | `clean_up` | boolean | `true` | For `translate`: drop hesitations (`um`, `uh`, `ah`, `er`, `hmm`, `呃`, `嗯`) before translating, so the translation has none. Words that may mean something (`you know`, `那个`, repeats) stay. A spoken self-correction ("at 2 p.m. No, 3 p.m.", "John. Sorry, I mean Jake", "两点的会。不对，三点") is resolved by the clean-up model first, so only "3 p.m." is translated; that one extra call (~0.2–0.3 s) happens only when such a cue is heard. `false` translates every word; `raw` always keeps them. Ignored by other modes (`polish` always resolves self-corrections). |
 | `style` | `"as_is"` \| `"casual"` \| `"neutral"` \| `"formal"` | `"neutral"` | Tone for `polish`. `as_is` keeps the wording and only fixes fillers and punctuation. |
 | `instructions` | string (≤ 2000) | none | The user's own rule for this app or for all apps ("use British spelling", "bullets for lists"). Added to the polish prompt. |
@@ -76,7 +76,7 @@ Without a token, the host serves only this machine's own pages: a request whose 
   "mode": "polish",
   "warnings": [],
   "timings_ms": { "decode": 4, "asr": 210, "polish": 380, "total": 601 },
-  "models": { "asr": "Qwen/Qwen3-ASR-1.7B", "llm": "Qwen/Qwen3-4B-Instruct-2507" }
+  "models": { "asr": "Qwen/Qwen3-ASR-1.7B", "llm": "mlx-community/Qwen3-4B-Instruct-2507-4bit" }
 }
 ```
 
@@ -119,9 +119,9 @@ The LLM never causes an error response; its failures become `warnings: ["polish_
 
 ```json
 {
-  "contract": "0.6",
+  "contract": "0.7",
   "modes": ["transcribe", "polish", "translate", "respond"],
-  "listen": {"available": true, "vad": "silero", "vad_models": ["silero", "level"],
+  "listen": {"available": true, "vad": "silero", "vad_models": ["silero", "level", "off"],
              "speakers": true, "speaker_model": "nemotron-3-diarization-q8_0"},
   "speeds": ["accurate", "fast"],
   "output_languages": ["ar", "bn", "cs", "de", "en", "es", "fa", "fr", "gu", "he", "hi", "id", "it", "ja", "km", "ko",
@@ -129,7 +129,6 @@ The LLM never causes an error response; its failures become `warnings: ["polish_
                        "zh", "zh-Hans", "zh-Hant"],
   "tools": {"enabled": false, "mcp": ["create_reminder", "list_shortcuts", "now", "open_url", "run_shortcut"]},
   "languages": ["auto", "en", "zh"],
-  "streaming": {"available": true, "partials": false},
   "max_audio_seconds": 600,
   "max_dictionary_terms": 500,
   "audio_formats": ["wav", "pcm_s16le", "m4a", "webm", "mp3"]
@@ -148,7 +147,7 @@ Apps read this at start and hide what is not available.
 
 Response: `200 DictateResult`, or an error as above. This is the whole MVP: record until the hotkey is released, send, insert `text`.
 
-### Respond mode, streaming and follow-ups (since 0.4)
+### Respond mode, streaming and follow-ups
 
 - **`mode: "respond"`** on `/v1/dictate`: the spoken request is answered or carried out, or the selected text is rewritten.
   - With tools enabled (`OPENVOICE_TOOLS=1` on the host, off by default because the query leaves the device), the model may call `get_weather` (wttr.in) and `web_search` (Wikipedia API; set `OPENVOICE_CONTACT` to a project URL or email, as Wikimedia's robot policy asks). `GET /v1/capabilities` reports `tools.enabled`.
@@ -167,7 +166,7 @@ Response: `200 DictateResult`, or an error as above. This is the whole MVP: reco
   
   On failure the last event is `error` `{code, message, retryable}`. Every mode streams; only respond produces `delta` events.
 
-### MCP tools and confirmations (since 0.6)
+### MCP tools and confirmations
 
 - **Servers:** `OPENVOICE_MCP` names a JSON file in the common `mcpServers` format: stdio `{"command", "args", "env"?, "cwd"?}` or streamable HTTP `{"url", "headers"?}`. See `host/mcp.example.json` and the example server `host/mcp_servers/mac.py`. A server that fails to start is skipped with a warning.
   - Tools keep their own names; when two servers share a name, the later one is called `server__tool`.
@@ -180,28 +179,81 @@ Response: `200 DictateResult`, or an error as above. This is the whole MVP: reco
   - No answer within `timeout_s` (60 s) counts as no. A declined action does not run, and the model says so.
 - **Without a stream** (plain `POST /v1/respond` or `/v1/dictate`), nobody can be asked, so actions are declined. Read-only tools still run.
 
-### `POST /v1/translate` (since 0.3)
+### `POST /v1/translate`
 
 Translate typed, pasted or selected text. JSON body `{"text": "...", "output_language": "en", "dictionary": [DictTerm], "request_id": "..."}` (text ≤ 8000 characters). Returns `{"request_id", "source", "text", "output_language", "warnings", "timings_ms", "models"}`. Dictionary terms are kept as spelled. If the model gives no usable translation, the response is `502 mt_failed` (retryable): there is no recording to keep here.
 
-## WebSocket: `GET /v1/listen` (hands-free session, since 0.5)
+## WebSocket: `GET /v1/listen` (the streaming route)
 
-The client streams the microphone; the host finds utterances, shows live text, and processes each one.
+This is the one streaming route (#47). The client streams the microphone. The host finds each utterance, sends live text while the user speaks, and processes each utterance in the session's mode. For one finished recording, use `POST /v1/dictate` instead.
 
-**Client → host:**
-1. `{"type": "start", "options": DictateOptions, "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}, "vad"?: {"model": "silero", "end_silence_ms": 512, "partials": true}, "speakers"?: true}`. `end_silence_ms` must be 200–2000; raise it (800–1200) if pauses such as "uh … " split a sentence. `model` is `silero` (default) or `level`, the old loudness detector, kept for comparison; `capabilities.listen.vad_models` lists them. `speakers` turns on speaker labels (below); it is off by default.
-2. Binary PCM frames of any length, continuously, silence included.
-3. `{"type": "reset"}` forgets the conversation (respond mode).
-   - `{"type": "confirm", "id": "...", "approve": true}` answers a `confirm` event. Speaking works too: while an action waits, the next utterance is transcribed and checked for a yes or no (yes, okay, 好的, no, cancel, 算了…). The host sends it as `transcript` `{raw, answer: "yes"|"no"}`. Anything else declines the action and is handled as a new request.
-4. `{"type": "stop"}` ends the session after the last utterance is processed.
+**Connect** to `ws://<host>/v1/listen` (`wss://` behind TLS).
+- Auth is as for HTTP: `Authorization: Bearer <token>`, or `?token=<token>` for clients that cannot set headers (browsers). The `Origin` and `Host` rule applies too.
+- The host accepts the socket before it checks anything. So a failed check (`unauthorized`, `forbidden_origin`, `rate_limited` when `OPENVOICE_MAX_SESSIONS` sessions are open, a bad `start`) arrives as an `error` event followed by close code 1008, not as an HTTP status.
+- `GET /v1/capabilities` shows `listen.available: true` when the host can run sessions.
 
-**Host → client:** every event has `utterance` (1, 2, …).
-- `ready`
-- `speech_start`
-- `partial` `{text}`: live transcript while speaking, from the fast speech model when one is configured
-- `speech_end`, or `speech_dropped` (under ~0.2 s of speech: clicks, coughs)
-- then the usual `transcript`, `tool`, `delta`, `final` `{result}` or `error`
-- `done` after `stop`
+**Client → host.** Text frames are JSON; binary frames are audio.
+
+| Message | When | Notes |
+|---|---|---|
+| `start` | first, within 30 s | `{"type": "start", "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}, "options"?: DictateOptions, "vad"?: {"model": "silero" \| "level" \| "off", "end_silence_ms": 512, "partials": true}, "speakers"?: false}`. `audio` must be exactly this. |
+| audio | after `start`, continuously, silence included | Raw PCM16 LE, 16 kHz, mono. Any length up to 64000 bytes (2 s), in whole samples (an even number of bytes). |
+| `{"type": "stop"}` | the user ends the session | The utterance in progress ends; the host answers everything queued, sends `done` and closes with 1000. |
+| `{"type": "reset"}` | respond mode | Forgets the conversation. The host answers `reset`. |
+| `{"type": "confirm", "id": "...", "approve": true}` | after a `confirm` event | Answers it (see MCP tools above). |
+
+- **`vad`:**
+  - `end_silence_ms` must be 200–2000. Raise it (800–1200) if pauses such as "uh … " split a sentence.
+  - `model` is `silero` (default), `level` (the old loudness detector, kept for comparison) or `off` (push-to-talk, below). `capabilities.listen.vad_models` lists them.
+  - **Push-to-talk, `"model": "off"`:** the host runs no voice detection, so the audio between `start` and `stop` is one utterance however long the user pauses. `speech_start` comes with the first audio frame, `partial`s while it lasts, and `speech_end` at `stop`. Only a recording longer than `max_audio_seconds` is split there. `end_silence_ms` is ignored, and nothing is dropped as too short.
+  - `partials: false` turns off `partial` events.
+- **`speakers: true`** turns on speaker labels (below). Where labels are unavailable it gets `unsupported_option` and the session closes, so send `true` only when `capabilities.listen.speakers` is `true`.
+- **There is no cancel message.** To drop a session, close the socket: utterances not yet answered are dropped, and the host keeps nothing.
+- **Any other text frame,** or 30 s with no frame at all, ends the session with `bad_request`.
+
+**Host → client.** Every event is a JSON text frame with a `type`. Events about one utterance carry `utterance` (1, 2, … from the start of the session). Ignore unknown types and fields.
+
+| Event | Fields | Sent when | Arrives with |
+|---|---|---|---|
+| `ready` | `request_id` | once, after a valid `start` | the host core PR |
+| `speech_start` | `utterance`, `start_ms` | speech begins | the host core PR |
+| `partial` | `utterance`, `text` | about every 0.6 s of new speech, while the utterance lasts. Raw text that may still change; from the fast speech model when the host has one | the host core PR |
+| `speech_end` | `utterance`, `start_ms`, `end_ms` | the utterance ended and is queued for processing | the host core PR |
+| `speech_dropped` | `utterance`, `start_ms`, `end_ms` | under ~0.2 s of speech (a click, a cough); nothing more follows for it | the host core PR |
+| `transcript` | `utterance`, `raw`, `language` | recognition is done, before clean-up, translation or the answer | the host core PR |
+| `final` | `utterance`, `result` (`DictateResult`) | the utterance is done: insert `result.text` | the host core PR |
+| `error` | `utterance`?, `error` `{code, message, retryable}` | with `utterance`: that utterance failed and the session goes on. Without: the session ends (see close codes) | the host core PR |
+| `done` | | after `stop`, once every utterance is answered; then close 1000 | the host core PR |
+| `tool` | `utterance`, `name`, `arguments` | respond mode: a lookup or action starts | the voice answers PR |
+| `delta` | `utterance`, `text` | respond mode: a piece of the answer | the voice answers PR |
+| `reset` | | the answer to `reset` | the voice answers PR |
+| `confirm` | `utterance`, `id`, `name`, `label`, `arguments`, `timeout_s` | an action waits for the user | the MCP confirmations PR |
+| `transcript` with `answer` | `utterance`, `raw`, `answer`: `"yes"` or `"no"` | the user spoke a reply to a `confirm` | the MCP confirmations PR |
+
+`start_ms` and `end_ms` are positions in the session's audio, in milliseconds from its first audio byte. They include the ~256 ms kept from before speech started, so `start_ms` to `end_ms` is exactly the audio the host recognised.
+
+`speaker` on `transcript` and `final` arrives with the speaker labels PR (Meetings, behind Labs).
+
+**Order.**
+- For each utterance: `speech_start`, any `partial`s, then `speech_end` or `speech_dropped`; later `transcript`, any `tool`/`confirm`/`delta`, then `final` or `error`.
+- Utterances are processed one at a time, in order. While one is processed the user can go on speaking, so the next utterance's `speech_start`, `partial` and `speech_end` can arrive before this one's `final`. Match events by `utterance`.
+- An utterance of pure silence has no `transcript`; its `final` has empty `raw` and `text`.
+
+**Close codes.**
+
+| Code | When |
+|---|---|
+| 1000 | after `done` |
+| 1008 | a session `error` with a 4xx code: `bad_request`, `unauthorized`, `forbidden_origin`, `rate_limited`, `unsupported_option` |
+| 1011 | a session `error` with a 5xx code (`internal`) |
+
+If the connection drops, the utterances not yet answered are lost. Recognition failures (`asr_failed`, `backend_unavailable`) come as an utterance `error`; the host does not keep the audio. To retry one (principle 1), the client keeps the audio it sent, for example in a ring buffer, and sends the part from that utterance's `start_ms` to `end_ms` to `POST /v1/dictate`.
+
+**Minimum client (Listen milestone).**
+1. Send `start`, the microphone as audio frames, and `stop`.
+2. Handle `ready`, `speech_start`, `partial`, `speech_end`, `final`, `error` and `done`.
+3. Ignore everything else.
+The macOS app in #5 does exactly this.
 
 **How utterances are found:** voice activity comes from Silero VAD (MIT, bundled, CPU) on 32 ms chunks:
 - speech starts after ~96 ms of speech; ~256 ms of audio from before the start is kept
@@ -209,7 +261,7 @@ The client streams the microphone; the host finds utterances, shows live text, a
 - noise, music and key clicks do not start an utterance
 - with `"model": "level"` a chunk counts as speech when it is 3× louder than the learned room level, so steady noise (hiss, a beep) does start one: in a test, 2 s of hiss became an empty utterance with `level` and nothing with `silero`
 
-In respond mode the session keeps the conversation (20 turns), so each utterance is a follow-up. `history` in `start` seeds it.
+In respond mode the session keeps the conversation (20 turns) for the life of the socket, so each utterance is a follow-up. `history` in `start` seeds it. HTTP requests keep nothing: there the client sends `history`.
 
 **Speaker labels** (opt-in, when `GET /v1/capabilities` shows `listen.speakers: true`): `transcript` and `final` get `"speaker": {"id": "S1", "name"?: "Ali", "score": 0.83, "also"?: ["S2"]}`. `listen.speaker_model` names the labeller in use.
 - `id` is the session's label for the voice (`S1`, `S2`, …).
@@ -238,40 +290,17 @@ Enrolment lets CAM++ labels show a person's name (Nemotron labels don't use it).
 - Deleting an enrolment, or the file, removes it for new sessions. A running session keeps its copy until it ends.
 - Enrol only people who agree, and treat labels as advisory: two people can sound alike (in tests, 3 of 208 other speakers' turns got the enrolled name).
 
-## WebSocket: `GET /v1/dictate/stream`
+## How the host uses the model servers (informative, may change)
 
-For live text while speaking, and to start recognition before the user stops. Auth uses the same bearer header, or `?token=` for clients that cannot set headers (browsers).
-
-Client → server:
-
-1. Text frame `{"type": "start", "options": DictateOptions, "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}}`.
-2. Binary frames: raw PCM, 20–200 ms each, in order.
-3. Text frame `{"type": "stop"}` when the user stops, or `{"type": "cancel"}` to drop everything.
-
-Server → client:
-
-- `{"type": "ready", "request_id": "..."}` after `start`.
-- `{"type": "partial", "text": "can we move the", "stable_chars": 12}`: the live transcript (raw, not polished). The first `stable_chars` characters will not change. Only sent when `capabilities.streaming.partials` is true.
-- `{"type": "final", "result": DictateResult}` after `stop`, then the server closes with code 1000.
-- `{"type": "error", "error": {...}}`, then close with code 1011 (server) or 1008 (auth or policy).
-- `{"type": "cancelled"}` after `cancel`, then close with code 1000.
-
-Rules:
-- If no audio arrives for 30 s, the server sends `error` with `bad_request` and closes.
-- If the connection drops before `final`, the result is lost. The app must keep its own copy of the audio and retry with `POST /v1/dictate` using the same `request_id`.
-- A host whose backend cannot stream still accepts this endpoint. It buffers audio and sends only `final`.
-
-## How the host uses vLLM-Omni (informative, may change)
-
-- **Speech:** vLLM serving Qwen3-ASR (`vllm serve Qwen/Qwen3-ASR-1.7B`). It is called through `/v1/audio/transcriptions` or `/v1/chat/completions` with `input_audio`; T1 and T2 decide which one is faster and more reliable. Dictionary terms go into the ASR context prompt (Qwen3-ASR accepts context text).
-- **Polish:** any OpenAI-compatible `/v1/chat/completions`: a local vllm-metal server, vLLM on a GPU, or a hosted API.
-- **Streaming partials:** either repeated recognition of the growing buffer, or the backend's realtime endpoint where it exists. This is an internal choice behind the same WebSocket.
-- **Local Mac:** the same host runs against vllm-metal on `127.0.0.1`.
+Listen runs on vLLM (on a GPU) and vllm-metal (on a Mac), both OpenAI-compatible. vLLM-Omni is the planned runtime for later milestones (speech output and full duplex); Listen does not need it.
+- **Speech:** Qwen3-ASR (`vllm serve Qwen/Qwen3-ASR-1.7B`), called through `/v1/audio/transcriptions`. Dictionary terms go into its context prompt.
+- **Text (clean-up, translation, answers):** any OpenAI-compatible `/v1/chat/completions`.
+- **Live partials:** repeated recognition of the growing utterance, on the fast speech model when there is one. This is an internal choice behind the same WebSocket.
+- **Local Mac:** `host/workers/start_local.sh` starts the servers on `127.0.0.1` (model-workers.md).
 
 ## Out of scope for the Listen milestone (reserved)
 
-- Speech output (TTS) and full-duplex conversation: later phases (`docs/subsystems/tts-director.md`, `full-duplex.md`).
-
-- Actions and task execution (`mode: "command"`). Later these will go through MCP tools on the device; the host returns a proposed tool call, and the app confirms and runs it.
-- Translate and rewrite modes.
+- Speech output (TTS): the Speak milestone (`docs/subsystems/tts-director.md`).
+- Full-duplex conversation: the Converse milestone (`full-duplex.md`).
+- `mode: "rewrite"` and `mode: "command"` (reserved).
 - User accounts, sync and history on the server.
