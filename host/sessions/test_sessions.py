@@ -87,14 +87,46 @@ def test_health_down(monkeypatch):
 def test_dictate(backend):
     with connect(backend) as c:
         caps = c.get("/v1/capabilities").json()
-        assert caps["contract"] == "0.7" and caps["modes"] == ["transcribe", "translate", "respond"] and caps["audio_formats"] == ["wav", "pcm_s16le", "m4a", "webm", "mp3"]
+        assert caps["contract"] == "0.7" and caps["modes"] == ["transcribe", "polish", "translate", "respond"] and caps["audio_formats"] == ["wav", "pcm_s16le", "m4a", "webm", "mp3"]
         assert caps["listen"]["available"] and not caps["listen"]["speakers"] and caps["speeds"] == ["accurate"]
-        opts = {"dictionary": [{"term": "OpenVoice", "aliases": ["open voice"]}], "language": "en"}
+        opts = {"dictionary": [{"term": "OpenVoice", "aliases": ["open voice"]}], "language": "en", "mode": "transcribe"}
         result = post(c, opts).json()
         assert (result["text"], result["raw"], result["language"], result["mode"]) == ("um hi there", "um hi there", "en", "transcribe")
         assert result["warnings"] == [] and result["models"] == {"asr": "Qwen/Qwen3-ASR-1.7B"}
         assert b"OpenVoice" in backend[1][-1].content  # dictionary terms go to the speech model as hints
         assert post(c).json()["request_id"] != post(c).json()["request_id"]
+
+
+# --- clean-up (polish, the default mode) ---
+
+
+def test_polish_is_the_default_and_sends_the_users_settings(backend):
+    with connect(backend) as c:
+        opts = {"dictionary": [{"term": "OpenVoice", "aliases": ["open voice"]}], "style": "formal",
+                "instructions": "Use British spelling.", "context": {"app_name": "Notes"}}
+        result = post(c, opts).json()
+        assert (result["mode"], result["raw"], result["text"], result["warnings"]) == ("polish", "um hi there", "Hi there.", [])
+        assert result["models"]["llm"] and "polish" in result["timings_ms"]
+        sent = json.loads(backend[1][-1].read())["messages"]
+        assert "verbatim dictation editor" in sent[0]["content"] and sent[0]["content"].endswith("Return it in English.")
+        envelope = json.loads(sent[1]["content"])
+        assert envelope["transcript"] == "um hi there" and envelope["settings"]["style"] == "formal"
+        assert envelope["settings"]["instructions"] == "Use British spelling."
+        assert envelope["settings"]["dictionary"][0]["aliases"] == ["open voice"] and envelope["settings"]["context"]["app_name"] == "Notes"
+        result = post(c, {"instructions": "fail-llm"}).json()
+        assert result["text"] == result["raw"] == "um hi there" and result["warnings"] == ["polish_failed"]
+
+
+def test_an_answer_from_the_clean_up_model_falls_back_to_the_transcript():
+    raw = "Um, what's your major and your hobbies?"
+    def reply(req):
+        if req.url.path.endswith("transcriptions"):
+            return httpx.Response(200, json={"text": raw, "language": "en"})
+        return httpx.Response(200, json={"choices": [{"message": {"content":
+            "My major is artificial intelligence. My hobbies include playing chess, reading, and coding."}}]})
+    with TestClient(create_app(httpx.MockTransport(reply)), base_url="http://127.0.0.1") as c:
+        result = post(c).json()
+    assert result["raw"] == result["text"] == raw and result["warnings"] == ["polish_failed"]
 
 
 def test_speed_switch_picks_the_fast_model(backend, monkeypatch):
@@ -170,6 +202,7 @@ def test_a_separate_translation_model(backend, monkeypatch):
 
 # --- voice answers (respond) ---
 
+
 def test_respond_uses_selected_text_and_reply_language(backend):
     with connect(backend) as c:
         body = post(c, {"mode": "respond", "output_language": "zh", "context": {"selected_text": "See you at 3."}}).json()
@@ -198,6 +231,7 @@ def test_typed_follow_up_sends_the_conversation(backend):
 
 # --- streamed answers over HTTP (?stream=1) ---
 
+
 def events(response):
     """A server-sent-event body as [(event, data)]."""
     return [(lines["event"], json.loads(lines["data"])) for lines in
@@ -220,7 +254,8 @@ def test_streamed_dictation_sends_the_transcript_then_answer_pieces(backend):
 
 def test_streamed_transcription_and_typed_answer(backend):
     with connect(backend) as c:
-        ev = events(c.post("/v1/dictate?stream=1", files={"audio": ("a.wav", wav(b"\1\0" * 1600))}))
+        ev = events(c.post("/v1/dictate?stream=1", files={"audio": ("a.wav", wav(b"\1\0" * 1600))},
+                           data={"options": json.dumps({"mode": "transcribe"})}))
         assert [k for k, _ in ev] == ["transcript", "final"] and ev[-1][1]["text"] == "um hi there"
         ev = events(c.post("/v1/respond?stream=1", json={"text": "Say hi."}))
         assert [k for k, _ in ev] == ["delta", "delta", "final"] and ev[-1][1]["text"] == "Hi there."
@@ -356,17 +391,17 @@ def test_kept_results_are_bounded_and_expire(backend, monkeypatch):
     monkeypatch.setattr(app_module, "KEEP_MAX", 2)
     with connect(backend) as c:
         for key in ("a", "b", "c"):  # "a" is dropped to make room for "c"
-            post(c, {"request_id": key})
+            post(c, {"request_id": key, "mode": "transcribe"})
         calls = len(backend[1])
-        post(c, {"request_id": "c"})
+        post(c, {"request_id": "c", "mode": "transcribe"})
         assert len(backend[1]) == calls  # still kept
-        post(c, {"request_id": "a"})
+        post(c, {"request_id": "a", "mode": "transcribe"})
         assert len(backend[1]) == calls + 1  # recognised again
     monkeypatch.setattr(app_module, "KEEP_SECONDS", 0)
     with connect(backend) as c:
-        post(c, {"request_id": "x"})
+        post(c, {"request_id": "x", "mode": "transcribe"})
         calls = len(backend[1])
-        post(c, {"request_id": "x"})
+        post(c, {"request_id": "x", "mode": "transcribe"})
         assert len(backend[1]) == calls + 1  # expired: recognised again
 
 
@@ -379,7 +414,7 @@ def test_simultaneous_requests_with_one_id_share_one_recognition(backend):
                 transport=httpx.ASGITransport(app), base_url="http://127.0.0.1") as c:
             return await asyncio.gather(*(c.post(
                 "/v1/dictate", files={"audio": ("a.wav", wav(b"\1\0" * 1600))},
-                data={"options": json.dumps({"request_id": "same"})}) for _ in range(3)))
+                data={"options": json.dumps({"request_id": "same", "mode": "transcribe"})}) for _ in range(3)))
     texts = {r.json()["text"] for r in asyncio.run(run())}
     assert texts == {"um hi there"} and len(backend[1]) == 1
 
@@ -402,7 +437,6 @@ def test_session_limit(monkeypatch):
 
 
 @pytest.mark.parametrize("opts,audio,status,code", [
-    ({"mode": "polish"}, b"", 400, "unsupported_option"),  # arrives with the clean-up PR
     ({"mode": "command"}, b"", 400, "unsupported_option"), ({"output_language": "en"}, b"", 400, "unsupported_option"),
     ({"speed": "fast"}, None, 400, "unsupported_option"),  # this host has no fast speech model
     ({"dictionary": [{}]}, b"", 400, "bad_request"), ({}, b"invalid", 415, "bad_audio"),
@@ -462,7 +496,7 @@ def test_compressed_upload(backend):
         ["ffmpeg", "-loglevel", "error", "-i", "pipe:0", "-f", "mp3", "pipe:1"],
         input=wav(b"\0\x40" * 8000), capture_output=True, check=True).stdout
     with connect(backend) as c:
-        assert post(c, data=encoded).json()["text"] == "um hi there"
+        assert post(c, {"mode": "transcribe"}, encoded).json()["text"] == "um hi there"
         assert b"RIFF" in backend[1][0].content  # the speech model always gets WAV
 
 
@@ -532,7 +566,7 @@ def test_noise_words_and_tags_are_removed(raw, kept):
 def test_a_cough_written_as_a_word_is_dropped():
     with TestClient(create_app(heard("Cough.")), base_url="http://127.0.0.1") as c:
         r = post(c).json()
-    assert (r["raw"], r["text"], r["warnings"]) == ("Cough.", "", ["noise_removed"])  # raw keeps what was heard
+    assert (r["raw"], r["text"], r["warnings"]) == ("Cough.", "", ["noise_removed", "polish_skipped_empty"])  # raw keeps what was heard
 
 
 # --- hands-free listening (/v1/listen) ---
@@ -573,7 +607,8 @@ def test_listen_session_transcribes_each_utterance(backend, start_fields):
             events = listen_events(ws, "final")
             kinds = [e["type"] for e in events]
             assert kinds[0] == "speech_start" and "speech_end" in kinds and "transcript" in kinds
-            assert events[-1]["utterance"] == n and events[-1]["result"]["text"] == "um hi there"
+            polished = start_fields.get("options", {}).get("mode") != "transcribe"  # polish is the default
+            assert events[-1]["utterance"] == n and events[-1]["result"]["text"] == ("Hi there." if polished else "um hi there")
         ws.send_json({"type": "stop"})
         assert listen_events(ws, "done")[-1]["type"] == "done"
 
@@ -611,7 +646,7 @@ def test_push_to_talk_keeps_one_utterance_until_stop(backend):
         ends = [e for e in events if e["type"] == "speech_end"]
         assert len(starts) == len(ends) == 1 and starts[0]["start_ms"] == 0
         assert ends[0]["end_ms"] == 2600  # all 2.6 s sent, the last 8 ms included
-        assert [e["result"]["text"] for e in events if e["type"] == "final"] == ["um hi there"]
+        assert [e["result"]["text"] for e in events if e["type"] == "final"] == ["Hi there."]
         assert not any(e["type"] == "speech_dropped" for e in events)
 
 
@@ -743,7 +778,7 @@ def test_listen_level_vad_and_pause_are_chosen_per_session(backend):
         ws.send_json({**START, "vad": {"model": "level", "end_silence_ms": 800}})
         assert ws.receive_json()["type"] == "ready"
         speak(ws, voice=b"\0\x30", seconds_quiet_after=1.0)  # loud square-ish signal, then 1 s of silence
-        assert listen_events(ws, "final")[-1]["result"]["text"] == "um hi there"
+        assert listen_events(ws, "final")[-1]["result"]["text"] == "Hi there."
 
 
 @pytest.mark.parametrize("start,code", [
@@ -751,7 +786,6 @@ def test_listen_level_vad_and_pause_are_chosen_per_session(backend):
     ({**START, "audio": {"encoding": "pcm_s16le", "sample_rate": 44100, "channels": 1}}, "bad_request"),
     ({"type": "stop"}, "bad_request"), ({**START, "speakers": "yes"}, "bad_request"),
     ({**START, "speakers": True}, "unsupported_option"),  # speaker labels arrive later, behind Labs
-    ({**START, "options": {"mode": "polish"}}, "unsupported_option"),  # arrives with the clean-up PR
 ])
 def test_listen_rejects_bad_start(backend, start, code):
     with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
@@ -799,5 +833,5 @@ def test_listen_drops_a_cough(backend):
         speak(ws)
         events = listen_events(ws, "final")
         assert all(e["type"] != "partial" for e in events)  # nothing to show while coughing
-        assert events[-1]["result"]["text"] == "" and events[-1]["result"]["warnings"] == ["noise_removed"]
+        assert events[-1]["result"]["text"] == "" and events[-1]["result"]["warnings"] == ["noise_removed", "polish_skipped_empty"]
         assert events[-1]["result"]["raw"] == "Cough."

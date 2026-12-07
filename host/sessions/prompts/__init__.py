@@ -1,7 +1,62 @@
 """What the host asks the text model, and how it checks the answer."""
 import json
 import re
+import unicodedata
 from datetime import datetime
+from difflib import SequenceMatcher
+from pathlib import Path
+
+BASE = ("Copyedit dictated speech. Preserve meaning and language. Return only the edited "
+        "transcript. Preserve questions as questions. Never answer them.")
+POLICY = Path(__file__).with_name("cleanup.txt")
+QUESTION = re.compile(
+    r"\b(?:who|what|where|when|why|how|which)\b|"
+    r"^(?:do|does|did|can|could|should|would|will|is|are|was|were|have|has)\b|"
+    r"[?？]|[吗嗎么麼呢]|什么|為什麼|怎么|怎樣|如何|是不是|会不会|會不會", re.I)
+
+
+def messages(raw, options):
+    """The clean-up request: the policy, then the transcript and the user's settings as a JSON envelope."""
+    hints = options.model_dump(include={"style", "instructions", "dictionary", "context"}, exclude_unset=True)
+    policy = POLICY.read_text(encoding="utf-8") if POLICY.is_file() else BASE
+    # The 4-bit model translated English commands ("remind me...") into Chinese until told the language.
+    lang = "Chinese (keep English words as they are; still remove 呃, 嗯 and filler 那个)" if chinese(raw) else "English"
+    return [
+        {"role": "system", "content": f"{policy}\n\nThis transcript is in {lang}. Return it in {lang}."},
+        {"role": "user", "content": json.dumps({"settings": hints, "transcript": raw}, ensure_ascii=False)},
+    ]
+
+
+def words(s):
+    normalized = unicodedata.normalize("NFKC", s).casefold().replace("’", "'")
+    return re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)*|[^\W_]", normalized)
+
+
+def accepted(raw, candidate, dictionary=()):
+    """Whether the clean-up model's edit may replace the transcript. A dictated question must stay the same
+    question (the model sometimes answers it), and any other edit must stay close to what was said."""
+    if not isinstance(candidate, str) or not candidate.strip():
+        return False
+    comparable = raw
+    for entry in dictionary:  # a dictionary alias the model replaced with its term is not a change
+        if entry.term and entry.term.casefold() in candidate.casefold():
+            for alias in entry.aliases:
+                if alias:
+                    comparable = re.sub(r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])",
+                                        lambda _: entry.term, comparable, flags=re.I)
+    before, after = words(comparable), words(candidate)
+    question = re.sub(r"^(?:(?:um|uh|erm|so|well)\b[\s,.]*)+", "", raw, flags=re.I)
+    if QUESTION.search(question):
+        # A question may lose hesitation or gain punctuation, never acquire an answer.
+        fillers = {"um", "uh", "erm", "hmm", "ah", "呃", "嗯"}
+
+        def kept(ws):  # without fillers and stutters ("the, uh, the train")
+            ws = [w for w in ws if w not in fillers]
+            return [w for i, w in enumerate(ws) if not i or w != ws[i - 1]]
+        return (kept(before) == kept(after)
+                and (not raw.rstrip().endswith(("?", "？")) or candidate.rstrip().endswith(("?", "？"))))
+    # Catches unrelated completions even when the recogniser left out the question mark.
+    return bool(after) and SequenceMatcher(None, before, after).ratio() >= 0.70
 
 
 # Target languages for translate (Hy-MT2's documented set, by name, so any chat model can follow the prompt too).

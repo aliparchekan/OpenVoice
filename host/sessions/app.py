@@ -19,8 +19,7 @@ from . import prompts, tools, vad as vad_module
 from .noise import without_noise
 from .options import Options, RespondRequest, TranslateRequest, Turn
 
-# Clean-up (polish) arrives with the PRs that follow.
-MODES = ("transcribe", "translate", "respond")
+MODES = ("transcribe", "polish", "translate", "respond")
 
 
 class Fault(Exception):
@@ -77,7 +76,7 @@ def too_long():
 
 
 def options(data):
-    if isinstance(data, dict) and data.get("mode", "transcribe") not in MODES:
+    if isinstance(data, dict) and data.get("mode", "polish") not in MODES:
         raise Fault(400, "unsupported_option", "Unsupported mode.")
     try:
         opts = Options.model_validate(data)
@@ -271,6 +270,20 @@ def create_app(transport=None, vad_factory=None):
         except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
             return None, "translate_failed"
 
+    async def clean(raw, opts):
+        """The clean-up model's edit of `raw`, or None when it fails or the guard rejects it."""
+        try:
+            r = await app.state.client.post(urls["llm"] + "/v1/chat/completions", json={
+                "model": models["llm"], "messages": prompts.messages(raw, opts), "temperature": 0})
+            r.raise_for_status()
+            choice = r.json()["choices"][0]
+            candidate = choice["message"]["content"]
+            if choice.get("finish_reason", "stop") != "stop" or not prompts.accepted(raw, candidate, opts.dictionary):
+                return None
+            return candidate.strip()
+        except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
+            return None
+
     async def respond(raw, opts, emit=None):
         """The answer to the spoken request (or the rewrite of the selected text), calling the built-in tools when it
         needs to. The model is streamed: each piece of the answer goes to `emit("delta", ...)` as it is written.
@@ -336,7 +349,7 @@ def create_app(transport=None, vad_factory=None):
         warnings, extra = [], {}
         raw = heard = ""  # heard: the recognizer output; raw: the same without coughs or sound tags
         language = opts.language
-        timings = dict(decode=decode_ms, asr=0)
+        timings = dict(decode=decode_ms, asr=0, polish=0)
         asr = "asr_fast" if opts.speed == "fast" else "asr"
         used = {"asr": models[asr]}
         if pcm and pcm.count(0) != len(pcm):
@@ -375,6 +388,15 @@ def create_app(transport=None, vad_factory=None):
             if language == "auto":
                 warnings.append("language_uncertain")
         text = raw
+        if opts.mode == "polish" and raw:
+            t = time.monotonic()
+            used["llm"] = models["llm"]
+            text = await clean(raw, opts) or raw
+            if text is raw:
+                warnings.append("polish_failed")  # principle 1: the transcript is still returned
+            timings["polish"] = round((time.monotonic()-t)*1000)
+        elif opts.mode == "polish":
+            warnings.append("polish_skipped_empty")
         if opts.mode == "translate" and raw:
             # The raw transcript is translated, not a cleaned-up one: clean-up first risked answering a dictated
             # question or changing its language. Only clear hesitations go first. `raw` keeps what was said.
