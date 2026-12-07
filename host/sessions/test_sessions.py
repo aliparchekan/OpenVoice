@@ -139,6 +139,38 @@ def test_a_clean_transcript_skips_the_model():
     assert body["text"] == body["raw"] == "See you at three." and body["warnings"] == ["polish_not_needed"]
 
 
+def correction_backend(heard, sent):
+    """The speech model hears `heard`; the clean-up model keeps the correction; translation answers in French."""
+    def serve(req):
+        body = req.read()
+        if req.url.path == "/v1/audio/transcriptions":
+            return httpx.Response(200, json={"text": "language English<asr_text>" + heard})
+        msgs = json.loads(body)["messages"]
+        sent.append(msgs[-1]["content"])
+        if msgs[0]["role"] == "system":  # clean-up
+            return httpx.Response(200, json={"choices": [{"message": {"content": "Book me a meeting at 3 p.m."}}]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Réservez-moi une réunion à 15 h."}}]})
+    return httpx.MockTransport(serve)
+
+
+def test_polish_keeps_only_the_correction():
+    sent = []
+    with TestClient(create_app(correction_backend("Book me a meeting at 2 p.m. No, 3 p.m.", sent)), base_url="http://127.0.0.1") as c:
+        r = post(c).json()
+    assert r["text"] == "Book me a meeting at 3 p.m." and r["raw"] == "Book me a meeting at 2 p.m. No, 3 p.m." and len(sent) == 1
+
+
+def test_translate_applies_a_correction_before_translating():
+    sent = []
+    with TestClient(create_app(correction_backend("Book me a meeting at 2 p.m. No, 3 p.m.", sent)), base_url="http://127.0.0.1") as c:
+        r = post(c, {"mode": "translate", "output_language": "fr"}).json()
+        assert r["text"] == "Réservez-moi une réunion à 15 h." and sent[-1].endswith(":Book me a meeting at 3 p.m.")
+        assert r["raw"] == "Book me a meeting at 2 p.m. No, 3 p.m." and set(r["models"]) == {"asr", "llm", "mt"}
+        sent.clear()
+        post(c, {"mode": "translate", "output_language": "fr", "clean_up": False})
+    assert len(sent) == 1 and "2 p.m. No, 3 p.m." in sent[0]  # clean_up off: translated as spoken, no extra call
+
+
 def test_speed_switch_picks_the_fast_model(backend, monkeypatch):
     monkeypatch.setenv("OPENVOICE_ASR_FAST_URL", "http://fast")
     with connect(backend) as c:
