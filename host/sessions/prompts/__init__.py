@@ -15,6 +15,37 @@ QUESTION = re.compile(
     r"[?？]|[吗嗎么麼呢]|什么|為什麼|怎么|怎樣|如何|是不是|会不会|會不會", re.I)
 
 
+# Fillers and stutters the clean-up model removes. The speech model already punctuates and capitalises, so an
+# utterance with none of these is returned as recognised and the model is skipped (about 190 ms saved).
+DISFLUENCY = re.compile(
+    r"\b(?:um+|uh+|ah+|erm+|hmm+|you know|i mean)\b|[呃嗯额唉诶欸]|那个|就是说|(?:^|[，,。])\s*就是"
+    r"|\b(\w+(?:\W+\w+){0,2})\W+\1\b"  # repeated 1-3 words: "I I", "I don't, I don't"
+    r"|([\u4e00-\u9fff]{1,3})\2"            # repeated Han run: 专业专业, 的的 (also 谢谢: polish just runs)
+    r"|([\u4e00-\u9fff]{2,4})[，,]\s*\3",    # repeated across a comma: 我这个，我这个
+    re.I)
+
+
+# Words a spoken self-correction may use ("2 p.m. No, 3 p.m.", "John, I mean Jake", "七点，不对，八点"), anywhere and with or
+# without punctuation: live recognition often drops it. A look-alike ("there's no milk") only costs one clean-up
+# call (~0.2 s); the model leaves it as it is.
+CORRECTION = re.compile(r"\b(?:no|nope|not|sorry|actually|wait|i mean|rather|make it|make that|scratch that|change that|instead)\b"
+                        r"|不对|不是|哦不|噢不|啊不|说错|我是说|我的意思是|改成|应该是|更正|不[，,、 ]", re.I)
+
+
+def corrected(raw):
+    return bool(CORRECTION.search(raw))
+
+
+def needs_polish(raw, options):
+    """False when the clean-up model would only copy the transcript."""
+    if options.style != "neutral" or options.instructions:
+        return True
+    lowered = raw.casefold()
+    if any(a and a.casefold() in lowered for e in options.dictionary for a in e.aliases):
+        return True
+    return bool(DISFLUENCY.search(raw)) or corrected(raw)
+
+
 def messages(raw, options):
     """The clean-up request: the policy, then the transcript and the user's settings as a JSON envelope."""
     hints = options.model_dump(include={"style", "instructions", "dictionary", "context"}, exclude_unset=True)
