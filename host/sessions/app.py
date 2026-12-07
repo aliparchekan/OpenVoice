@@ -15,7 +15,7 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 
 from .. import router
-from . import prompts, vad as vad_module
+from . import prompts, tools, vad as vad_module
 from .noise import without_noise
 from .options import Options, RespondRequest, TranslateRequest, Turn
 
@@ -118,6 +118,8 @@ def create_app(transport=None, vad_factory=None):
     routes = router.load()
     urls = {k: r.url for k, r in routes.items()}
     models = {k: r.model for k, r in routes.items()}
+    # Respond-mode lookups send their query off the device: opt-in only (Local First, AGENTS.md).
+    tools_on = os.getenv("OPENVOICE_TOOLS") == "1"
     limit = int(os.getenv("OPENVOICE_MAX_AUDIO_SECONDS", "600"))
     capacity = int(os.getenv("OPENVOICE_MAX_SESSIONS", "4"))
     if min(limit, capacity) < 1:
@@ -194,7 +196,7 @@ def create_app(transport=None, vad_factory=None):
                     listen=dict(available=vad_module.MODEL.is_file(), vad="silero", vad_models=["silero", "level", "off"],
                                 speakers=False, speaker_model=None),
                     speeds=["accurate", "fast"] if "asr_fast" in urls else ["accurate"], languages=["auto", "en", "zh"],
-                    output_languages=sorted(prompts.LANGUAGES),
+                    output_languages=sorted(prompts.LANGUAGES), tools=dict(enabled=tools_on, mcp=[]),
                     max_audio_seconds=limit, max_dictionary_terms=500,
                     audio_formats=["wav", "pcm_s16le", "m4a", "webm", "mp3"])
 
@@ -214,32 +216,68 @@ def create_app(transport=None, vad_factory=None):
             return None, "translate_failed"
 
     async def respond(raw, opts, emit=None):
-        """The answer to the spoken request (or the rewrite of the selected text); None when the model fails.
-        The model is streamed: each piece of the answer goes to `emit("delta", ...)` as it is written."""
-        text, shown = "", 0
+        """The answer to the spoken request (or the rewrite of the selected text), calling the built-in tools when it
+        needs to. The model is streamed: each piece of the answer goes to `emit("delta", ...)` as it is written.
+        Returns (the answer, or None when the model fails; the tool calls made)."""
+        emit = emit or (lambda kind, data: asyncio.sleep(0))
+        specs = tools.SPECS if tools_on else []
+        offered = {t["function"]["name"] for t in specs}
+        messages, calls = prompts.respond(raw, opts), []
         try:
-            async with app.state.client.stream("POST", urls["llm"] + "/v1/chat/completions", json={
-                    "model": models["llm"], "messages": prompts.respond(raw, opts), "temperature": 0,
-                    "max_tokens": 400, "stream": True}) as r:
-                r.raise_for_status()
-                async for line in r.aiter_lines():
-                    if not line.startswith("data: ") or line == "data: [DONE]":
+            for turn in range(3):  # at most two tool rounds, then a final answer without tools
+                text, shown, pending, last = "", 0, {}, turn == 2
+                async with app.state.client.stream("POST", urls["llm"] + "/v1/chat/completions", json={
+                        "model": models["llm"], "messages": messages, "temperature": 0, "max_tokens": 400,
+                        "stream": True, **({"tools": specs} if specs and not last else {})}) as r:
+                    r.raise_for_status()
+                    async for line in r.aiter_lines():
+                        if not line.startswith("data: ") or line == "data: [DONE]":
+                            continue
+                        delta = json.loads(line[6:])["choices"][0].get("delta") or {}
+                        if delta.get("content"):
+                            # shortcut: drops Markdown bold the model still emits sometimes; a "*" split across pieces can slip through.
+                            text += delta["content"].replace("**", "")
+                            if text.strip() and len(text) > shown:  # hold back leading whitespace a tool call might follow
+                                await emit("delta", dict(text=text[shown:]))
+                                shown = len(text)
+                        for part in delta.get("tool_calls") or []:
+                            call = pending.setdefault(part.get("index", 0), dict(id="", name="", arguments=""))
+                            call["id"] = part.get("id") or call["id"]
+                            call["name"] += (part.get("function") or {}).get("name") or ""
+                            call["arguments"] += (part.get("function") or {}).get("arguments") or ""
+                if last:
+                    pending = {}
+                written = not last and not pending and prompts.text_call(
+                    text, {t["function"]["name"]: t["function"]["parameters"] for t in specs})
+                if written:
+                    pending, text = {0: dict(id="call-from-text", name=written[0], arguments=json.dumps(written[1]))}, ""
+                if not pending:
+                    return prompts.tidy(text) or None, calls  # the deltas were a preview; this is the text to insert
+                messages.append({"role": "assistant", "content": text, "tool_calls": [
+                    {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
+                    for c in pending.values()]})
+                for c in pending.values():
+                    try:
+                        args = json.loads(c["arguments"] or "{}")
+                    except ValueError:
+                        args = {}
+                    if c["name"] not in offered:  # e.g. get_weather written by the model with OPENVOICE_TOOLS unset
+                        messages.append({"role": "tool", "tool_call_id": c["id"],
+                                         "content": f"There is no {c['name']} tool. Answer without it."})
                         continue
-                    piece = (json.loads(line[6:])["choices"][0].get("delta") or {}).get("content")
-                    if piece:
-                        # shortcut: drops Markdown bold the model still emits sometimes; a "*" split across pieces can slip through.
-                        text += piece.replace("**", "")
-                        if emit and text.strip() and len(text) > shown:  # no event for leading whitespace alone
-                            await emit("delta", dict(text=text[shown:]))
-                            shown = len(text)
+                    await emit("tool", dict(name=c["name"], arguments=args))
+                    t = time.monotonic()
+                    result = await tools.run(app.state.client, c["name"], args)
+                    calls.append(dict(name=c["name"], arguments=args, ms=round((time.monotonic()-t)*1000)))
+                    messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
         except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
-            return None
-        return prompts.tidy(text) or None  # the deltas were a preview; this is the text to insert
+            pass
+        return None, calls
 
     async def process(opts, pcm, start, decode_ms, emit=None):
         if opts.speed == "fast" and "asr_fast" not in urls:
             raise Fault(400, "unsupported_option", "This host has no fast speech model.")
-        warnings = []
+        warnings, extra = [], {}
         raw, language = "", opts.language
         timings = dict(decode=decode_ms, asr=0)
         asr = "asr_fast" if opts.speed == "fast" else "asr"
@@ -294,14 +332,14 @@ def create_app(transport=None, vad_factory=None):
         if opts.mode == "respond" and raw:
             t = time.monotonic()
             used["llm"] = models["llm"]
-            text = await respond(raw, opts, emit)
+            text, extra["tool_calls"] = await respond(raw, opts, emit)
             if text is None:
                 text = ""
                 warnings.append("respond_failed")
             timings["respond"] = round((time.monotonic()-t)*1000)
         timings["total"] = round((time.monotonic()-start)*1000)
         return dict(request_id=opts.request_id, mode=opts.mode, raw=raw, text=text, language=language,
-                    warnings=warnings, timings_ms=timings, models=used)
+                    warnings=warnings, timings_ms=timings, models=used, **extra)
 
     def keep(key, result):
         cache[key] = result
@@ -385,9 +423,9 @@ def create_app(transport=None, vad_factory=None):
 
         async def work(emit=None):
             start = time.monotonic()
-            text = await respond(req.text, opts, emit)
+            text, calls = await respond(req.text, opts, emit)
             return dict(request_id=opts.request_id, mode="respond", raw=req.text, text=text or "",
-                        warnings=[] if text else ["respond_failed"],
+                        warnings=[] if text else ["respond_failed"], tool_calls=calls,
                         timings_ms=dict(respond=round((time.monotonic()-start)*1000)), models=dict(llm=models["llm"]))
         if stream:
             return sse(work)
