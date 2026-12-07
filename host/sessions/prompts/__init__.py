@@ -258,6 +258,26 @@ def respond(raw, options, actions=False):
     return [{"role": "system", "content": system}, *history, {"role": "user", "content": user}]
 
 
+YES = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "please do", "yes please",
+       "好", "好的", "是", "是的", "可以", "对", "行", "确认", "确定"}  # not 嗯: usually a hesitation, not consent
+AFFIRM = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "alright", "confirm", "go", "ahead", "do", "it", "please",
+          "thanks", "thank", "you"}
+NEGATION = re.compile(r"\b(?:no|nope|not|don't|dont|cancel|stop|never|wait)\b|不|别|取消|算了")
+
+
+def yes_or_no(heard):
+    """A spoken answer to "confirm this action?": True, False, or None when it is something else (the action is
+    then declined and the utterance handled as a new request). Any negation wins: "okay no, cancel that" is a no."""
+    t = re.sub(r"[^\w\s']", "", heard.casefold()).strip()
+    t = re.sub(r"^(?:um|uh|呃)\s*", "", t)
+    if NEGATION.search(t):
+        return False if len(t) <= 30 else None
+    words = set(t.split())
+    if t in YES or (words <= AFFIRM and words & {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "alright"}):
+        return True
+    return None
+
+
 def text_call(text, tools):
     """A tool call the model wrote as text instead of calling it: name{json}, name("value") or name(key="value").
     tools: name -> JSON schema. Returns (name, arguments) or None. The 4B text model does this for some requests."""

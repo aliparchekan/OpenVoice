@@ -553,6 +553,105 @@ def test_mcp_action_is_not_run_without_confirmation():
     assert mcp.ran == [] and body["tool_calls"][0]["approved"] is False and "confirmation" in body["text"]
 
 
+def test_mcp_action_waits_for_confirmation():
+    mcp = FakeMCP()
+    with TestClient(create_app(mcp_backend("open_url"), mcp=mcp), base_url="http://127.0.0.1") as c:
+        ev = []
+        with c.stream("POST", "/v1/respond?stream=1", json={"text": "open example.com"}) as r:
+            for line in r.iter_lines():
+                if line.startswith("data: "):
+                    ev.append(json.loads(line[6:]))
+                    if "label" in ev[-1]:  # the confirm event: nothing ran yet
+                        assert mcp.ran == [] and ev[-1]["label"] == "mac: open_url" and ev[-1]["timeout_s"] == 60
+                        assert c.post("/v1/confirm", json={"id": ev[-1]["id"], "approve": True}).status_code == 200
+        assert c.post("/v1/confirm", json={"id": "gone", "approve": True}).status_code == 404
+        assert c.post("/v1/confirm", json={"id": "gone", "approve": "yes"}).status_code == 400
+    assert mcp.ran == [("open_url", {"url": "https://example.com"})]
+    assert ev[-1]["text"] == "Result: Opened." and ev[-1]["tool_calls"][0]["approved"] is True
+
+
+def listen_respond(ws):
+    ws.send_json({**START, "options": {"mode": "respond"}, "vad": {"partials": False}})
+    assert ws.receive_json()["type"] == "ready"
+
+
+def test_listen_session_takes_a_spoken_yes():
+    mcp = FakeMCP()
+    app = create_app(mcp_backend("open_url", asr=("open example.com", "yes please")), vad_factory=FakeVAD, mcp=mcp)
+    with TestClient(app, base_url="http://127.0.0.1") as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        listen_respond(ws)
+        speak(ws)
+        assert listen_events(ws, "confirm")[-1]["name"] == "open_url" and mcp.ran == []
+        speak(ws)
+        got = listen_events(ws, "final")
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    assert {"type": "transcript", "utterance": 2, "raw": "yes please", "answer": "yes"} in got
+    assert mcp.ran and got[-1]["utterance"] == 1 and got[-1]["result"]["text"] == "Result: Opened."
+
+
+def test_a_late_spoken_yes_answers_only_the_action_it_followed():
+    import asyncio
+    import threading
+    release, calls = threading.Event(), []
+    mcp = FakeMCP()
+
+    async def serve(req):
+        body = req.read()
+        if req.url.path == "/v1/audio/transcriptions":
+            calls.append(1)
+            if len(calls) == 2:  # the "yes" after action A: its recognition is slow
+                while not release.is_set():
+                    await asyncio.sleep(0.01)
+                return httpx.Response(200, json={"text": "language English<asr_text>yes"})
+            return httpx.Response(200, json={"text": "language English<asr_text>open example.com"})
+        msgs = json.loads(body)["messages"]
+        if msgs[-1]["role"] == "user":
+            return sse_chat(tool_calls=[{"id": "c1", "function": {"name": "open_url", "arguments": "{\"url\": \"https://example.com\"}"}}])
+        return sse_chat("Result: " + msgs[-1]["content"])
+    app = create_app(httpx.MockTransport(serve), vad_factory=FakeVAD, mcp=mcp)
+    with TestClient(app, base_url="http://127.0.0.1") as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        listen_respond(ws)
+        speak(ws)
+        first = listen_events(ws, "confirm")[-1]["id"]  # action A
+        speak(ws)  # "yes", still being recognised ...
+        listen_events(ws, "speech_end")
+        ws.send_json({"type": "confirm", "id": first, "approve": False})  # ... when A is declined
+        listen_events(ws, "final")
+        speak(ws)
+        second = listen_events(ws, "confirm")[-1]["id"]  # action B is now waiting
+        release.set()
+        listen_events(ws, "transcript")  # the late "yes"
+        assert second != first and mcp.ran == []  # it did not answer B
+        ws.send_json({"type": "confirm", "id": second, "approve": False})
+        listen_events(ws, "final")
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    assert mcp.ran == []
+
+
+def test_listen_session_declines_by_message():
+    mcp = FakeMCP()
+    app = create_app(mcp_backend("open_url"), vad_factory=FakeVAD, mcp=mcp)
+    with TestClient(app, base_url="http://127.0.0.1") as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        listen_respond(ws)
+        speak(ws)
+        ws.send_json({"type": "confirm", "id": listen_events(ws, "confirm")[-1]["id"], "approve": False})
+        final = listen_events(ws, "final")[-1]["result"]
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    assert mcp.ran == [] and final["tool_calls"][0]["approved"] is False and "declined" in final["text"]
+
+
+@pytest.mark.parametrize("heard,answer", [("Yes.", True), ("Yeah, go ahead", True), ("好的。", True), ("um okay", True),
+    ("No.", False), ("Cancel that", False), ("算了", False), ("What's the weather tomorrow?", None), ("", None),
+    ("Okay no, cancel that", False), ("yes, don't", False), ("好的，不要了", False), ("嗯", None), ("嗯。", None),
+    ("okay what time is it", None)])
+def test_yes_or_no(heard, answer):
+    from .prompts import yes_or_no
+    assert yes_or_no(heard) is answer
+
+
 def test_mcp_clash_is_checked_on_the_model_facing_name():
     m = MCPTools()
     m.add("a", "open_url", "", None, None, confirm=True)
