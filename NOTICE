@@ -7,3 +7,25 @@ Third-party material in this repository is listed below, each entry added by the
 Silero VAD (host/sessions/models/silero_vad_16k_op15.onnx), bundled
   snakers4/silero-vad, commit 446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4, MIT License
   (host/sessions/models/LICENSE-silero-vad). Provenance and SHA-256: host/sessions/models/README.md.
+
+Clean-up prompt (host/sessions/prompts/cleanup.txt), adapted
+  The editing rules come from VoxtNew's internal/compose/templates/en/cleanup.txt, Copyright 2026 ActNow
+  (https://actnow.dev) and the SGLang-Omni Team, Apache License 2.0 (host/sessions/prompts/LICENSE-cleanup-prompt).
+  Source: https://github.com/sgl-project/sglang-omni/blob/f494d63a5d2651e25454d67ba7f402039c5e8cfa/Voxt/internal/compose/templates/en/cleanup.txt
+  Upstream notices: https://github.com/sgl-project/sglang-omni/blob/f494d63a5d2651e25454d67ba7f402039c5e8cfa/Voxt/NOTICE
+  OpenVoice rewrote the instructions for a JSON transcript envelope, added bilingual examples and specified how
+  to handle dictated questions and commands.
+  The attribution notices from that NOTICE file that pertain to this prompt, copied unchanged (its other
+  entries cover icons, libraries and data that OpenVoice does not include):
+
+    VoxtNew
+    Copyright 2026 ActNow (https://actnow.dev) and the SGLang-Omni Team. Licensed under the Apache License 2.0
+    (LICENSE).
+
+    VoxtNew derives from Auralink (https://github.com/hehehai/Auralink) at
+    commit 748cf55, by the same author, who licenses that code for VoxtNew
+    under the Apache License 2.0: almost all of VoxtNew's Go code, the Swift
+    helper, its tests and its documentation started there, and were renamed
+    and stripped of Auralink's remote services (docs/architecture.md, §5);
+    its remote language models (the OpenAI-compatible transport, the services'
+    presets and the Keychain code) came back in 2.1.

@@ -3,7 +3,7 @@ from datetime import datetime
 import pytest
 
 from ..options import Options, Turn
-from . import chinese, respond, text_call, tidy, unfill
+from . import accepted, chinese, respond, text_call, tidy, unfill
 
 
 @pytest.mark.parametrize("raw, clean", [
@@ -59,3 +59,28 @@ URL = {"open_url": {"type": "object", "properties": {"url": {"type": "string"}}}
 ])
 def test_text_call(text, call):
     assert text_call(text, URL) == call
+
+
+def test_a_recorded_answer_is_rejected():
+    # Recorded on an M1 Max: the clean-up model answered a dictated question instead of copying it.
+    raw = "What's your major and your hobbies?"
+    assert accepted(raw, raw)
+    assert not accepted(raw, "My major is artificial intelligence. My hobbies include playing chess, reading, and coding.")
+
+
+@pytest.mark.parametrize("raw,clean,answer", [
+    ("um can you check the build", "Can you check the build?", "Yes, I can check the build."),
+    ("你明天去吗", "你明天去吗？", "我明天去。"),
+    ("你会去 gym 吗？", "你会去 gym 吗？", "你会去 gym 吗？我会。"),
+    ("What's your major?", "What's your major?", "What's your major? I study math."),
+])
+def test_questions_remain_dictation(raw, clean, answer):
+    assert accepted(raw, clean)
+    assert not accepted(raw, answer)
+
+
+def test_an_alias_replaced_by_its_term_is_not_a_change():
+    from ..options import Term
+    terms = [Term(term="OpenVoice", aliases=["open voice"])]
+    assert accepted("what is open voice", "What is OpenVoice?", terms)
+    assert not accepted("what is open voice", "What is OpenVoice?")
