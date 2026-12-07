@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException
 
 from .. import router
 from . import vad as vad_module
+from .noise import without_noise
 from .options import Options
 
 # Transcription only for now; clean-up, translation and answers arrive with the PRs that follow.
@@ -225,6 +226,9 @@ def create_app(transport=None, vad_factory=None):
             except (httpx.HTTPStatusError, ValueError, KeyError, TypeError):
                 raise Fault(502, "asr_failed", "Recognizer returned an invalid response.") from None
             timings["asr"] = round((time.monotonic()-t)*1000)
+            heard, raw = raw, without_noise(raw)
+            if raw != heard:
+                warnings.append("noise_removed")  # a cough or sneeze written as a word, or only hesitation
             if emit:
                 await emit("transcript", dict(raw=raw, language=language))
             if language == "auto":

@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from .app import create_app, wav
+from .noise import without_noise
 
 START = {"type": "start", "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}}
 
@@ -31,6 +32,11 @@ def backend(monkeypatch):
             return httpx.Response(500)
         return httpx.Response(200, json={"text": "language English<asr_text>um hi there"})
     return httpx.MockTransport(serve), calls
+
+
+def heard(text):
+    """A speech model that hears `text`."""
+    return httpx.MockTransport(lambda req: httpx.Response(200, json={"text": "language English<asr_text>" + text}))
 
 
 def connect(backend):
@@ -174,6 +180,34 @@ def test_other_origins_work_with_the_token(backend, monkeypatch):
     monkeypatch.setenv("OPENVOICE_TOKEN", "test")
     with connect(backend) as c:
         assert c.get("/v1/health", headers={"origin": "tauri://localhost", "Authorization": "Bearer test"}).status_code == 200
+
+
+# --- coughs and sneezes written as words ---
+
+@pytest.mark.parametrize("raw,kept", [
+    ("Cough.", ""), ("Cough, cough.", ""), ("咳嗽", ""), ("Sneeze!", ""),
+    ("Cough. Book me a meeting at 3pm.", "Book me a meeting at 3pm."),
+    ("Book a room. Cough.", "Book a room."),
+    ("(coughs) Can you hear me?", "Can you hear me?"),
+    ("Ahem, so as I was saying", "So as I was saying"),
+    ("咳咳。帮我订个会议室。", "帮我订个会议室。"),
+    # a cough heard as a word, and utterances that are only hesitation (from the app's history, 7 Dec)
+    ("Calf.", ""), ("Cuff.", ""), ("Coff.", ""), ("嗯。", ""), ("呃。", ""), ("嗯嗯嗯嗯。", ""), ("Um, uh.", ""),
+    ("Cough, um.", ""), ("Book a room, cough.", "Book a room."), ("I want a calf.", "I want a calf."),
+    # hesitation inside a sentence stays in raw; clean-up removes it from text
+    ("嗯，帮我订个会议室。", "嗯，帮我订个会议室。"), ("Um, what's your major?", "Um, what's your major?"),
+    # the word itself, said in a sentence, stays
+    ("I have a cough.", "I have a cough."), ("我咳嗽了三天。", "我咳嗽了三天。"), ("Sneezing season is here.", "Sneezing season is here."),
+    ("Can you (please) hear me", "Can you (please) hear me"),
+])
+def test_noise_words_and_tags_are_removed(raw, kept):
+    assert without_noise(raw) == kept
+
+
+def test_a_cough_written_as_a_word_is_dropped():
+    with TestClient(create_app(heard("Cough.")), base_url="http://127.0.0.1") as c:
+        r = post(c).json()
+    assert (r["raw"], r["text"], r["warnings"]) == ("", "", ["noise_removed"])
 
 
 # --- hands-free listening (/v1/listen) ---
@@ -327,3 +361,13 @@ def test_listen_token_in_the_query(backend, monkeypatch):
         with c.websocket_connect("/v1/listen?token=test") as ws:  # browsers cannot set headers on a WebSocket
             ws.send_json(START)
             assert ws.receive_json()["type"] == "ready"
+
+
+def test_listen_drops_a_cough(backend):
+    with listening(heard("Cough.")) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json(START)
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws)
+        events = listen_events(ws, "final")
+        assert all(e["type"] != "partial" for e in events)  # nothing to show while coughing
+        assert events[-1]["result"]["text"] == "" and events[-1]["result"]["warnings"] == ["noise_removed"]
