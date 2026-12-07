@@ -3,7 +3,7 @@ from datetime import datetime
 import pytest
 
 from ..options import Options, Term, Turn
-from . import accepted, chinese, needs_polish, respond, text_call, tidy, unfill
+from . import accepted, chinese, corrected, needs_polish, respond, text_call, tidy, unfill
 
 
 @pytest.mark.parametrize("raw, clean", [
@@ -98,3 +98,39 @@ def test_the_gate_skips_clean_text_unless_asked_for_more():
     assert not needs_polish("我想做 robotics 相关的事情。", Options())
     assert needs_polish("clean text", Options(style="formal")) and needs_polish("clean text", Options(instructions="Bullets."))
     assert needs_polish("call open voice now", Options(dictionary=[Term(term="OpenVoice", aliases=["open voice"])]))
+
+
+@pytest.mark.parametrize("raw,cue", [
+    ("Book me a meeting at 2 p.m. No, 3 p.m.", True), ("book me a meeting at 2pm no 3pm", True),
+    ("Book me a meeting at 2 p.m., no wait, 3 p.m.", True), ("Book me a meeting at 2 p.m. Make it 3 p.m.", True),
+    ("Book me a meeting at 2 p.m., or rather 3 p.m.", True), ("Send the report to John. Sorry, I mean Jake.", True),
+    ("能，呃，我想要买一张明天晚上七点钟的电影票。哎呀，不对，不对，明天晚上八点钟。", True), ("帮我定两点的会，哦不，三点。", True),
+    ("帮我定两点的会，不是，三点。", True), ("把这个报告发给王总我说错了是发给刘总", True), ("帮我订明天下午两点的会 不对 三点", True),
+    ("There's no milk left.", True),  # a look-alike: the model sees it and keeps it as it is
+    ("Please send the report to Jake.", False), ("我想买一张明天晚上八点的电影票。", False)])
+def test_self_correction_cue(raw, cue):
+    assert corrected(raw) is cue
+
+
+@pytest.mark.parametrize("raw,edit,ok", [
+    ("能，呃，我想要买一张明天晚上七点钟的电影票。哎呀，不对，不对，不对，不对，明天晚上八点钟，对，八点钟。",
+     "能，我想要买一张明天晚上八点钟的电影票。", True),  # removing a lot is fine when nothing is added
+    ("Can you book me a meeting with the design team tomorrow afternoon at 2pm no 3pm in the big conference room",
+     "Can you book me a meeting with the design team tomorrow afternoon at 3 p.m. in the big conference room?", True),
+    ("Set a timer for 10 minutes. No, 15.", "Set a timer for 15 minutes.", True),
+    ("Book me a meeting on Monday at 2 p.m. No, Tuesday.", "Book me a meeting on Tuesday at 2 p.m.", True),
+    ("Can we move the call to Friday? No. Thursday?", "Can we move the call to Thursday?", True),
+    ("Can we move the call to Friday? No. Thursday?", "Yes, Thursday works for me.", False),  # an answer
+    ("Why is the build not passing?", "Because a test is failing.", False),
+    ("Book me a meeting at 2 p.m. No, 3 p.m.", "3 p.m.", False),  # too much gone
+    ("帮我定两点的会，不对，三点。", "Book a meeting at three.", False),  # translated
+    ("Do not delete the file. Sorry, the folder.", "Delete the folder.", False),  # a lost "not" flips the meaning
+    ("Do not delete the file. Sorry, the folder.", "Do not delete the folder.", True),
+    ("我不想七点去，不对，八点。", "我八点去。", False),
+    ("I'd like the 2 p.m. slot, not the 3 p.m. one, because of the doctor.", "I'd like the 3 p.m. slot, because of the doctor.", False),
+    ("Sorry I'm late, the train was delayed again this morning.", "I'm late, the train was delayed again this morning.", False),
+    ("I finished the report. Actually, it was easier than I expected.", "I finished the report. It was easier than I expected.", False),
+    ("Um, sorry I'm late, the train was delayed.", "Sorry I'm late, the train was delayed.", True),  # only the filler went
+    ("I mean, the results are, um, honestly not great.", "The results are honestly not great.", True)])  # "I mean" as filler
+def test_guard_lets_a_correction_delete_but_not_add(raw, edit, ok):
+    assert accepted(raw, edit) is ok
