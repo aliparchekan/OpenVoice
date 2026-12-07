@@ -14,4 +14,4 @@ One request = one voice session: capture (on the client) → recognize → clean
 
 - **Limits:** `OPENVOICE_MAX_SESSIONS` concurrent sessions (429 above it), and the audio length cap. Results are kept 10 minutes by `request_id`, so a client can retry safely after a dropped connection.
 - **Respond mode:** the LLM answers the request. With `context.selected_text` it works on that text (rewrite, reply, explain). The answer is streamed. Tools (`host/sessions/tools.py`: weather, Wikipedia) are offered only with `OPENVOICE_TOOLS=1`, because their queries leave the device. Answers are plain text, since they are typed into other apps.
-- **Interrupt:** a client cancels by closing the stream. `/v1/dictate/stream` (WebSocket) also accepts `{"type": "cancel"}`.
+- **Interrupt:** a client cancels by closing the connection (the HTTP stream or the `/v1/listen` WebSocket). Nothing is kept.
