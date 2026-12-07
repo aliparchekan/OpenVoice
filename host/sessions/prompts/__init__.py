@@ -41,3 +41,46 @@ def unfill(text):
 def translated(source, candidate):
     """Reject empty or runaway output; translation length varies too much across scripts for a tighter check."""
     return isinstance(candidate, str) and bool(candidate.strip()) and len(candidate) <= 4 * len(source) + 40
+
+
+def chinese(s):
+    """Chinese, possibly with English words mixed in: at least as many Han characters as Latin words."""
+    han = sum("\u4e00" <= c <= "\u9fff" for c in s)
+    return han > 0 and han >= len(re.findall(r"[A-Za-z]+", s))
+
+
+RESPOND = ("You are OpenVoice, a voice assistant on the user's computer. The user spoke a request; you get its "
+           "transcript, and sometimes text they selected. With selected text, the request is about that text "
+           "(rewrite, shorten, explain, reply to it, translate it). Otherwise answer the question or write what "
+           "they asked for. "
+           "Output only the final text to show or insert: no preamble (never start with Sure, Here is, 当然 or 以下是) and no quotes. Plain text only, because it is "
+           "typed into other apps: never use asterisks, bold, headings or bullet symbols; write lists as lines "
+           "starting with 1. 2. 3. Be concise.")
+
+
+# An intro line the model adds before a drafted message ("当然可以，以下是回复：", "Sure, here's a reply:"). The prompt
+# alone did not stop it (eval r11), and a few-shot example made the model copy the example, so it is removed here.
+INTRO = re.compile(r"^(?:当然|好的|可以|没问题|以下是|下面是|sure|certainly|of course|here(?:'s| is| are))[^\n]{0,60}[:：]\s*\n+", re.I)
+
+
+def tidy(answer):
+    """The answer to insert: no intro line, no quotes around the drafted text, no Markdown line-break spaces."""
+    text = re.sub(r"[ \t]+\n", "\n", answer).strip()
+    body = INTRO.sub("", text, count=1)
+    if body != text and len(body) > 2 and body[0] + body[-1] in ('""', "“”", "「」"):
+        body = body[1:-1].strip()
+    return body or text
+
+
+def respond(raw, options):
+    """Messages for respond mode: answer the request, or rewrite the selected text."""
+    system = RESPOND
+    if options.output_language:
+        system += f" Write the answer in {LANGUAGES[options.output_language]}."
+    else:
+        # Mixed Chinese-English requests got English answers (eval r11), so the default is decided here.
+        spoken = "Chinese" if chinese(raw) else "the language they spoke"
+        system += f" Answer in the language the user asks for, otherwise in {spoken}."
+    user = raw if not options.context.selected_text else f"Request: {raw}\n\nSelected text:\n{options.context.selected_text}"
+    history = [{"role": t.role, "content": t.content} for t in options.history]
+    return [{"role": "system", "content": system}, *history, {"role": "user", "content": user}]

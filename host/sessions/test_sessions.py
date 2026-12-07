@@ -28,6 +28,8 @@ def backend(monkeypatch):
         if req.url.path == "/v1/chat/completions":
             if b"fail-llm" in body:
                 return httpx.Response(200, json={"choices": []})
+            if json.loads(body).get("stream"):
+                return sse_chat("Hi there.")
             return httpx.Response(200, json={"choices": [{"message": {"content": "Hi there."}}]})
         assert req.url.path == "/v1/audio/transcriptions"
         if b"offline" in body:
@@ -36,6 +38,14 @@ def backend(monkeypatch):
             return httpx.Response(500)
         return httpx.Response(200, json={"text": "language English<asr_text>um hi there"})
     return httpx.MockTransport(serve), calls
+
+
+def sse_chat(content="", finish="stop"):
+    """A streamed chat completion as vLLM sends it: the content in pieces, the finish reason, then [DONE]."""
+    pieces = [w + " " for w in content.split(" ")[:-1]] + content.split(" ")[-1:] if content else []
+    chunks = [{"choices": [{"delta": {"content": p}}]} for p in pieces] + [{"choices": [{"delta": {}, "finish_reason": finish}]}]
+    body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+    return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
 
 
 def heard(text):
@@ -76,7 +86,7 @@ def test_health_down(monkeypatch):
 def test_dictate(backend):
     with connect(backend) as c:
         caps = c.get("/v1/capabilities").json()
-        assert caps["contract"] == "0.7" and caps["modes"] == ["transcribe", "translate"] and caps["audio_formats"] == ["wav", "pcm_s16le", "m4a", "webm", "mp3"]
+        assert caps["contract"] == "0.7" and caps["modes"] == ["transcribe", "translate", "respond"] and caps["audio_formats"] == ["wav", "pcm_s16le", "m4a", "webm", "mp3"]
         assert caps["listen"]["available"] and not caps["listen"]["speakers"] and caps["speeds"] == ["accurate"]
         opts = {"dictionary": [{"term": "OpenVoice", "aliases": ["open voice"]}], "language": "en"}
         result = post(c, opts).json()
@@ -189,6 +199,51 @@ def test_a_separate_translation_model(backend, monkeypatch):
         assert list(c.get("/v1/health").json()["backends"]) == ["asr", "llm", "mt"]
         assert post(c, {"mode": "translate", "output_language": "en"}).json()["models"]["mt"] == "Hy-MT"
     assert backend[1][-1].url.host == "mt"
+
+
+# --- voice answers (respond) ---
+
+def test_respond_uses_selected_text_and_reply_language(backend):
+    with connect(backend) as c:
+        body = post(c, {"mode": "respond", "output_language": "zh", "context": {"selected_text": "See you at 3."}}).json()
+    assert (body["raw"], body["text"], body["warnings"]) == ("um hi there", "Hi there.", [])
+    assert body["models"]["llm"] and "respond" in body["timings_ms"]
+    sent = json.loads(backend[1][-1].read())["messages"]
+    assert "Simplified Chinese" in sent[0]["content"] and "Selected text:\nSee you at 3." in sent[1]["content"]
+
+
+def test_respond_failure_keeps_the_transcript(backend):
+    with connect(backend) as c:
+        body = post(c, {"mode": "respond", "context": {"selected_text": "fail-llm"}}).json()
+    assert body["raw"] == "um hi there" and body["text"] == "" and body["warnings"] == ["respond_failed"]
+
+
+def test_respond_never_inserts_a_cut_off_answer(monkeypatch):
+    """A long rewrite gets room to finish; an answer the model still cuts off is not returned for insertion."""
+    def model(req):
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "mlx-community/Qwen3-4B-Instruct-2507-4bit", "max_model_len": 32768}]})
+        body = json.loads(req.read())
+        selection = body["messages"][-1]["content"].partition("Selected text:\n")[2]
+        cut = body["max_tokens"] < 2 * len(selection) or "endless" in body["messages"][-1]["content"]
+        return sse_chat("Done " + "x" * len(selection), "length" if cut else "stop")
+    monkeypatch.delenv("OPENVOICE_TOKEN", raising=False)
+    with TestClient(create_app(httpx.MockTransport(model)), base_url="http://127.0.0.1") as c:
+        r = c.post("/v1/respond", json={"text": "Rewrite this.", "context": {"selected_text": "a" * 8000}}).json()
+        assert r["warnings"] == [] and len(r["text"]) == 8005
+        r = c.post("/v1/respond", json={"text": "Write an endless story."}).json()
+        assert (r["text"], r["warnings"]) == ("", ["respond_failed"])
+
+
+def test_typed_follow_up_sends_the_conversation(backend):
+    history = [{"role": "user", "content": "Write a note saying I'm late."}, {"role": "assistant", "content": "I'm running late."}]
+    with connect(backend) as c:
+        r = c.post("/v1/respond", json={"text": "Now in Chinese.", "history": history})
+        assert r.status_code == 200 and r.json()["text"] == "Hi there."
+        sent = json.loads(backend[1][-1].read())["messages"]
+        assert [m["role"] for m in sent] == ["system", "user", "assistant", "user"] and sent[-1]["content"] == "Now in Chinese."
+        assert c.post("/v1/respond", json={"text": "x", "history": [{"role": "tool", "content": "y"}]}).status_code == 400
+        assert c.post("/v1/respond", json={"text": "x", "output_language": "xx"}).status_code == 400
 
 
 def test_retry_gets_the_kept_result(backend):
@@ -562,6 +617,23 @@ def test_listen_translates_each_utterance_but_partials_stay_raw(backend):
     assert sum(r.url.path == "/v1/chat/completions" for r in backend[1]) == 1
 
 
+def test_listen_respond_streams_the_answer_and_keeps_the_conversation(backend):
+    with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, "options": {"mode": "respond"}, "vad": {"partials": False}})
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws)
+        events = listen_events(ws, "final")
+        assert [e["text"] for e in events if e["type"] == "delta"] == ["Hi ", "there."]
+        assert events[-1]["result"]["text"] == "Hi there."
+        speak(ws)
+        listen_events(ws, "final")
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    chat = [json.loads(r.read()) for r in backend[1] if r.url.path == "/v1/chat/completions"]
+    assert [m["role"] for m in chat[-1]["messages"]] == ["system", "user", "assistant", "user"]  # the second is a follow-up
+    assert chat[-1]["messages"][2]["content"] == "Hi there."
+
+
 def test_listen_level_vad_and_pause_are_chosen_per_session(backend):
     with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
         ws.send_json({**START, "vad": {"model": "level", "end_silence_ms": 800}})
@@ -575,7 +647,7 @@ def test_listen_level_vad_and_pause_are_chosen_per_session(backend):
     ({**START, "audio": {"encoding": "pcm_s16le", "sample_rate": 44100, "channels": 1}}, "bad_request"),
     ({"type": "stop"}, "bad_request"), ({**START, "speakers": "yes"}, "bad_request"),
     ({**START, "speakers": True}, "unsupported_option"),  # speaker labels arrive later, behind Labs
-    ({**START, "options": {"mode": "respond"}}, "unsupported_option"),
+    ({**START, "options": {"mode": "polish"}}, "unsupported_option"),  # arrives with the clean-up PR
 ])
 def test_listen_rejects_bad_start(backend, start, code):
     with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
