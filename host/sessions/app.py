@@ -15,12 +15,12 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 
 from .. import router
-from . import vad as vad_module
+from . import prompts, vad as vad_module
 from .noise import without_noise
-from .options import Options
+from .options import Options, TranslateRequest
 
-# Transcription only for now; clean-up, translation and answers arrive with the PRs that follow.
-MODES = ("transcribe",)
+# Clean-up (polish) and voice answers (respond) arrive with the PRs that follow.
+MODES = ("transcribe", "translate")
 
 
 class Fault(Exception):
@@ -40,8 +40,9 @@ def options(data):
         opts = Options.model_validate(data)
     except ValueError:
         raise invalid() from None
-    if opts.output_language:
-        raise Fault(400, "unsupported_option", "output_language needs translate or respond mode.")
+    if (opts.mode == "translate") != bool(opts.output_language) or (
+            opts.output_language and opts.output_language not in prompts.LANGUAGES):
+        raise Fault(400, "unsupported_option", "translate needs a supported output_language; other modes none.")
     if not opts.request_id:
         opts.request_id = uuid.uuid4().hex
     return opts
@@ -179,6 +180,8 @@ def create_app(transport=None, vad_factory=None):
             except (httpx.HTTPError, KeyError, TypeError, ValueError):
                 return False
         names = [k for k in ("asr", "llm", "asr_fast") if k in urls]
+        if (urls["mt"], models["mt"]) != (urls["llm"], models["llm"]):
+            names.append("mt")  # a separate translation model
         backends = {k: dict(ok=ok, model=models[k]) for k, ok in zip(names, await asyncio.gather(*map(probe, names)))}
         # Speech is what the host cannot do without; without the text model only the modes that need it suffer.
         status = "down" if not backends["asr"]["ok"] else "ok" if backends["llm"]["ok"] else "degraded"
@@ -191,8 +194,24 @@ def create_app(transport=None, vad_factory=None):
                     listen=dict(available=vad_module.MODEL.is_file(), vad="silero", vad_models=["silero", "level", "off"],
                                 speakers=False, speaker_model=None),
                     speeds=["accurate", "fast"] if "asr_fast" in urls else ["accurate"], languages=["auto", "en", "zh"],
+                    output_languages=sorted(prompts.LANGUAGES),
                     max_audio_seconds=limit, max_dictionary_terms=500,
                     audio_formats=["wav", "pcm_s16le", "m4a", "webm", "mp3"])
+
+    async def translate(text, target, dictionary):
+        """Returns (translation, None) or (None, warning). Never raises for model trouble: callers keep the source."""
+        try:
+            r = await app.state.client.post(urls["mt"] + "/v1/chat/completions", json={
+                "model": models["mt"], "messages": prompts.translation(text, target, dictionary),
+                "temperature": 0, "max_tokens": 1024})
+            r.raise_for_status()
+            choice = r.json()["choices"][0]
+            candidate = choice["message"]["content"]
+            if choice.get("finish_reason", "stop") != "stop" or not prompts.translated(text, candidate):
+                raise ValueError
+            return candidate.strip(), None
+        except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
+            return None, "translate_failed"
 
     async def process(opts, pcm, start, decode_ms, emit=None):
         if opts.speed == "fast" and "asr_fast" not in urls:
@@ -201,6 +220,7 @@ def create_app(transport=None, vad_factory=None):
         raw, language = "", opts.language
         timings = dict(decode=decode_ms, asr=0)
         asr = "asr_fast" if opts.speed == "fast" else "asr"
+        used = {"asr": models[asr]}
         if pcm and pcm.count(0) != len(pcm):
             t = time.monotonic()
             data = {"model": models[asr]}
@@ -236,9 +256,20 @@ def create_app(transport=None, vad_factory=None):
                 await emit("transcript", dict(raw=raw, language=language))
             if language == "auto":
                 warnings.append("language_uncertain")
+        text = raw
+        if opts.mode == "translate" and raw:
+            # The raw transcript is translated, not a cleaned-up one: clean-up first risked answering a dictated
+            # question or changing its language. `raw` keeps what was said.
+            t = time.monotonic()
+            used["mt"] = models["mt"]
+            translation, problem = await translate(raw, opts.output_language, opts.dictionary)
+            text = translation or raw
+            if problem:
+                warnings.append(problem)
+            timings["translate"] = round((time.monotonic()-t)*1000)
         timings["total"] = round((time.monotonic()-start)*1000)
-        return dict(request_id=opts.request_id, mode=opts.mode, raw=raw, text=raw, language=language,
-                    warnings=warnings, timings_ms=timings, models=dict(asr=models[asr]))
+        return dict(request_id=opts.request_id, mode=opts.mode, raw=raw, text=text, language=language,
+                    warnings=warnings, timings_ms=timings, models=used)
 
     async def finish(opts, audio, start):
         """A retry with the same request_id within 10 minutes gets the kept result, not a second recognition."""
@@ -259,6 +290,26 @@ def create_app(transport=None, vad_factory=None):
         finally:
             pending.pop(key)
             done.set()
+
+    @app.post("/v1/translate")
+    async def translate_text(request: Request):
+        """Typed text in, translation out: the same model and prompt as translate mode, without audio."""
+        auth(request)
+        start = time.monotonic()
+        with slot():
+            try:
+                req = TranslateRequest.model_validate_json(await request.body())
+            except ValueError:
+                raise invalid() from None
+            if req.output_language not in prompts.LANGUAGES:
+                raise Fault(400, "unsupported_option", "Unsupported output_language.")
+            translation, problem = await translate(req.text, req.output_language, req.dictionary)
+            if problem:
+                raise Fault(502, "mt_failed", "The translation model returned no usable translation.")
+            ms = round((time.monotonic()-start)*1000)
+            return dict(request_id=req.request_id or uuid.uuid4().hex, source=req.text, text=translation,
+                        output_language=req.output_language, warnings=[], timings_ms=dict(translate=ms, total=ms),
+                        models=dict(mt=models["mt"]))
 
     @app.post("/v1/dictate")
     async def dictate(request: Request):
@@ -333,7 +384,7 @@ def create_app(transport=None, vad_factory=None):
                         await send(dict(type="final", utterance=n, result=result))
 
                 async def partial(n, pcm):
-                    p = opts.model_copy(update=partial_route)
+                    p = opts.model_copy(update=dict(mode="transcribe", output_language="", **partial_route))
                     try:
                         result = await process(p, pcm, time.monotonic(), 0)
                         if result["raw"] and seg.active and current[0] == n:

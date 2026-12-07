@@ -20,6 +20,8 @@ def load():
         "asr": Route(env("OPENVOICE_ASR_URL", "http://127.0.0.1:8100").rstrip("/"), env("OPENVOICE_ASR_MODEL", "Qwen/Qwen3-ASR-1.7B")),
         "llm": Route(env("OPENVOICE_LLM_URL", "http://127.0.0.1:8101").rstrip("/"), env("OPENVOICE_LLM_MODEL", "mlx-community/Qwen3-4B-Instruct-2507-4bit")),
     }
+    # Translation model (e.g. a Hy-MT2 build); defaults to the text model, so one model covers every stage.
+    routes["mt"] = Route(env("OPENVOICE_MT_URL", routes["llm"].url).rstrip("/"), env("OPENVOICE_MT_MODEL", routes["llm"].model))
     # Faster speech model, chosen per request with speed="fast" (Qwen3-ASR with a 4-bit decoder). The default is the
     # server host/workers/start_local.sh starts; "none" turns the fast route off.
     fast = env("OPENVOICE_ASR_FAST_URL", "http://127.0.0.1:8103")
