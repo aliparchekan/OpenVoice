@@ -480,6 +480,10 @@ def create_app(transport=None, vad_factory=None):
 
                 async def utterances():
                     while (item := await queue.get()) is not None:
+                        if item == "reset":  # queued, so it applies after the utterances spoken before it
+                            history.clear()
+                            await send(dict(type="reset"))
+                            continue
                         n, pcm = item
                         async def emit(kind, data, n=n):
                             await send(dict(type=kind, utterance=n, **data))
@@ -538,7 +542,11 @@ def create_app(transport=None, vad_factory=None):
                         return
                     chunk = frame.get("bytes")
                     if chunk is None:
-                        if json.loads(frame.get("text") or "null") != {"type": "stop"}:
+                        msg = json.loads(frame.get("text") or "null")
+                        if msg == {"type": "reset"}:
+                            await queue.put("reset")
+                            continue
+                        if msg != {"type": "stop"}:
                             raise invalid()
                         if buf:  # the last piece, under 32 ms: scored padded, kept at its real length
                             await step(bytes(buf), vad(bytes(buf).ljust(vad_module.CHUNK_BYTES, b"\0")))
