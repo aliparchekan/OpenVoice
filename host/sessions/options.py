@@ -42,3 +42,10 @@ class Options(Fields):
     dictionary: list[Term] = Field(default_factory=list, max_length=500)
     context: Context = Field(default_factory=Context)
 
+
+
+class TranslateRequest(Fields):
+    request_id: str = Field(default="", max_length=64)
+    text: str = Field(min_length=1, max_length=8000)
+    output_language: str = Field(pattern=r"^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$")
+    dictionary: list[Term] = Field(default_factory=list, max_length=500)
