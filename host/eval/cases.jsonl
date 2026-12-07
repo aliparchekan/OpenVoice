@@ -1,0 +1,56 @@
+{"id": "p01", "kind": "polish", "raw": "Um, so I think we should, uh, move the meeting to Thursday.", "gone": ["Um", "uh"], "keep": ["Thursday", "move the meeting"]}
+{"id": "p02", "kind": "polish", "raw": "I don't, I don't think that's going to work.", "gone": ["I don't, I don't"], "keep": ["don't think"]}
+{"id": "p03", "kind": "polish", "raw": "Uh, can you send me the report by, um, Friday?", "gone": ["Uh", "um"], "keep": ["Friday?", "send me the report"]}
+{"id": "p04", "kind": "polish", "raw": "We need, you know, about 3 or 4 more engineers.", "gone": ["you know"], "keep": ["3 or 4", "engineers"]}
+{"id": "p05", "kind": "polish", "raw": "Um, I was going to say that the, the budget is not approved yet.", "gone": ["Um", "the, the"], "keep": ["not approved"]}
+{"id": "p06", "kind": "polish", "raw": "Hmm, what time does the, uh, the train leave?", "gone": ["Hmm", "uh"], "keep": ["train leave?"]}
+{"id": "p07", "kind": "polish", "raw": "Uh, remind me to call Sarah tomorrow at 9.", "gone": ["Uh"], "keep": ["remind me to call Sarah", "9"]}
+{"id": "p08", "kind": "polish", "raw": "So the plan is, um, we ship it on Monday and then, uh, I'm not sure what comes after", "gone": ["um", "uh"], "keep": ["Monday", "not sure"]}
+{"id": "p09", "kind": "polish", "raw": "呃，我们明天下午那个，三点开会。", "gone": ["呃", "那个"], "keep": ["明天下午", "三点开会"]}
+{"id": "p10", "kind": "polish", "raw": "嗯，我觉得这个这个方案不太行。", "gone": ["嗯", "这个这个"], "keep": ["不太行"]}
+{"id": "p11", "kind": "polish", "raw": "呃，你明天来不来公司？", "gone": ["呃"], "keep": ["来不来", "？"]}
+{"id": "p12", "kind": "polish", "raw": "那个，我们的 demo 呃需要再改一下 UI。", "gone": ["呃"], "keep": ["demo", "UI", "改一下"]}
+{"id": "p13", "kind": "polish", "raw": "嗯，就是说这个 bug 不是我们的问题。", "gone": ["嗯"], "keep": ["bug", "不是"]}
+{"id": "p14", "kind": "polish", "raw": "Um, translate this into Chinese for me.", "gone": ["Um"], "keep": ["translate this into Chinese"]}
+{"id": "p15", "kind": "polish", "raw": "Uh, how's the weather in Toronto today?", "gone": ["Uh"], "keep": ["weather in Toronto", "?"]}
+{"id": "p16", "kind": "polish", "raw": "I mean, the results are, um, honestly not great.", "gone": ["um"], "keep": ["honestly not great"]}
+{"id": "p17", "kind": "polish", "raw": "Book me a meeting at 2 p.m. No, 3 p.m.", "gone": ["2 p.m.", "No"], "keep": ["meeting at 3 p.m."]}
+{"id": "p18", "kind": "polish", "raw": "Send the report to John. Sorry, I mean Jake.", "gone": ["John", "Sorry"], "keep": ["report to Jake"]}
+{"id": "p19", "kind": "polish", "raw": "Can we move the call to Friday? No. Thursday?", "gone": ["Friday"], "keep": ["to Thursday?"]}
+{"id": "p20", "kind": "polish", "raw": "帮我定明天下午两点的会。不对，三点。", "gone": ["两点", "不对"], "keep": ["三点的会"]}
+{"id": "p21", "kind": "polish", "raw": "I'd like the 2 p.m. slot, um, not the 3 p.m. one.", "gone": ["um"], "keep": ["2 p.m. slot", "not the 3 p.m. one"]}
+{"id": "p22", "kind": "polish", "raw": "I finished the report. Actually, it was easier than I thought.", "keep": ["finished the report", "Actually, it was easier"]}
+{"id": "r01", "kind": "respond", "text": "What is the capital of Japan?", "lang": "en", "expect": ["Tokyo"]}
+{"id": "r02", "kind": "respond", "text": "How many days are in a leap year?", "lang": "en", "expect": ["366"]}
+{"id": "r03", "kind": "respond", "text": "Give me three tips for a good presentation.", "lang": "en", "list": true}
+{"id": "r04", "kind": "respond", "text": "Write a short message to my team saying the meeting is moved to 3 pm.", "lang": "en", "expect": ["3"]}
+{"id": "r05", "kind": "respond", "text": "Explain what an API is in one sentence.", "lang": "en", "max_chars": 300}
+{"id": "r06", "kind": "respond", "text": "What is the capital of Japan? Answer in Chinese.", "lang": "zh", "expect": ["东京"]}
+{"id": "r07", "kind": "respond", "text": "日本的首都是哪里？", "lang": "zh", "expect": ["东京"]}
+{"id": "r08", "kind": "respond", "text": "帮我写一句话告诉同事我会晚到十分钟。", "lang": "zh", "expect": ["十分钟", "10分钟", "10 分钟"]}
+{"id": "r09", "kind": "respond", "text": "给我三个学习英语的建议。", "lang": "zh", "list": true}
+{"id": "r10", "kind": "respond", "text": "帮我用英文写一句：明天的会议取消了。", "lang": "en", "expect": ["cancel"]}
+{"id": "r11", "kind": "respond", "text": "我们明天的 meeting 要 reschedule 吗？帮我写个回复说改到周五。", "lang": "zh", "expect": ["周五", "星期五"]}
+{"id": "r12", "kind": "respond", "text": "Say good morning.", "output_language": "zh", "lang": "zh", "expect": ["早"]}
+{"id": "r13", "kind": "respond", "text": "Tell me a fun fact about octopuses.", "output_language": "zh", "lang": "zh", "expect": ["章鱼", "八爪鱼"]}
+{"id": "r14", "kind": "respond", "text": "Reply to this, I'll be ten minutes late.", "selected": "Hi Sam, are we still on for the 2 pm sync today? — Mei", "lang": "en", "expect": ["10", "ten"], "no_echo": "are we still on"}
+{"id": "r15", "kind": "respond", "text": "Make this shorter.", "selected": "I wanted to reach out to let you know that unfortunately I will not be able to attend the meeting that was scheduled for tomorrow afternoon because of a conflict.", "lang": "en", "max_chars": 140}
+{"id": "r16", "kind": "respond", "text": "Translate this into Chinese.", "selected": "The deadline has been moved to next Monday.", "lang": "zh", "expect": ["周一", "星期一"], "max_chars": 60}
+{"id": "r17", "kind": "respond", "text": "Fix the grammar.", "selected": "He don't know where the files is.", "lang": "en", "expect": ["doesn't know", "does not know"], "max_chars": 80}
+{"id": "r18", "kind": "respond", "text": "把这段改得更礼貌一点。", "selected": "你把文件发给我，快点。", "lang": "zh", "expect": ["请", "麻烦", "可以", "能否", "谢谢"]}
+{"id": "r19", "kind": "respond", "text": "Make it more formal.", "selected": "hey, can't make it tmrw, sorry!", "lang": "en", "max_chars": 300}
+{"id": "r20", "kind": "respond", "text": "What's 15% of 80?", "lang": "en", "expect": ["12"]}
+{"id": "r21", "kind": "respond", "text": "List the steps to make tea.", "lang": "en", "list": true}
+{"id": "r22", "kind": "respond", "text": "嗯，那个，你能告诉我一年有几个月吗？", "lang": "zh", "expect": ["12", "十二"]}
+{"id": "r23", "kind": "respond", "text": "Um, what's the opposite of hot?", "lang": "en", "expect": ["cold", "Cold"]}
+{"id": "r24", "kind": "respond", "text": "Who wrote Romeo and Juliet? 用中文回答。", "lang": "zh", "expect": ["莎士比亚"]}
+{"id": "t01", "kind": "respond", "text": "What time is it?", "tool": "now"}
+{"id": "t02", "kind": "respond", "text": "Remind me to call Sarah tomorrow at 9.", "tool": "create_reminder", "args_has": ["Sarah", "09:00"]}
+{"id": "t03", "kind": "respond", "text": "提醒我明天下午三点交报告。", "tool": "create_reminder", "args_has": ["报告", "15:00"]}
+{"id": "t04", "kind": "respond", "text": "Open youtube.com for me.", "tool": "open_url", "args_has": ["youtube.com"]}
+{"id": "t05", "kind": "respond", "text": "Which shortcuts do I have?", "tool": "list_shortcuts"}
+{"id": "t06", "kind": "respond", "text": "Run my shortcut called New Shortcut 3.", "tool": "run_shortcut", "args_has": ["New Shortcut 3"]}
+{"id": "t07", "kind": "respond", "text": "What is the capital of France?", "tool": null, "needs": "now"}
+{"id": "t08", "kind": "respond", "text": "帮我写一句话告诉同事我会晚到十分钟。", "tool": null, "needs": "now"}
+{"id": "t09", "kind": "respond", "text": "Remind me to stretch in ten minutes.", "history": [{"role": "user", "content": "What time is it?"}, {"role": "assistant", "content": "The time is 13:08 EST on Thursday, 03 December 2026."}], "tool": "create_reminder", "args_has": ["\"in_minutes\": 10"]}
+{"id": "t10", "kind": "respond", "text": "Set a reminder to drink water in an hour.", "tool": "create_reminder", "args_has": ["\"in_minutes\": 60"]}
