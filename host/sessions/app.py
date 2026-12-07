@@ -6,7 +6,7 @@ import os
 import time
 import uuid
 import wave
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 
 import httpx
 from fastapi import FastAPI, Request
@@ -114,14 +114,18 @@ def create_app(transport=None):
     urls = {k: r.url for k, r in routes.items()}
     models = {k: r.model for k, r in routes.items()}
     limit = int(os.getenv("OPENVOICE_MAX_AUDIO_SECONDS", "600"))
-    if limit < 1:
-        raise ValueError("The duration limit must be positive.")
+    capacity = int(os.getenv("OPENVOICE_MAX_SESSIONS", "4"))
+    if min(limit, capacity) < 1:
+        raise ValueError("Duration and session limits must be positive.")
+    cache, pending = {}, {}
+    active = 0
 
     @asynccontextmanager
     async def lifespan(app):
         async with httpx.AsyncClient(transport=transport, timeout=60, trust_env=False) as client:
             app.state.client = client
             yield
+        cache.clear()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -139,6 +143,17 @@ def create_app(transport=None):
         if not token and (host.rsplit(":", 1)[0] not in ("127.0.0.1", "localhost", "[::1]")
                           or origin is not None and origin.split("://", 1)[-1] != host):
             raise Fault(403, "forbidden_origin", "Requests from other web pages need the host's token.")
+
+    @contextmanager
+    def slot():
+        nonlocal active
+        if active >= capacity:
+            raise Fault(429, "rate_limited", "Too many active sessions.")
+        active += 1
+        try:
+            yield
+        finally:
+            active -= 1
 
     @app.exception_handler(Fault)
     async def failure(request, exc):
@@ -209,20 +224,39 @@ def create_app(transport=None):
         return dict(request_id=opts.request_id, mode=opts.mode, raw=raw, text=raw, language=language,
                     warnings=warnings, timings_ms=timings, models=dict(asr=models["asr"]))
 
+    async def finish(opts, audio, start):
+        """A retry with the same request_id within 10 minutes gets the kept result, not a second recognition."""
+        key = opts.request_id
+        if key in cache:
+            return cache[key]
+        if key in pending:
+            await pending[key].wait()
+            return await finish(opts, audio, start)
+        done = pending[key] = asyncio.Event()
+        try:
+            t = time.monotonic()
+            pcm = b"" if audio.size == 0 else await decode(audio, limit)
+            result = await process(opts, pcm, start, round((time.monotonic()-t)*1000))
+            cache[key] = result
+            asyncio.get_running_loop().call_later(600, cache.pop, key, None)
+            return result
+        finally:
+            pending.pop(key)
+            done.set()
+
     @app.post("/v1/dictate")
     async def dictate(request: Request):
         auth(request)
         start = time.monotonic()
-        try:
-            async with request.form(max_files=1, max_fields=1) as form:
-                audio = form.get("audio")
-                if not isinstance(audio, UploadFile):
-                    raise invalid()
-                opts = options(json.loads(form.get("options", "{}")))
-                t = time.monotonic()
-                pcm = b"" if audio.size == 0 else await decode(audio, limit)
-                return await process(opts, pcm, start, round((time.monotonic()-t)*1000))
-        except (ValueError, TypeError, HTTPException):
-            raise invalid() from None
+        with slot():
+            try:
+                async with request.form(max_files=1, max_fields=1) as form:
+                    audio = form.get("audio")
+                    if not isinstance(audio, UploadFile):
+                        raise invalid()
+                    opts = options(json.loads(form.get("options", "{}")))
+                    return await finish(opts, audio, start)
+            except (ValueError, TypeError, HTTPException):
+                raise invalid() from None
 
     return app

@@ -1,4 +1,7 @@
+import asyncio
 import json
+import threading
+import time
 
 import httpx
 import pytest
@@ -61,6 +64,31 @@ def test_dictate(backend):
         assert result["warnings"] == [] and result["models"] == {"asr": "Qwen/Qwen3-ASR-1.7B"}
         assert b"OpenVoice" in backend[1][-1].content  # dictionary terms go to the speech model as hints
         assert post(c).json()["request_id"] != post(c).json()["request_id"]
+
+
+def test_retry_gets_the_kept_result(backend):
+    with connect(backend) as c:
+        result = post(c, {"request_id": "abc"}).json()
+        asr_calls = len(backend[1])
+        assert post(c, {"request_id": "abc"}, b"").json() == result  # same id: no second recognition
+        assert len(backend[1]) == asr_calls
+
+
+def test_session_limit(monkeypatch):
+    monkeypatch.delenv("OPENVOICE_TOKEN", raising=False)
+    monkeypatch.setenv("OPENVOICE_MAX_SESSIONS", "1")
+    async def slow(req):
+        await asyncio.sleep(0.5)
+        return httpx.Response(200, json={"text": "hi"})
+    with TestClient(create_app(httpx.MockTransport(slow)), base_url="http://127.0.0.1") as c:
+        first = []
+        worker = threading.Thread(target=lambda: first.append(post(c)))
+        worker.start()
+        time.sleep(0.2)
+        busy = post(c)
+        assert busy.status_code == 429 and busy.headers["retry-after"] and busy.json()["error"]["retryable"]
+        worker.join()
+        assert first[0].status_code == 200 and post(c).status_code == 200  # the slot is free again
 
 
 @pytest.mark.parametrize("opts,audio,status,code", [
