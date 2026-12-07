@@ -129,6 +129,16 @@ def test_an_answer_from_the_clean_up_model_falls_back_to_the_transcript():
     assert result["raw"] == result["text"] == raw and result["warnings"] == ["polish_failed"]
 
 
+def test_a_clean_transcript_skips_the_model():
+    def serve(req):
+        if req.url.path == "/v1/audio/transcriptions":
+            return httpx.Response(200, json={"text": "language English<asr_text>See you at three."})
+        raise AssertionError("the clean-up model must not be called")
+    with TestClient(create_app(httpx.MockTransport(serve)), base_url="http://127.0.0.1") as c:
+        body = post(c).json()
+    assert body["text"] == body["raw"] == "See you at three." and body["warnings"] == ["polish_not_needed"]
+
+
 def test_speed_switch_picks_the_fast_model(backend, monkeypatch):
     monkeypatch.setenv("OPENVOICE_ASR_FAST_URL", "http://fast")
     with connect(backend) as c:
