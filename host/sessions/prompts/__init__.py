@@ -1,4 +1,5 @@
 """What the host asks the text model, and how it checks the answer."""
+import json
 import re
 from datetime import datetime
 
@@ -53,8 +54,8 @@ def chinese(s):
 RESPOND = ("You are OpenVoice, a voice assistant on the user's computer. The user spoke a request; you get its "
            "transcript, and sometimes text they selected. With selected text, the request is about that text "
            "(rewrite, shorten, explain, reply to it, translate it). Otherwise answer the question or write what "
-           "they asked for. "
-           "Output only the final text to show or insert: no preamble (never start with Sure, Here is, 当然 or 以下是) and no quotes. Plain text only, because it is "
+           "they asked for. If tools are available, use get_weather for weather and web_search for current facts you do "
+           "not know. Output only the final text to show or insert: no preamble (never start with Sure, Here is, 当然 or 以下是) and no quotes. Plain text only, because it is "
            "typed into other apps: never use asterisks, bold, headings or bullet symbols; write lists as lines "
            "starting with 1. 2. 3. Be concise.")
 
@@ -94,5 +95,29 @@ def respond(raw, options):
         spoken = "Chinese" if chinese(raw) else "the language they spoke"
         system += f" Answer in the language the user asks for, otherwise in {spoken}."
     user = raw if not options.context.selected_text else f"Request: {raw}\n\nSelected text:\n{options.context.selected_text}"
+    if options.output_language:  # repeated here: tool schemas follow the system prompt and drown it out
+        user += f"\n\n(Write the answer in {LANGUAGES[options.output_language]}.)"
     history = [{"role": t.role, "content": t.content} for t in options.history]
     return [{"role": "system", "content": system}, *history, {"role": "user", "content": user}]
+
+
+def text_call(text, tools):
+    """A tool call the model wrote as text instead of calling it: name{json}, name("value") or name(key="value").
+    tools: name -> JSON schema. Returns (name, arguments) or None. The 4B text model does this for some requests."""
+    m = re.fullmatch(r"\s*`*\s*(\w+)\s*(\{.*\}|\((.*)\))\s*`*\s*", text, re.S)
+    if not m or m[1] not in tools:
+        return None
+    if m[3] is None:
+        try:
+            args = json.loads(m[2])
+        except ValueError:
+            return None
+        return (m[1], args) if isinstance(args, dict) else None
+    inner, props = m[3].strip(), list((tools[m[1]] or {}).get("properties", {}))
+    named = dict(re.findall(r"(\w+)\s*=\s*[\"']([^\"']*)[\"']", inner))
+    value = re.fullmatch(r"[\"']([^\"']*)[\"']", inner)
+    if named:
+        return m[1], named
+    if not inner:
+        return m[1], {}
+    return (m[1], {props[0]: value[1]}) if value and props else None
