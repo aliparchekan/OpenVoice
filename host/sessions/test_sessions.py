@@ -40,10 +40,12 @@ def backend(monkeypatch):
     return httpx.MockTransport(serve), calls
 
 
-def sse_chat(content=""):
-    """A streamed chat completion as vLLM sends it: the content in pieces, then [DONE]."""
+def sse_chat(content="", tool_calls=None):
+    """A streamed chat completion as vLLM sends it: the content in pieces, then any tool calls, then [DONE]."""
     pieces = [w + " " for w in content.split(" ")[:-1]] + content.split(" ")[-1:] if content else []
-    body = "".join(f"data: {json.dumps({'choices': [{'delta': {'content': p}}]})}\n\n" for p in pieces) + "data: [DONE]\n\n"
+    chunks = [{"content": p} for p in pieces]
+    chunks += [{"tool_calls": [dict(index=i, id=t["id"], function=t["function"])]} for i, t in enumerate(tool_calls or [])]
+    body = "".join(f"data: {json.dumps({'choices': [{'delta': d}]})}\n\n" for d in chunks) + "data: [DONE]\n\n"
     return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
 
 
@@ -230,6 +232,115 @@ def test_streamed_failure_ends_with_an_error_event(backend):
                            data={"options": json.dumps({"dictionary": [{"term": "offline"}]})}))
         assert ev == [("error", {"code": "backend_unavailable", "message": ev[0][1]["message"], "retryable": True})]
         assert c.post("/v1/dictate?stream=1", files={"audio": ("a.wav", b"invalid")}).status_code == 415  # before streaming
+
+
+# --- built-in tools (OPENVOICE_TOOLS=1) ---
+
+WEATHER = {"current_condition": [{"weatherDesc": [{"value": "Sunny"}], "temp_C": "5", "FeelsLikeC": "2", "humidity": "60",
+           "windspeedKmph": "10"}], "weather": [{"mintempC": "1", "maxtempC": "7"}],
+           "nearest_area": [{"areaName": [{"value": "Toronto"}]}]}
+
+
+def weather_model(answer, call=None, seen=None):
+    """A model that asks for the weather (as a tool call, or `call` written as text), then answers."""
+    def serve(req):
+        body = req.read()
+        if req.url.path == "/v1/audio/transcriptions":
+            return httpx.Response(200, json={"text": "language English<asr_text>How's the weather in Toronto?"})
+        if req.url.host == "wttr.in":
+            return httpx.Response(200, json=WEATHER)
+        msgs = json.loads(body)["messages"]
+        if seen is not None:
+            seen.append(msgs)
+        if msgs[-1]["role"] == "user":
+            return sse_chat(call) if call else sse_chat(tool_calls=[
+                {"id": "c1", "function": {"name": "get_weather", "arguments": "{\"location\": \"Toronto\"}"}}])
+        assert msgs[-1]["role"] == "tool" and "Sunny, 5°C" in msgs[-1]["content"]
+        return sse_chat(answer)
+    return TestClient(create_app(httpx.MockTransport(serve)), base_url="http://127.0.0.1")
+
+
+def test_respond_calls_a_tool_then_answers(monkeypatch):
+    monkeypatch.setenv("OPENVOICE_TOOLS", "1")
+    seen = []
+    with weather_model("多伦多现在晴，5°C。", seen=seen) as c:
+        assert c.get("/v1/capabilities").json()["tools"] == {"enabled": True, "mcp": []}
+        body = post(c, {"mode": "respond"}).json()
+    assert body["text"] == "多伦多现在晴，5°C。" and body["raw"] == "How's the weather in Toronto?"
+    assert body["tool_calls"][0]["name"] == "get_weather" and body["tool_calls"][0]["arguments"] == {"location": "Toronto"}
+    assert [m["role"] for m in seen[1]] == ["system", "user", "assistant", "tool"]
+
+
+def test_a_tool_call_written_as_text_is_run(monkeypatch):
+    monkeypatch.setenv("OPENVOICE_TOOLS", "1")
+    with weather_model("Sunny, 5°C.", call='get_weather("Toronto")') as c:
+        body = c.post("/v1/respond", json={"text": "weather?"}).json()
+    assert body["text"] == "Sunny, 5°C." and body["tool_calls"][0]["arguments"] == {"location": "Toronto"}
+
+
+def test_streamed_tool_call_is_announced_then_answered(monkeypatch):
+    monkeypatch.setenv("OPENVOICE_TOOLS", "1")
+    with weather_model("Sunny, 5°C.") as c:
+        ev = events(c.post("/v1/respond?stream=1", json={"text": "weather in Toronto?"}))
+    assert ev[0] == ("tool", {"name": "get_weather", "arguments": {"location": "Toronto"}})
+    assert [k for k, _ in ev[1:]] == ["delta", "delta", "final"] and ev[-1][1]["text"] == "Sunny, 5°C."
+
+
+def test_tools_are_off_unless_opted_in(backend, monkeypatch):
+    from . import tools
+    ran = []
+
+    async def run(client, name, args):
+        ran.append(name)
+        return "sunny"
+    monkeypatch.setattr(tools, "run", run)
+    with connect(backend) as c:
+        assert c.get("/v1/capabilities").json()["tools"] == {"enabled": False, "mcp": []}
+        post(c, {"mode": "respond"})
+    sent = json.loads([r for r in backend[1] if r.url.path == "/v1/chat/completions"][-1].read())
+    assert "tools" not in sent  # nothing can leave the device without OPENVOICE_TOOLS=1
+    def serve(req):
+        msgs = json.loads(req.read())["messages"]
+        if msgs[-1]["role"] == "user":  # a model that calls a tool it was not offered
+            return sse_chat(tool_calls=[{"id": "c1", "function": {"name": "get_weather", "arguments": "{}"}}])
+        return sse_chat("I can't check that.")
+    with TestClient(create_app(httpx.MockTransport(serve)), base_url="http://127.0.0.1") as c:
+        body = c.post("/v1/respond", json={"text": "weather?"}).json()
+    assert ran == [] and body["text"] == "I can't check that." and body["tool_calls"] == []
+
+
+def test_last_round_offers_no_tools(monkeypatch):
+    from . import tools
+    monkeypatch.setenv("OPENVOICE_TOOLS", "1")
+
+    async def run(client, name, args):
+        return "Sunny."
+    monkeypatch.setattr(tools, "run", run)
+    sent = []
+    def serve(req):
+        body = json.loads(req.read())
+        sent.append("tools" in body)
+        if "tools" in body:  # a model that keeps calling tools
+            return sse_chat(tool_calls=[{"id": f"c{len(sent)}", "function": {"name": "get_weather", "arguments": "{}"}}])
+        return sse_chat("Sunny.")
+    with TestClient(create_app(httpx.MockTransport(serve)), base_url="http://127.0.0.1") as c:
+        body = c.post("/v1/respond", json={"text": "weather?"}).json()
+    assert sent == [True, True, False] and body["text"] == "Sunny." and len(body["tool_calls"]) == 2
+
+
+def test_web_search_reads_wikipedia_summaries():
+    import asyncio
+    from . import tools
+    def serve(req):
+        assert req.url.host == "en.wikipedia.org" and req.url.params["gsrsearch"] == "F1 champion"
+        return httpx.Response(200, json={"query": {"pages": {"2": {"index": 2, "title": "B", "extract": "second"},
+                                                             "1": {"index": 1, "title": "A", "extract": "first"}}}})
+
+    async def go(transport):
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await tools.run(client, "web_search", {"query": "F1 champion"})
+    assert asyncio.run(go(httpx.MockTransport(serve))) == "A: first\n\nB: second"
+    assert "lookup failed" in asyncio.run(go(httpx.MockTransport(lambda req: httpx.Response(503))))
 
 
 def test_retry_gets_the_kept_result(backend):
