@@ -331,7 +331,9 @@ def create_app(transport=None, vad_factory=None):
             if language == "auto":
                 warnings.append("language_uncertain")
         text = raw
-        if opts.mode == "polish" and raw:
+        if opts.mode == "polish" and raw and not prompts.needs_polish(raw, opts):
+            warnings.append("polish_not_needed")  # nothing for the model to fix: about 190 ms saved
+        elif opts.mode == "polish" and raw:
             t = time.monotonic()
             used["llm"] = models["llm"]
             text = await clean(raw, opts) or raw

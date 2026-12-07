@@ -2,8 +2,8 @@ from datetime import datetime
 
 import pytest
 
-from ..options import Options, Turn
-from . import accepted, chinese, respond, text_call, tidy, unfill
+from ..options import Options, Term, Turn
+from . import accepted, chinese, needs_polish, respond, text_call, tidy, unfill
 
 
 @pytest.mark.parametrize("raw, clean", [
@@ -84,3 +84,17 @@ def test_an_alias_replaced_by_its_term_is_not_a_change():
     terms = [Term(term="OpenVoice", aliases=["open voice"])]
     assert accepted("what is open voice", "What is OpenVoice?", terms)
     assert not accepted("what is open voice", "What is OpenVoice?")
+
+
+@pytest.mark.parametrize("raw", ["Um. Actually, I found a job.", "I I think so", "And I don't, I don't do it.", "呃，更具有一点。",
+                                 "我们专业专业课", "我这个，我这个车", "那个你们那个专业的", "就是很多人",
+                                 "Book it at 2 p.m. No, 3 p.m.", "两点的会，不对，三点"])
+def test_the_gate_sends_what_needs_fixing(raw):
+    assert needs_polish(raw, Options())
+
+
+def test_the_gate_skips_clean_text_unless_asked_for_more():
+    assert not needs_polish("What's your major and your hobbies?", Options())
+    assert not needs_polish("我想做 robotics 相关的事情。", Options())
+    assert needs_polish("clean text", Options(style="formal")) and needs_polish("clean text", Options(instructions="Bullets."))
+    assert needs_polish("call open voice now", Options(dictionary=[Term(term="OpenVoice", aliases=["open voice"])]))
