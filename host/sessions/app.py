@@ -316,10 +316,11 @@ def create_app(transport=None, vad_factory=None):
         text = raw
         if opts.mode == "translate" and raw:
             # The raw transcript is translated, not a cleaned-up one: clean-up first risked answering a dictated
-            # question or changing its language. `raw` keeps what was said.
+            # question or changing its language. Only clear hesitations go first. `raw` keeps what was said.
             t = time.monotonic()
             used["mt"] = models["mt"]
-            translation, problem = await translate(raw, opts.output_language, opts.dictionary)
+            source = prompts.unfill(raw) if opts.clean_up else raw
+            translation, problem = await translate(source, opts.output_language, opts.dictionary)
             text = translation or raw
             if problem:
                 warnings.append(problem)
