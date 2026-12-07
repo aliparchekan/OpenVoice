@@ -127,6 +127,34 @@ OpenVoice 持续发布：`main` 上每个通过 CI 的提交都会成为一个�
 - **全双工打断插话**：助手边说边听。说“停”“上一段”或“这是什么意思？”，它立即停下、回答，然后继续。
 - **跨设备接力**：在手机上从桌面停下的地方继续听长内容。
 
+## 运行主机
+
+个人主机（Personal Host）在 Apple 芯片的 Mac（macOS 15+）上运行“听”里程碑。所有内容都留在本机：模型在本地运行，
+主机只监听 `127.0.0.1`。
+
+1. 在 `~/openvoice-work` 下安装 [vllm-metal](https://github.com/vllm-project/vllm-metal)（见
+   `docs/subsystems/model-workers.md`），然后启动模型服务：`host/workers/start_local.sh`。首次启动会下载语音和文本模型（约 7 GB）。
+2. 安装并启动主机：
+
+   ```bash
+   python3 -m venv .venv && .venv/bin/pip install -r host/requirements.txt
+   .venv/bin/python -m host.sessions
+   ```
+
+3. 检查状态并听写一段录音：
+
+   ```bash
+   curl -s http://127.0.0.1:8765/v1/health
+   curl -s -F audio=@hello.wav -F 'options={"mode": "polish"}' http://127.0.0.1:8765/v1/dictate
+   ```
+
+可选项，默认全部关闭：
+- `OPENVOICE_TOOLS=1`：回答模式下的天气和网页搜索（查询会发送到本机之外）。
+- `OPENVOICE_MCP=host/mcp.example.json`：MCP 工具，例如示例 macOS 服务；执行操作前会先询问。
+- `OPENVOICE_LABS=1`：后续里程碑的功能，目前是说话人标签（配置见 `host/README.md`）。
+
+API 和全部设置见 `docs/reference.md`；`.venv/bin/python -m pytest -q host` 运行测试。
+
 ## 文档
 
 - `docs/product-definition.zh-CN.md` — 产品定义、目标人群、整体架构与开发路标（English: `docs/product-definition.md`）
