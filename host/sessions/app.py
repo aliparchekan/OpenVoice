@@ -1,3 +1,4 @@
+import asyncio
 import hmac
 import io
 import json
@@ -53,7 +54,7 @@ def wav(pcm):
 
 
 async def decode(source, seconds):
-    """PCM16 from a 16 kHz mono 16-bit WAV, the contract's preferred format."""
+    # Fast path: the contract's preferred format (PCM16, 16 kHz, mono WAV) needs no ffmpeg (~35 ms saved).
     cap = seconds * 32000 + 65536
     data = await source.read(cap + 1)
     try:
@@ -65,7 +66,43 @@ async def decode(source, seconds):
                 return pcm
     except (wave.Error, EOFError):
         pass
-    raise Fault(415, "bad_audio", "Cannot decode audio.")
+    await source.seek(0)
+    # Only pipe input is permitted, including for nested FFmpeg protocols.
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "pipe",
+        "-i", "pipe:0", "-map", "0:a:0", "-t", str(seconds + 1), "-ac", "1", "-ar",
+        "16000", "-f", "s16le", "pipe:1", stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    async def feed():
+        try:
+            while chunk := await source.read(65536):
+                proc.stdin.write(chunk)
+                await proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            proc.stdin.close()
+
+    writer = asyncio.create_task(feed())
+    try:
+        async with asyncio.timeout(max(30, seconds)):
+            pcm = await proc.stdout.read()
+            await proc.wait()
+            await writer
+    except TimeoutError:
+        raise Fault(415, "bad_audio", "Audio decoding timed out.") from None
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.stdout.read()
+            await proc.wait()
+        writer.cancel()
+        await asyncio.gather(writer, return_exceptions=True)
+    if len(pcm) > seconds * 32000:
+        raise Fault(413, "audio_too_long", "Audio exceeds the configured duration.")
+    if proc.returncode:
+        raise Fault(415, "bad_audio", "Cannot decode audio.")
+    return pcm
 
 
 def create_app(transport=None):
@@ -130,7 +167,7 @@ def create_app(transport=None):
         auth(request)
         return dict(contract="0.7", modes=list(MODES), listen=dict(available=False, speakers=False, speaker_model=None),
                     speeds=["accurate"], languages=["auto", "en", "zh"], max_audio_seconds=limit,
-                    max_dictionary_terms=500, audio_formats=["wav"])
+                    max_dictionary_terms=500, audio_formats=["wav", "m4a", "webm", "mp3"])
 
     async def process(opts, pcm, start, decode_ms):
         if opts.speed == "fast":
