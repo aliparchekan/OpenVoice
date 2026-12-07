@@ -228,13 +228,23 @@ DATED = re.compile(r"\b(?:today|tonight|tomorrow|yesterday|date|day|days|week|we
                    r"这个月|下个月|上个月|现在|几天|多久|节日|生日|春节|圣诞", re.I)
 
 
-def respond(raw, options):
-    """Messages for respond mode: answer the request, or rewrite the selected text."""
+def respond(raw, options, actions=False):
+    """Messages for respond mode: answer the request, or rewrite the selected text.
+    actions: tools that act on the user's computer (MCP) are offered."""
     system = RESPOND
     # The model has no clock (asked the date, it said April 2025), but a date in the prompt also broke its arithmetic
-    # ("15% of 80" -> 10.4), so it is given only when the request or the conversation is about time.
-    if any(DATED.search(t) for t in [raw, *(turn.content for turn in options.history)]):
+    # ("15% of 80" -> 10.4), so it is given only when the request or the conversation is about time, or when tools
+    # may set reminders.
+    if actions or any(DATED.search(t) for t in [raw, *(turn.content for turn in options.history)]):
         system += f" Today is {datetime.now():%A %d %B %Y}."
+    if actions:
+        system += (" Some tools act on the user's computer or accounts. When the user asks for such an action, call the "
+                   "tool right away: the user is asked to confirm every action before it runs, so never ask for "
+                   "permission in text. Say that something was done only when a tool result says so. "
+                   "You do not know the time of day without a tool. "
+                   # last on purpose: after a text-only turn in the history, the model claimed "reminder created"
+                   # without calling the tool; the same hint in the user turn flipped Chinese answers to English
+                   "For any action, call the tool; never say it is done unless a tool result says so.")
     if options.output_language:
         system += f" Write the answer in {LANGUAGES[options.output_language]}."
     else:
