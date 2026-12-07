@@ -9,12 +9,13 @@ import wave
 from contextlib import asynccontextmanager, contextmanager
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 
 from .. import router
+from . import vad as vad_module
 from .options import Options
 
 # Transcription only for now; clean-up, translation and answers arrive with the PRs that follow.
@@ -105,7 +106,9 @@ async def decode(source, seconds):
     return pcm
 
 
-def create_app(transport=None):
+def create_app(transport=None, vad_factory=None):
+    """vad_factory: makes one voice-activity scorer per listening session (tests inject a fake)."""
+    vad_factory = vad_factory or vad_module.SileroVAD
     host = os.getenv("OPENVOICE_HOST", "127.0.0.1")
     token = os.getenv("OPENVOICE_TOKEN", "")
     if host != "127.0.0.1" and not token:
@@ -180,11 +183,14 @@ def create_app(transport=None):
     @app.get("/v1/capabilities")
     async def capabilities(request: Request):
         auth(request)
-        return dict(contract="0.7", modes=list(MODES), listen=dict(available=False, speakers=False, speaker_model=None),
-                    speeds=["accurate", "fast"] if "asr_fast" in urls else ["accurate"], languages=["auto", "en", "zh"], max_audio_seconds=limit,
-                    max_dictionary_terms=500, audio_formats=["wav", "m4a", "webm", "mp3"])
+        return dict(contract="0.7", modes=list(MODES),
+                    listen=dict(available=vad_module.MODEL.is_file(), vad="silero", vad_models=["silero", "level"],
+                                speakers=False, speaker_model=None),
+                    speeds=["accurate", "fast"] if "asr_fast" in urls else ["accurate"], languages=["auto", "en", "zh"],
+                    max_audio_seconds=limit, max_dictionary_terms=500,
+                    audio_formats=["wav", "pcm_s16le", "m4a", "webm", "mp3"])
 
-    async def process(opts, pcm, start, decode_ms):
+    async def process(opts, pcm, start, decode_ms, emit=None):
         if opts.speed == "fast" and "asr_fast" not in urls:
             raise Fault(400, "unsupported_option", "This host has no fast speech model.")
         warnings = []
@@ -219,6 +225,8 @@ def create_app(transport=None):
             except (httpx.HTTPStatusError, ValueError, KeyError, TypeError):
                 raise Fault(502, "asr_failed", "Recognizer returned an invalid response.") from None
             timings["asr"] = round((time.monotonic()-t)*1000)
+            if emit:
+                await emit("transcript", dict(raw=raw, language=language))
             if language == "auto":
                 warnings.append("language_uncertain")
         timings["total"] = round((time.monotonic()-start)*1000)
@@ -260,4 +268,128 @@ def create_app(transport=None):
             except (ValueError, TypeError, HTTPException):
                 raise invalid() from None
 
+    @app.websocket("/v1/listen")
+    async def listen(ws: WebSocket):
+        """Hands-free session: the client streams the microphone; the host finds utterances with a VAD model,
+        sends live partial text while the user speaks, and transcribes each utterance."""
+        await ws.accept()
+        lock, queue, tasks = asyncio.Lock(), asyncio.Queue(), []
+
+        async def send(event):
+            async with lock:
+                await ws.send_json(event)
+
+        try:
+            auth(ws, query=True)
+            with slot():
+                async with asyncio.timeout(30):
+                    first = await ws.receive()
+                if first["type"] == "websocket.disconnect":
+                    return
+                msg = json.loads(first.get("text") or "null")
+                if not isinstance(msg, dict) or msg.get("type") != "start" or msg.get("audio") != dict(
+                        encoding="pcm_s16le", sample_rate=16000, channels=1):
+                    raise invalid()
+                opts = options(msg.get("options", {}))
+                tuning = msg.get("vad") or {}
+                end_ms = tuning.get("end_silence_ms", 512)
+                if not isinstance(end_ms, int) or not 200 <= end_ms <= 2000:
+                    raise invalid()
+                partials = tuning.get("partials", True) is not False
+                if tuning.get("model", "silero") not in ("silero", "level"):
+                    raise invalid()
+                if not isinstance(msg.get("speakers", False), bool):
+                    raise invalid()
+                if msg.get("speakers"):  # speaker labels arrive with the Meetings PR, behind Labs
+                    raise Fault(400, "unsupported_option", "Speaker labels are unavailable.")
+                vad = vad_module.LevelVAD() if tuning.get("model") == "level" else vad_factory()
+                seg = vad_module.Segmenter(end_chunks=max(1, end_ms // 32))
+                partial_route = dict(speed="fast") if "asr_fast" in urls else {}
+                await send(dict(type="ready", request_id=opts.request_id))
+
+                async def utterances():
+                    while (item := await queue.get()) is not None:
+                        n, pcm = item
+                        async def emit(kind, data, n=n):
+                            await send(dict(type=kind, utterance=n, **data))
+                        u = opts.model_copy(update=dict(request_id=f"{opts.request_id}-{n}"))
+                        try:
+                            result = await process(u, pcm, time.monotonic(), 0, emit)
+                        except Fault as fault:
+                            await send(dict(type="error", utterance=n, error=fault.detail))
+                            continue
+                        await send(dict(type="final", utterance=n, result=result))
+
+                async def partial(n, pcm):
+                    p = opts.model_copy(update=partial_route)
+                    try:
+                        result = await process(p, pcm, time.monotonic(), 0)
+                        if result["raw"] and seg.active and current[0] == n:
+                            await send(dict(type="partial", utterance=n, text=result["raw"]))
+                    except Fault:
+                        pass  # a missed partial is harmless; the final transcript follows
+
+                worker = asyncio.create_task(utterances())
+                tasks.append(worker)
+                buf, current, last_partial, partial_task = bytearray(), [0], 0, None
+                while True:
+                    frame = await asyncio.wait_for(ws.receive(), timeout=30)
+                    if frame["type"] == "websocket.disconnect":
+                        return
+                    chunk = frame.get("bytes")
+                    if chunk is None:
+                        if json.loads(frame.get("text") or "null") != {"type": "stop"}:
+                            raise invalid()
+                        event = seg.flush()
+                        if event and event[0] == "end":
+                            await send(dict(type="speech_end", utterance=current[0]))
+                            await queue.put((current[0], event[1]))
+                        await queue.put(None)
+                        await worker
+                        await send(dict(type="done"))
+                        await ws.close()
+                        return
+                    if len(chunk) % 2 or len(chunk) > 64000:
+                        raise invalid()
+                    buf.extend(chunk)
+                    while len(buf) >= vad_module.CHUNK_BYTES:
+                        piece = bytes(buf[:vad_module.CHUNK_BYTES])
+                        del buf[:vad_module.CHUNK_BYTES]
+                        event = seg.feed(piece, vad(piece))
+                        if event and event[0] == "start":
+                            current[0] += 1
+                            last_partial = 0
+                            await send(dict(type="speech_start", utterance=current[0]))
+                        elif event and event[0] in ("end", "drop"):
+                            if partial_task:
+                                partial_task.cancel()
+                            await send(dict(type="speech_end" if event[0] == "end" else "speech_dropped", utterance=current[0]))
+                            if event[0] == "end":
+                                await queue.put((current[0], event[1]))
+                        elif seg.active and partials:
+                            heard = len(seg.audio())
+                            if heard - last_partial >= 19200 and not (partial_task and not partial_task.done()):
+                                last_partial = heard  # about every 0.6 s of new speech, one at a time
+                                partial_task = asyncio.create_task(partial(current[0], seg.audio()))
+                                tasks.append(partial_task)
+        except WebSocketDisconnect:
+            return
+        except Exception as exc:
+            await ws_fail(ws, exc)
+        finally:
+            for task in tasks:
+                task.cancel()
+
+    async def ws_fail(ws, exc):
+        if isinstance(exc, Fault):
+            fault = exc
+        elif isinstance(exc, (TimeoutError, ValueError, TypeError)):
+            fault = invalid()
+        else:
+            fault = Fault(500, "internal", "Host error.")
+        try:
+            await ws.send_json(dict(type="error", error=fault.detail))
+            await ws.close(code=1011 if fault.status >= 500 else 1008)
+        except (RuntimeError, WebSocketDisconnect):
+            pass  # the client is already gone
     return app

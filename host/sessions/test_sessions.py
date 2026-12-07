@@ -9,6 +9,8 @@ from fastapi.testclient import TestClient
 
 from .app import create_app, wav
 
+START = {"type": "start", "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}}
+
 
 @pytest.fixture
 def backend(monkeypatch):
@@ -56,8 +58,8 @@ def test_health_down(monkeypatch):
 def test_dictate(backend):
     with connect(backend) as c:
         caps = c.get("/v1/capabilities").json()
-        assert caps["contract"] == "0.7" and caps["modes"] == ["transcribe"] and caps["audio_formats"] == ["wav", "m4a", "webm", "mp3"]
-        assert not caps["listen"]["available"] and caps["speeds"] == ["accurate"]
+        assert caps["contract"] == "0.7" and caps["modes"] == ["transcribe"] and caps["audio_formats"] == ["wav", "pcm_s16le", "m4a", "webm", "mp3"]
+        assert caps["listen"]["available"] and not caps["listen"]["speakers"] and caps["speeds"] == ["accurate"]
         opts = {"dictionary": [{"term": "OpenVoice", "aliases": ["open voice"]}], "language": "en"}
         result = post(c, opts).json()
         assert (result["text"], result["raw"], result["language"], result["mode"]) == ("um hi there", "um hi there", "en", "transcribe")
@@ -163,3 +165,108 @@ def test_other_origins_work_with_the_token(backend, monkeypatch):
     monkeypatch.setenv("OPENVOICE_TOKEN", "test")
     with connect(backend) as c:
         assert c.get("/v1/health", headers={"origin": "tauri://localhost", "Authorization": "Bearer test"}).status_code == 200
+
+
+# --- hands-free listening (/v1/listen) ---
+
+class FakeVAD:
+    """Non-silent chunks are speech."""
+    def __call__(self, chunk):
+        return 0.9 if any(chunk) else 0.0
+
+
+def speak(ws, seconds_quiet_before=0.3, seconds_speech=1.0, seconds_quiet_after=0.8, voice=b"\1\0"):
+    for seconds, sample in ((seconds_quiet_before, b"\0\0"), (seconds_speech, voice), (seconds_quiet_after, b"\0\0")):
+        for _ in range(int(seconds * 10)):
+            ws.send_bytes(sample * 1600)  # 100 ms frames
+
+
+def listen_events(ws, until):
+    out = []
+    while True:
+        event = ws.receive_json()
+        out.append(event)
+        if event["type"] == until:
+            return out
+
+
+def listening(transport):
+    return TestClient(create_app(transport, vad_factory=FakeVAD), base_url="http://127.0.0.1")
+
+
+@pytest.mark.parametrize("start_fields", [{}, {"speakers": False}, {"options": {"mode": "transcribe"}}])
+def test_listen_session_transcribes_each_utterance(backend, start_fields):
+    with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, **start_fields})
+        assert ws.receive_json()["type"] == "ready"
+        for n in (1, 2):
+            speak(ws)
+            events = listen_events(ws, "final")
+            kinds = [e["type"] for e in events]
+            assert kinds[0] == "speech_start" and "speech_end" in kinds and "transcript" in kinds
+            assert events[-1]["utterance"] == n and events[-1]["result"]["text"] == "um hi there"
+        ws.send_json({"type": "stop"})
+        assert listen_events(ws, "done")[-1]["type"] == "done"
+
+
+def test_listen_sends_live_partials(backend):
+    with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json(START)
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws, seconds_speech=2.0)
+        events = listen_events(ws, "final")
+        assert any(e["type"] == "partial" and e["text"] == "um hi there" for e in events)
+
+
+def test_listen_level_vad_and_pause_are_chosen_per_session(backend):
+    with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, "vad": {"model": "level", "end_silence_ms": 800}})
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws, voice=b"\0\x30", seconds_quiet_after=1.0)  # loud square-ish signal, then 1 s of silence
+        assert listen_events(ws, "final")[-1]["result"]["text"] == "um hi there"
+
+
+@pytest.mark.parametrize("start,code", [
+    ({**START, "vad": {"end_silence_ms": 50}}, "bad_request"), ({**START, "vad": {"model": "webrtc"}}, "bad_request"),
+    ({**START, "audio": {"encoding": "pcm_s16le", "sample_rate": 44100, "channels": 1}}, "bad_request"),
+    ({"type": "stop"}, "bad_request"), ({**START, "speakers": "yes"}, "bad_request"),
+    ({**START, "speakers": True}, "unsupported_option"),  # speaker labels arrive later, behind Labs
+    ({**START, "options": {"mode": "respond"}}, "unsupported_option"),
+])
+def test_listen_rejects_bad_start(backend, start, code):
+    with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json(start)
+        assert ws.receive_json()["error"]["code"] == code
+
+
+@pytest.mark.parametrize("frame", [{"type": "cancel"}, b"\0\0\0"])
+def test_listen_ends_on_an_unknown_message_or_a_broken_frame(backend, frame):
+    with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json(START)
+        assert ws.receive_json()["type"] == "ready"
+        (ws.send_bytes if isinstance(frame, bytes) else ws.send_json)(frame)
+        assert ws.receive_json()["error"]["code"] == "bad_request"
+
+
+def test_listen_checks_access_and_takes_a_slot(backend, monkeypatch):
+    monkeypatch.setenv("OPENVOICE_MAX_SESSIONS", "1")
+    with listening(backend[0]) as c:
+        with c.websocket_connect("ws://127.0.0.1/v1/listen", headers={"origin": "http://evil.example"}) as ws:
+            assert ws.receive_json()["error"]["code"] == "forbidden_origin"
+        with c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+            ws.send_json(START)
+            assert ws.receive_json()["type"] == "ready"
+            assert post(c).status_code == 429  # the open session holds the only slot
+            ws.send_json({"type": "stop"})
+            assert ws.receive_json()["type"] == "done"
+        assert post(c).status_code == 200
+
+
+def test_listen_token_in_the_query(backend, monkeypatch):
+    monkeypatch.setenv("OPENVOICE_TOKEN", "test")
+    with listening(backend[0]) as c:
+        with c.websocket_connect("/v1/listen") as ws:
+            assert ws.receive_json()["error"]["code"] == "unauthorized"
+        with c.websocket_connect("/v1/listen?token=test") as ws:  # browsers cannot set headers on a WebSocket
+            ws.send_json(START)
+            assert ws.receive_json()["type"] == "ready"
