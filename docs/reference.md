@@ -1,4 +1,4 @@
-# Reference: the OpenVoice host API (contract 0.7)
+# Reference: the OpenVoice host API (contract 0.8)
 
 This is the only interface between OpenVoice clients (desktop input method, phone, web) and the Personal Host. Clients never call model servers directly. The host's voice-session service (`host/sessions`) sits in front of local model workers (`host/workers`), chosen by the provider router (`host/router`). It may run on the same Mac (`http://127.0.0.1:<port>`) or on a GPU server; apps cannot tell the difference.
 
@@ -34,15 +34,16 @@ Without a token, the host serves only this machine's own pages: a request whose 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `request_id` | string (≤ 64) | generated | Client-generated id. Repeating a finished id within 10 minutes returns the same result (safe retry). |
-| `mode` | `"transcribe"` \| `"polish"` \| `"translate"` \| `"respond"` | `"polish"` | `transcribe` = recognition only (plus the user's own `replacements`, if sent). `polish` = recognition, then LLM clean-up (fillers, false starts, self-corrections such as "2 p.m. No, 3 p.m." → "3 p.m.", punctuation, formatting). `translate` = recognition, then translation of the **raw** transcript into `output_language`; `raw` keeps what was said. Reserved for later: `"rewrite"`, `"command"`. |
+| `mode` | `"transcribe"` \| `"polish"` \| `"translate"` \| `"respond"` \| `"summarize"` | `"polish"` | `transcribe` = recognition only (plus the user's own `replacements`, if sent). `polish` = recognition, then LLM clean-up (fillers, false starts, self-corrections such as "2 p.m. No, 3 p.m." → "3 p.m.", punctuation, formatting). `translate` = recognition, then translation of the **raw** transcript into `output_language`; `raw` keeps what was said. `summarize` = recognition, then a short summary in the language spoken (see Summarize mode). Reserved for later: `"rewrite"`, `"command"`. |
 | `language` | string | `"auto"` | BCP-47 hint (`en`, `zh`, `zh-Hant`, `yue`, ...) or `auto`. Mixed Chinese-English is normal and needs no flag. |
 | `output_language` | string | none | Required for `translate`, rejected for other modes (`400 unsupported_option`). One of `capabilities.output_languages` (`en`, `zh`, `zh-Hant`, `yue`, `ja`, `ko`, `fr`, `de`, `es`, …). |
 | `speed` | `"accurate"` \| `"fast"` | `"accurate"` | `fast` uses the 4-bit speech model: about 100 ms faster, slightly more errors on mixed Chinese-English. `400 unsupported_option` when `capabilities.speeds` lacks it. |
 | `clean_up` | boolean | `true` | For `translate`: drop hesitations (`um`, `uh`, `ah`, `er`, `hmm`, `呃`, `嗯`) from English and Chinese speech before translating (in other languages such words can mean something: German `er` is "he"), so the translation has none. Words that may mean something (`you know`, `那个`, repeats) stay. A spoken self-correction ("at 2 p.m. No, 3 p.m.", "John. Sorry, I mean Jake", "两点的会。不对，三点") is resolved by the clean-up model first, so only "3 p.m." is translated; that one extra call (~0.2–0.3 s) happens only when such a cue is heard. `false` translates every word; `raw` always keeps them. Ignored by other modes (`polish` always resolves self-corrections). |
+| `form` | `"paragraph"` \| `"bullets"` | `"paragraph"` | For `summarize`: one short paragraph, or lines starting with `- `. Rejected for other modes (`400 unsupported_option`). |
 | `style` | `"as_is"` \| `"casual"` \| `"neutral"` \| `"formal"` | `"neutral"` | Tone for `polish`. `as_is` keeps the wording and only fixes fillers and punctuation. |
 | `instructions` | string (≤ 2000) | none | The user's own rule for this app or for all apps ("use British spelling", "bullets for lists"). Added to the polish prompt. |
 | `dictionary` | `DictTerm[]` (≤ 500) | `[]` | Names and jargon. Sent to the speech model as context where it supports that, and always to the LLM. |
-| `replacements` | `Replacement[]` (≤ 500) | `[]` | The user's own shortcuts, `{say, write}` (`say` ≤ 100 characters, `write` ≤ 2000): whenever `say` is heard as whole words, in any case, `write` is written instead ("btw" → "by the way", "my email" → the address). Applied in `transcribe` and `polish` (after recognition and clean-up, so the model never sees the expansion) and in `translate` (before translating; `write` is kept as it is). Not used in `respond`. `raw` keeps what was said. |
+| `replacements` | `Replacement[]` (≤ 500) | `[]` | The user's own shortcuts, `{say, write}` (`say` ≤ 100 characters, `write` ≤ 2000): whenever `say` is heard as whole words, in any case, `write` is written instead ("btw" → "by the way", "my email" → the address). Applied in `transcribe`, `polish` and `summarize` (after recognition and clean-up, so the model never sees the expansion) and in `translate` (before translating; `write` is kept as it is). Not used in `respond`. `raw` keeps what was said. |
 | `context` | `AppContext` | none | Where the text will go. |
 
 `DictTerm`: `{ "term": "WorkSwarm", "aliases": ["work swarm", "works for"] }`. `term` is the spelling to output. `aliases` are known mishearings the LLM may map to it.
@@ -74,7 +75,7 @@ Without a token, the host serves only this machine's own pages: a request whose 
 ```
 
 - `text` is what the app inserts. `raw` is the recognizer's output, kept for history and retry.
-- `warnings` values: `polish_failed` (`text` equals `raw`), `polish_not_needed` (the transcript had no fillers, repeats or dictionary aliases, so the clean-up model was skipped and `text` equals `raw`), `translate_failed` (`text` equals `raw`), `respond_failed` (no answer; `text` is empty), `polish_skipped_empty`, `dictionary_truncated`, `context_truncated`, `language_uncertain`, `noise_removed` (a cough, sneeze or sound tag written as words, or an utterance of only hesitation, was left out of `text`; `raw` keeps it).
+- `warnings` values: `polish_failed` (`text` equals `raw`), `polish_not_needed` (the transcript had no fillers, repeats or dictionary aliases, so the clean-up model was skipped and `text` equals `raw`), `translate_failed` (`text` equals `raw`), `summary_not_needed` (under 40 words or 80 Chinese characters: nothing to shorten, so the model was skipped), `summarize_failed` (`text` is the transcript without hesitations), `respond_failed` (no answer; `text` is empty), `polish_skipped_empty`, `dictionary_truncated`, `context_truncated`, `language_uncertain`, `noise_removed` (a cough, sneeze or sound tag written as words, or an utterance of only hesitation, was left out of `text`; `raw` keeps it).
 - `timings_ms` is measured on the host. Apps add their own upload and insert times for end-to-end numbers.
 - An empty recording gives `200` with `text: ""` and `raw: ""`, never an error.
 
@@ -113,8 +114,8 @@ The LLM never causes an error response; its failures become `warnings: ["polish_
 
 ```json
 {
-  "contract": "0.7",
-  "modes": ["transcribe", "polish", "translate", "respond"],
+  "contract": "0.8",
+  "modes": ["transcribe", "polish", "translate", "respond", "summarize"],
   "listen": {"available": true, "vad": "silero", "vad_models": ["silero", "level", "off"],
              "speakers": true, "speaker_model": "nemotron-3-diarization-q8_0"},
   "speeds": ["accurate", "fast"],
@@ -140,6 +141,13 @@ Apps read this at start and hide what is not available.
 - `options`: `DictateOptions` as a JSON string (optional; defaults apply).
 
 Response: `200 DictateResult`, or an error as above. This is the whole MVP: record until the hotkey is released, send, insert `text`.
+
+### Summarize mode
+
+- **`mode: "summarize"`** on `/v1/dictate` and `/v1/listen`: the transcript, without hesitations in English and Chinese, is summarized by the text model in the language spoken. `form` picks a paragraph or bullets; dictionary terms keep their spelling; `replacements` apply to the summary. `output_language` is rejected.
+- Under 40 words (or 80 Chinese characters) there is nothing to shorten: `text` is the transcript and the warning is `summary_not_needed`.
+- A summary is kept only if the model finished, it is shorter than the source, it is in the source's language, and every number in it appears in the source. Otherwise, or when the model fails or the text is too long for its context, `text` is the transcript and the warning is `summarize_failed`.
+- In `/v1/listen` each utterance is summarized on its own, so use push-to-talk (`"vad": {"model": "off"}`) to summarize a whole dictation.
 
 ### Respond mode, streaming and follow-ups
 

@@ -37,10 +37,11 @@ class Turn(Fields):
 
 class Options(Fields):
     request_id: str = Field(default="", max_length=64)
-    mode: Literal["transcribe", "polish", "translate", "respond"] = "polish"
+    mode: Literal["transcribe", "polish", "translate", "respond", "summarize"] = "polish"
     language: str = Field(default="auto", pattern=r"^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$")
     output_language: str = Field(default="", pattern=r"^([a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*)?$")
     style: Literal["as_is", "casual", "neutral", "formal"] = "neutral"
+    form: Literal["paragraph", "bullets"] = "paragraph"  # summarize only
     clean_up: bool = True  # translate: drop um, uh, 呃, 嗯 and resolve "2 p.m. No, 3 p.m." before translating
     speed: Literal["accurate", "fast"] = "accurate"  # fast: the 4-bit speech model, when the host has one
     history: list[Turn] = Field(default_factory=list, max_length=20)  # respond: earlier turns, for follow-ups

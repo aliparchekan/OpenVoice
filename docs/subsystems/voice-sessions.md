@@ -11,10 +11,10 @@ Status: Listen milestone, on `main`. Code: `host/sessions/app.py`. API: [referen
 1. **Decode** (`decode`): 16 kHz mono PCM16 WAV is read directly (about 35 ms saved); anything else goes through ffmpeg, pipe-only, capped at `OPENVOICE_MAX_AUDIO_SECONDS`.
 2. **Recognize** on the accurate or fast route (`speed`), with dictionary terms as the recognizer's prompt.
 3. **Drop noise** (`noise.py`): a cough or sneeze written as words, sound tags, or an utterance that is only hesitation. `raw` keeps what the recognizer heard; the warning `noise_removed` says something went.
-4. **Mode:** `transcribe` as is, `polish` ([asr-pipeline](asr-pipeline.md)), `translate` ([translation](translation.md)), or `respond` (below).
-5. **Replacements** ("btw" → "by the way") in `transcribe` and `polish`, after clean-up so the model never sees the expansion.
+4. **Mode:** `transcribe` as is, `polish` or `summarize` ([asr-pipeline](asr-pipeline.md)), `translate` ([translation](translation.md)), or `respond` (below).
+5. **Replacements** ("btw" → "by the way") in `transcribe`, `polish` and `summarize`, after the model so it never sees the expansion.
 
-Every stage after recognition fails soft: the transcript comes back with a warning (`polish_failed`, `translate_failed`, `respond_failed`). Only a recognizer failure is an error, and then the client keeps the audio.
+Every stage after recognition fails soft: the transcript comes back with a warning (`polish_failed`, `translate_failed`, `summarize_failed`, `respond_failed`). Only a recognizer failure is an error, and then the client keeps the audio.
 
 ## Listening sessions (`/v1/listen`)
 

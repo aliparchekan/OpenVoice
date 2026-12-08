@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: OpenVoice host API
-  version: "0.7"  # the contract version; GET /v1/capabilities reports the same
+  version: "0.8"  # the contract version; GET /v1/capabilities reports the same
   description: >
-    HTTP part of the OpenVoice host API, contract 0.7. Principles, auth and the
+    HTTP part of the OpenVoice host API, contract 0.8. Principles, auth and the
     one streaming route, the /v1/listen WebSocket, are in reference.md.
 servers:
   - url: http://127.0.0.1:8765
@@ -111,7 +111,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
   /v1/dictate:
     post:
-      summary: Recognise one recording, then clean up, translate or respond (add ?stream=1 for server-sent events)
+      summary: Recognise one recording, then clean up, translate, summarize or respond (add ?stream=1 for server-sent events)
       requestBody:
         required: true
         content:
@@ -161,7 +161,7 @@ components:
       additionalProperties: false
       properties:
         request_id: { type: string, maxLength: 64 }
-        mode: { type: string, enum: [transcribe, polish, translate, respond], default: polish }
+        mode: { type: string, enum: [transcribe, polish, translate, respond, summarize], default: polish }
         language: { type: string, default: auto, description: "BCP-47 hint or 'auto'" }
         output_language: { type: string, description: "Required for translate, optional for respond, rejected otherwise" }
         speed: { type: string, enum: [accurate, fast], default: accurate }
@@ -169,6 +169,7 @@ components:
           type: array
           maxItems: 20
           items: { $ref: "#/components/schemas/Turn" }
+        form: { type: string, enum: [paragraph, bullets], default: paragraph, description: "summarize only: one short paragraph or a bullet list" }
         clean_up: { type: boolean, default: true, description: "translate: drop um, uh, ah, er, hmm, 呃, 嗯 (English and Chinese speech) and resolve spoken self-corrections (2 p.m. No, 3 p.m.) before translating" }
         style: { type: string, enum: [as_is, casual, neutral, formal], default: neutral }
         instructions: { type: string, maxLength: 2000 }
@@ -179,7 +180,7 @@ components:
         replacements:
           type: array
           maxItems: 500
-          description: "The user's shortcuts. Applied in transcribe, polish and translate; not in respond. raw keeps what was said."
+          description: "The user's shortcuts. Applied in transcribe, polish, translate and summarize; not in respond. raw keeps what was said."
           items: { $ref: "#/components/schemas/Replacement" }
         context: { $ref: "#/components/schemas/AppContext" }
     Turn:
@@ -225,7 +226,7 @@ components:
         text: { type: string }
         raw: { type: string }
         language: { type: string }
-        mode: { type: string, enum: [transcribe, polish, translate, respond] }
+        mode: { type: string, enum: [transcribe, polish, translate, respond, summarize] }
         tool_calls:
           type: array
           items: { type: object, properties: { name: { type: string }, arguments: { type: object }, ms: { type: integer } } }
@@ -233,7 +234,7 @@ components:
           type: array
           items:
             type: string
-            enum: [polish_failed, polish_not_needed, translate_failed, respond_failed, polish_skipped_empty, dictionary_truncated, context_truncated, language_uncertain, noise_removed]
+            enum: [polish_failed, polish_not_needed, translate_failed, summary_not_needed, summarize_failed, respond_failed, polish_skipped_empty, dictionary_truncated, context_truncated, language_uncertain, noise_removed]
         timings_ms:
           type: object
           properties:

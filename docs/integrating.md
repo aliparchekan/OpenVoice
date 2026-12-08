@@ -32,7 +32,7 @@ Call `GET /v1/capabilities` once at start and hide what the host does not offer:
 - `listen.speakers`: speaker labels;
 - `tools`: built-in and MCP tools.
 
-`contract` names the API version, which is 0.7 in this document. New fields can appear in any 0.x version, so ignore fields you don't know.
+`contract` names the API version, which is 0.8 in this document. New fields can appear in any 0.x version, so ignore fields you don't know.
 
 ## One recording: `POST /v1/dictate`
 
@@ -43,6 +43,7 @@ One request carries one recording: WAV, 16 kHz, mono, PCM16 is fastest; other fo
 | Exact words | `{"mode": "transcribe"}` | what the recognizer heard (with the user's `replacements`, if sent) |
 | Dictation | `{"mode": "polish"}` | what they said, without fillers |
 | Spoken translation | `{"mode": "translate", "output_language": "zh"}` | the translation (`raw` keeps the original) |
+| Summary | `{"mode": "summarize", "form"?: "bullets"}` | a short summary in the language spoken (`raw` keeps the original) |
 | Ask or rewrite | `{"mode": "respond", "output_language"?: "zh", "context"?: {"selected_text": "..."}}` | the answer or rewritten text |
 
 - **Speed:** add `"speed": "fast"` for the 4-bit speech model (about 100 ms faster, slightly more errors on mixed Chinese-English), when `capabilities.speeds` lists it.

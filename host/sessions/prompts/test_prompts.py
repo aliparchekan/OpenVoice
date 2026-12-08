@@ -3,7 +3,8 @@ from datetime import datetime
 import pytest
 
 from ..options import Options, Replacement, Term, Turn
-from . import accepted, chinese, corrected, needs_polish, replaced, respond, text_call, tidy, unfill
+from . import (accepted, chinese, corrected, needs_polish, numbers, replaced, respond, summarized, summary, text_call, tidy, unfill,
+               worth_summarizing)
 
 
 @pytest.mark.parametrize("raw, clean", [
@@ -151,3 +152,75 @@ def test_replacements(text, out):
     table = [Replacement(say=s, write=w) for s, w in [("btw", "by the way"), ("asap", "ASAP"), ("my email", "sam@example.com"),
                                                         ("我的邮箱", "sam@example.com"), ("open voice", "OpenVoice")]]
     assert replaced(text, table) == out
+
+
+# --- summarize mode ---
+
+def test_worth_summarizing_needs_40_words_or_80_han():
+    assert not worth_summarizing("one two three " * 13)  # 39 words
+    assert worth_summarizing("one two three four " * 10)  # 40 words
+    assert not worth_summarizing("交" * 79) and worth_summarizing("交" * 80)
+
+
+def test_summary_prompt_names_the_form_and_keeps_terms():
+    m = summary("long text", "bullets", [Term(term="OpenVoice")])
+    assert m[-1]["content"].endswith("long text") and "OpenVoice" in m[0]["content"] and "bullet" in m[0]["content"].lower()
+    assert "bullet" not in summary("long text", "paragraph")[0]["content"].lower()
+
+
+SOURCE = "We moved delivery to Friday and the budget stays at 1,500 dollars, " * 3
+
+
+def test_summarized_accepts_a_shorter_faithful_summary():
+    assert summarized(SOURCE, "Delivery moves to Friday; budget stays 1500 dollars.")
+    mixed = "我们把 delivery 改到周五，预算还是一千五百，" * 6
+    assert summarized(mixed, "delivery 改到周五，预算不变。")  # Chinese with an English word stays Chinese
+
+
+@pytest.mark.parametrize("candidate", [
+    "Delivery moves to Friday; budget is 2000 dollars.",  # an invented number
+    SOURCE + " Extra.",  # not shorter
+    "交付改到周五，预算一千五百美元。",  # another language
+    "", "   ", None])
+def test_summarized_rejects(candidate):
+    assert not summarized(SOURCE, candidate)
+
+
+@pytest.mark.parametrize("source, candidate", [
+    ("It ships on the first of March and costs fifteen hundred dollars.", "Ships March 1, costs 1500 dollars."),
+    ("We need twenty-five chairs and two hundred and forty cups.", "25 chairs, 240 cups."),
+    ("文件超过五十页会崩溃，预算十五万，下个月一号开始，两个客户反馈。", "超过50页崩溃，预算150000，1号开始，2个客户。"),
+])
+def test_numbers_count_spelled_out_numbers(source, candidate):
+    assert numbers(candidate) <= numbers(source)
+
+
+def test_numbers_still_catch_a_changed_number():
+    assert not numbers("Budget 2000.") <= numbers("The budget is fifteen hundred.")
+    assert not numbers("预算160000") <= numbers("预算十五万")
+    assert numbers("costs 1,500, then 2,3") == {1500, 2, 3}  # only a thousands comma joins digits
+
+
+@pytest.mark.parametrize("source, candidate", [
+    ("The budget is 2 million dollars.", "Budget: 2 billion dollars."),
+    ("预算是3万元。", "预算3亿元。"),
+    ("We expect about fifty people.", "About a hundred people."),
+    ("会议定在二零二六年。", "会议在二零一六年。"),
+    ("Between five and ten people came.", "15 people came."),
+])
+def test_numbers_catch_a_changed_magnitude_or_a_sum(source, candidate):
+    assert not numbers(candidate) <= numbers(source)
+
+
+@pytest.mark.parametrize("source, candidate", [
+    ("Between five and ten people came.", "5 to 10 people came."),
+    ("Use rooms one, two and three.", "Rooms 1, 2 and 3."),
+    ("We meet at eleven thirty.", "Meet at 11:30."),
+    ("价格是一千五，另一个三百五，总共一万五。", "1500、350，共15000。"),
+    ("一百零五个人。", "105人。"),
+    ("Doors open at 09:00 and it costs 3.50.", "Opens 9:00, costs 3.5."),
+    ("It costs two million dollars.", "Costs 2 million dollars."),
+    ("a dozen eggs", "12 eggs"),
+])
+def test_numbers_accept_the_same_number_written_another_way(source, candidate):
+    assert numbers(candidate) <= numbers(source)

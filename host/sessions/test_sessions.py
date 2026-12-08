@@ -88,7 +88,7 @@ def test_health_down(monkeypatch):
 def test_dictate(backend):
     with connect(backend) as c:
         caps = c.get("/v1/capabilities").json()
-        assert caps["contract"] == "0.7" and caps["modes"] == ["transcribe", "polish", "translate", "respond"] and caps["audio_formats"] == ["wav", "pcm_s16le", "m4a", "webm", "mp3"]
+        assert caps["contract"] == "0.8" and caps["modes"] == ["transcribe", "polish", "translate", "respond", "summarize"] and caps["audio_formats"] == ["wav", "pcm_s16le", "m4a", "webm", "mp3"]
         assert caps["listen"]["available"] and not caps["listen"]["speakers"] and caps["speeds"] == ["accurate"]
         opts = {"dictionary": [{"term": "OpenVoice", "aliases": ["open voice"]}], "language": "en", "mode": "transcribe"}
         result = post(c, opts).json()
@@ -170,6 +170,84 @@ def test_translate_applies_a_correction_before_translating():
         sent.clear()
         post(c, {"mode": "translate", "output_language": "fr", "clean_up": False})
     assert len(sent) == 1 and "2 p.m. No, 3 p.m." in sent[0]  # clean_up off: translated as spoken, no extra call
+
+
+# --- summarize mode ---
+
+LONG = ("Um, so the plan for next week is that we move the delivery to Friday, because the supplier needs two more "
+        "days, and the budget stays at 1,500 dollars. Sam will call the client on Monday and tell them, and after that "
+        "we meet again on Wednesday to check that everything is ready.")
+SUMMARY = "Delivery moves to Friday and the budget stays at 1500 dollars; Sam calls the client Monday."
+
+
+def summary_backend(heard, sent, reply=SUMMARY, finish="stop", status=200):
+    """The speech model hears `heard`; the text model answers `reply` (or fails with `status`)."""
+    def serve(req):
+        body = req.read()
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": []})
+        if req.url.path == "/v1/audio/transcriptions":
+            return httpx.Response(200, json={"text": "language English<asr_text>" + heard})
+        sent.append(json.loads(body)["messages"])
+        if status != 200:
+            return httpx.Response(status, json={"error": "too long"})
+        choices = [{"message": {"content": reply}, "finish_reason": finish}] if reply is not None else []
+        return httpx.Response(200, json={"choices": choices})
+    return httpx.MockTransport(serve)
+
+
+def summarizing(heard, sent, **kw):
+    return TestClient(create_app(summary_backend(heard, sent, **kw)), base_url="http://127.0.0.1")
+
+
+def test_dictate_summarize_returns_the_summary_and_keeps_raw():
+    sent = []
+    with summarizing(LONG, sent) as c:
+        r = post(c, {"mode": "summarize"}).json()
+        assert r["text"] == SUMMARY and r["raw"] == LONG and r["mode"] == "summarize" and r["warnings"] == []
+        assert set(r["models"]) == {"asr", "llm"} and "summarize" in r["timings_ms"]
+        assert sent[-1][-1]["content"].startswith("so the plan")  # fillers dropped before the model sees it
+        assert "bullet" not in sent[-1][0]["content"].lower()
+        post(c, {"mode": "summarize", "form": "bullets"})
+        assert "bullet" in sent[-1][0]["content"].lower()
+
+
+def test_summarize_skips_short_dictations():
+    sent = []
+    with summarizing("um hi there", sent) as c:
+        r = post(c, {"mode": "summarize"}).json()
+    assert r["text"] == "hi there" and r["warnings"] == ["summary_not_needed"] and sent == []
+
+
+@pytest.mark.parametrize("kw", [dict(finish="length"), dict(reply="Delivery moves to Friday; budget is 2000 dollars."),
+                                dict(status=400), dict(reply=None)])
+def test_summarize_fails_soft(kw):
+    sent = []
+    with summarizing(LONG, sent, **kw) as c:
+        response = post(c, {"mode": "summarize"})
+    assert response.status_code == 200 and len(sent) == 1
+    assert response.json()["text"] == LONG[4:] and response.json()["warnings"] == ["summarize_failed"]
+
+
+def test_summarize_applies_replacements_after():
+    sent = []
+    with summarizing(LONG, sent, reply="Sam calls the client Monday, btw.") as c:
+        r = post(c, {"mode": "summarize", "replacements": [{"say": "btw", "write": "by the way"}]}).json()
+    assert r["text"] == "Sam calls the client Monday, by the way." and "by the way" not in json.dumps(sent)
+
+
+@pytest.mark.parametrize("opts", [{"mode": "polish", "form": "bullets"}, {"form": "paragraph"},
+                                  {"mode": "summarize", "output_language": "en"}, {"mode": "summarize", "form": "list"}])
+def test_form_and_output_language_only_where_they_belong(backend, opts):
+    with connect(backend) as c:
+        assert post(c, opts).json()["error"]["code"] in ("unsupported_option", "bad_request")
+
+
+def test_summarize_empty_audio():
+    sent = []
+    with summarizing(LONG, sent) as c:
+        r = post(c, {"mode": "summarize"}, data=wav(b"\0\0" * 1600)).json()
+    assert r["text"] == "" and "summary_not_needed" not in r["warnings"] and sent == []
 
 
 # --- replacements: personal shortcuts ---
@@ -1128,6 +1206,16 @@ def test_listen_translates_each_utterance_but_partials_stay_raw(backend):
     assert events[-1]["result"]["raw"] == "um hi there" and events[-1]["result"]["text"] == "Hi there."
     assert sum(r.url.path == "/v1/chat/completions" for r in backend[1]) == 1
 
+
+def test_listen_summarizes_each_utterance_partials_stay_raw():
+    sent = []
+    with listening(summary_backend(LONG, sent)) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, "options": {"mode": "summarize"}})
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws, seconds_speech=2.0)
+        events = listen_events(ws, "final")
+    assert {e["text"] for e in events if e["type"] == "partial"} == {LONG}
+    assert events[-1]["result"]["text"] == SUMMARY and len(sent) == 1
 
 def test_listen_respond_streams_the_answer_and_keeps_the_conversation(backend):
     with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
