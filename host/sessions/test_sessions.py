@@ -261,6 +261,29 @@ def test_translate_needs_a_supported_language_and_only_in_translate_mode(backend
         assert post(c, opts).json()["error"]["code"] == "unsupported_option"
 
 
+def plain_backend(heard, sent):
+    """A recognizer that reports no language (vLLM drops Qwen3-ASR's "language X" prefix); translation echoes."""
+    def serve(req):
+        body = req.read()
+        if req.url.path == "/v1/audio/transcriptions":
+            return httpx.Response(200, json={"text": heard})
+        sent.append(json.loads(body)["messages"][-1]["content"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Traduit."}, "finish_reason": "stop"}]})
+    return httpx.MockTransport(serve)
+
+
+@pytest.mark.parametrize("heard, language, source", [
+    ("Um, so we meet on Friday and the budget is fine.", "en", "so we meet on Friday and the budget is fine."),
+    ("嗯，我们周五见，预算不变。", "zh", "我们周五见，预算不变。"),
+    ("Er kommt morgen und bringt das Buch mit.", "auto", "Er kommt morgen und bringt das Buch mit."),
+])
+def test_language_read_from_the_transcript_when_the_recognizer_gives_none(heard, language, source):
+    sent = []
+    with TestClient(create_app(plain_backend(heard, sent)), base_url="http://127.0.0.1") as c:
+        r = post(c, {"mode": "translate", "output_language": "fr"}).json()
+    assert r["language"] == language and sent[-1].endswith("\n\n" + source)
+    assert ("language_uncertain" in r["warnings"]) == (language == "auto")
+
 def test_translate_failure_keeps_the_transcript(backend):
     with connect(backend) as c:
         body = post(c, {"mode": "translate", "output_language": "en", "dictionary": [{"term": "fail-llm"}]}).json()

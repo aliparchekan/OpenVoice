@@ -74,6 +74,7 @@ Without a token, the host serves only this machine's own pages: a request whose 
 ```
 
 - `text` is what the app inserts. `raw` is the recognizer's output, kept for history and retry.
+- `language` is the hint the app sent, else the language the recognizer reported, else read from the transcript: `zh` when it is mostly Han characters, `en` when it has enough common English words ("the", "and", "is"). Otherwise it stays `auto` with the warning `language_uncertain`. Hesitations are dropped only in `en` and `zh` (`clean_up`), so this matters with a recognizer that reports no language, such as vLLM serving Qwen3-ASR.
 - `warnings` values: `polish_failed` (`text` equals `raw`), `polish_not_needed` (the transcript had no fillers, repeats or dictionary aliases, so the clean-up model was skipped and `text` equals `raw`), `translate_failed` (`text` equals `raw`), `respond_failed` (no answer; `text` is empty), `polish_skipped_empty`, `dictionary_truncated`, `context_truncated`, `language_uncertain`, `noise_removed` (a cough, sneeze or sound tag written as words, or an utterance of only hesitation, was left out of `text`; `raw` keeps it).
 - `timings_ms` is measured on the host. Apps add their own upload and insert times for end-to-end numbers.
 - An empty recording gives `200` with `text: ""` and `raw: ""`, never an error.

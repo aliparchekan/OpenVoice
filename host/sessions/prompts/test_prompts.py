@@ -3,7 +3,7 @@ from datetime import datetime
 import pytest
 
 from ..options import Options, Replacement, Term, Turn
-from . import accepted, chinese, corrected, needs_polish, replaced, respond, text_call, tidy, unfill
+from . import accepted, chinese, corrected, needs_polish, replaced, respond, spoken_language, text_call, tidy, unfill
 
 
 @pytest.mark.parametrize("raw, clean", [
@@ -151,3 +151,16 @@ def test_replacements(text, out):
     table = [Replacement(say=s, write=w) for s, w in [("btw", "by the way"), ("asap", "ASAP"), ("my email", "sam@example.com"),
                                                         ("我的邮箱", "sam@example.com"), ("open voice", "OpenVoice")]]
     assert replaced(text, table) == out
+
+
+@pytest.mark.parametrize("text, language", [
+    ("Um, so we meet on Friday and the budget is fine.", "en"),
+    ("嗯，我们周五见，预算不变。", "zh"),
+    ("我们把 delivery 改到周五。", "zh"),
+    ("Er kommt morgen und bringt das Buch mit.", None),  # German: "er" is "he", never a filler
+    ("Voy a la casa con mi madre.", None),
+    ("OK.", None),  # too short to tell
+    ("", None),
+])
+def test_spoken_language_from_the_transcript(text, language):
+    assert spoken_language(text) == language
