@@ -2,7 +2,7 @@
 
 Status: Listen milestone, on `main`. Code: `host/sessions/app.py`. API: [reference.md](../reference.md) and [openapi.yaml](../openapi.yaml); this doc covers only what they don't: how the pieces fit and why.
 
-**Owns:** every route a client calls (`/v1/dictate`, `/v1/listen`, `/v1/respond`, `/v1/translate`, `/v1/confirm`, `/v1/health`, `/v1/capabilities`), auth, limits, and the order of the stages below. **Depends on:** [provider-router](provider-router.md) for where each stage goes, [model-workers](model-workers.md) for the servers, [asr-pipeline](asr-pipeline.md), [translation](translation.md), [mcp-tools](mcp-tools.md) and [speaker-labels](speaker-labels.md) for the stages themselves.
+**Owns:** every route a client calls (`/v1/dictate`, `/v1/listen`, `/v1/respond`, `/v1/translate`, `/v1/summarize`, `/v1/confirm`, `/v1/health`, `/v1/capabilities`), auth, limits, and the order of the stages below. **Depends on:** [provider-router](provider-router.md) for where each stage goes, [model-workers](model-workers.md) for the servers, [asr-pipeline](asr-pipeline.md), [translation](translation.md), [mcp-tools](mcp-tools.md) and [speaker-labels](speaker-labels.md) for the stages themselves.
 
 ## One utterance
 

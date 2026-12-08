@@ -70,6 +70,37 @@ paths:
                   timings_ms: { type: object }
         "400": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /v1/summarize:
+    post:
+      summary: Summarize typed or selected text
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, minLength: 1, maxLength: 8000 }
+                form: { type: string, enum: [paragraph, bullets], default: paragraph }
+                dictionary: { type: array, maxItems: 500, items: { $ref: "#/components/schemas/DictTerm" } }
+                request_id: { type: string, maxLength: 64 }
+      responses:
+        "200":
+          description: The summary, or the text itself with a warning (summary_not_needed, summarize_failed)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string }
+                  source: { type: string }
+                  text: { type: string }
+                  form: { type: string }
+                  warnings: { type: array, items: { type: string, enum: [summary_not_needed, summarize_failed] } }
+                  timings_ms: { type: object }
+                  models: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
   /v1/confirm:
     post:
       summary: Answer a `confirm` event (an MCP action waiting for the user)

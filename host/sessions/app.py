@@ -18,7 +18,7 @@ from .. import router
 from . import diarizer, prompts, tools, vad as vad_module
 from .mcp_tools import MCPTools
 from .noise import without_noise
-from .options import Options, RespondRequest, Term, TranslateRequest, Turn
+from .options import Options, RespondRequest, SummarizeRequest, Term, TranslateRequest, Turn
 
 MODES = ("transcribe", "polish", "translate", "respond", "summarize")
 
@@ -574,6 +574,29 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             return dict(request_id=req.request_id or uuid.uuid4().hex, source=req.text, text=translation,
                         output_language=req.output_language, warnings=[], timings_ms=dict(translate=ms, total=ms),
                         models=dict(mt=models["mt"]))
+
+    @app.post("/v1/summarize")
+    async def summarize_text(request: Request):
+        """Typed or selected text in, its summary out: the same model, prompt and checks as summarize mode."""
+        auth(request)
+        start = time.monotonic()
+        with slot():
+            try:
+                req = SummarizeRequest.model_validate_json(await request.body())
+            except ValueError:
+                raise invalid() from None
+            warnings, used, text = [], {}, req.text
+            if not prompts.worth_summarizing(req.text):
+                warnings.append("summary_not_needed")
+            else:
+                used["llm"] = models["llm"]
+                text = await summarize(req.text, req.form, req.dictionary)
+                if text is None:
+                    text = req.text  # fail soft, like the spoken mode: the app can still show the text
+                    warnings.append("summarize_failed")
+            ms = round((time.monotonic()-start)*1000)
+            return dict(request_id=req.request_id or uuid.uuid4().hex, source=req.text, text=text, form=req.form,
+                        warnings=warnings, timings_ms=dict(summarize=ms, total=ms), models=used)
 
     def sse(work):
         """Runs `work(emit)` and streams its events as server-sent events; the last one is `final` or `error`."""

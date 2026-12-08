@@ -250,6 +250,37 @@ def test_summarize_empty_audio():
     assert r["text"] == "" and "summary_not_needed" not in r["warnings"] and sent == []
 
 
+
+def test_summarize_text_endpoint():
+    sent = []
+    with summarizing("", sent) as c:
+        r = c.post("/v1/summarize", json={"text": LONG, "form": "bullets", "dictionary": [{"term": "Sam"}]})
+    body = r.json()
+    assert r.status_code == 200 and (body["text"], body["source"], body["form"]) == (SUMMARY, LONG, "bullets")
+    assert body["warnings"] == [] and set(body["models"]) == {"llm"} and body["request_id"]
+    assert sent[-1][-1]["content"] == LONG and "Sam" in sent[-1][0]["content"]  # typed text is not unfilled
+
+
+def test_summarize_text_fails_soft():
+    sent = []
+    with summarizing("", sent, finish="length") as c:
+        r = c.post("/v1/summarize", json={"text": LONG})
+    assert r.status_code == 200 and r.json()["text"] == LONG and r.json()["warnings"] == ["summarize_failed"]
+
+
+def test_summarize_text_short():
+    sent = []
+    with summarizing("", sent) as c:
+        r = c.post("/v1/summarize", json={"text": "Send it by five."}).json()
+    assert r["text"] == "Send it by five." and r["warnings"] == ["summary_not_needed"] and sent == []
+
+
+@pytest.mark.parametrize("body", [{"text": ""}, {"text": "x" * 8001}, {"text": "hi", "mode": "polish"},
+                                  {"text": "hi", "form": "list"}, {"form": "bullets"}])
+def test_summarize_text_validates(backend, body):
+    with connect(backend) as c:
+        assert c.post("/v1/summarize", json=body).json()["error"]["code"] == "bad_request"
+
 # --- replacements: personal shortcuts ---
 
 SHORTCUTS = [{"say": "btw", "write": "by the way"}, {"say": "my email", "write": "sam@example.com"}]

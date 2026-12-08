@@ -181,6 +181,10 @@ Response: `200 DictateResult`, or an error as above. This is the whole MVP: reco
   - No answer within `timeout_s` (60 s) counts as no. A declined action does not run, and the model says so.
 - **Without a stream** (plain `POST /v1/respond` or `/v1/dictate`), nobody can be asked, so actions are declined. Read-only tools still run.
 
+### `POST /v1/summarize`
+
+Summarize typed, pasted or selected text with the same model, prompt and checks as summarize mode. JSON body `{"text": "...", "form": "paragraph" | "bullets", "dictionary": [DictTerm], "request_id": "..."}` (text ≤ 8000 characters). Returns `{"request_id", "source", "text", "form", "warnings", "timings_ms", "models"}`. The text is summarized as typed (no hesitations to drop). Unlike `/v1/translate`, a failure is not an error: `text` is the source with `summarize_failed`, or `summary_not_needed` when it is under 40 words or 80 Chinese characters. Text longer than the model's context fails this way too.
+
 ### `POST /v1/translate`
 
 Translate typed, pasted or selected text. JSON body `{"text": "...", "output_language": "en", "dictionary": [DictTerm], "request_id": "..."}` (text ≤ 8000 characters). Returns `{"request_id", "source", "text", "output_language", "warnings", "timings_ms", "models"}`. Dictionary terms are kept as spelled. If the model gives no usable translation, the response is `502 mt_failed` (retryable): there is no recording to keep here.

@@ -59,6 +59,13 @@ class TranslateRequest(Fields):
     dictionary: list[Term] = Field(default_factory=list, max_length=500)
 
 
+class SummarizeRequest(Fields):
+    request_id: str = Field(default="", max_length=64)
+    text: str = Field(min_length=1, max_length=8000)
+    form: Literal["paragraph", "bullets"] = "paragraph"
+    dictionary: list[Term] = Field(default_factory=list, max_length=500)
+
+
 class RespondRequest(Fields):
     """A typed request or follow-up for respond mode (no audio)."""
     request_id: str = Field(default="", max_length=64)
