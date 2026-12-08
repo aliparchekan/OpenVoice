@@ -293,6 +293,19 @@ def summarized(source, candidate):
     """A summary to keep: shorter than the source, in its language, and with no number the source lacks."""
     return (isinstance(candidate, str) and bool(candidate.strip()) and len(candidate) < len(source)
             and chinese(candidate) == chinese(source) and numbers(candidate) <= numbers(source))
+ENGLISH = set("the a an and or but to of in on at for with from is are was were be been it its this that these "
+              "those i you we they he she my your our me us do does did not no can will would should have has had so "
+              "if what when where how please just there here".split())
+
+
+def spoken_language(text):
+    """"zh" or "en" when the transcript shows it, else None. For a recognizer that reports no language (vLLM drops
+    Qwen3-ASR's "language X" prefix). English needs its common short words, so German "er kommt" is never English."""
+    if chinese(text):
+        return "zh"
+    words = re.findall(r"[a-z']+", text.lower())
+    hits = sum(w in ENGLISH for w in words)
+    return "en" if len(words) >= 3 and hits >= max(2, len(words) / 5) else None
 
 
 RESPOND = ("You are OpenVoice, a voice assistant on the user's computer. The user spoke a request; you get its "

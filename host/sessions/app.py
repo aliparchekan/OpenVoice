@@ -474,6 +474,8 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             heard, raw = raw, without_noise(raw)
             if raw != heard:
                 warnings.append("noise_removed")  # a cough or sneeze written as a word, or only hesitation
+            if language == "auto":  # the recognizer reported none: read it from the transcript
+                language = prompts.spoken_language(raw) or "auto"
             if emit:
                 await emit("transcript", dict(raw=heard, language=language))
             if language == "auto":

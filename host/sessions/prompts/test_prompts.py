@@ -3,8 +3,8 @@ from datetime import datetime
 import pytest
 
 from ..options import Options, Replacement, Term, Turn
-from . import (accepted, chinese, corrected, needs_polish, numbers, replaced, respond, summarized, summary, text_call, tidy, unfill,
-               worth_summarizing)
+from . import (accepted, chinese, corrected, needs_polish, numbers, replaced, respond, spoken_language, summarized, summary,
+               text_call, tidy, unfill, worth_summarizing)
 
 
 @pytest.mark.parametrize("raw, clean", [
@@ -224,3 +224,14 @@ def test_numbers_catch_a_changed_magnitude_or_a_sum(source, candidate):
 ])
 def test_numbers_accept_the_same_number_written_another_way(source, candidate):
     assert numbers(candidate) <= numbers(source)
+@pytest.mark.parametrize("text, language", [
+    ("Um, so we meet on Friday and the budget is fine.", "en"),
+    ("嗯，我们周五见，预算不变。", "zh"),
+    ("我们把 delivery 改到周五。", "zh"),
+    ("Er kommt morgen und bringt das Buch mit.", None),  # German: "er" is "he", never a filler
+    ("Voy a la casa con mi madre.", None),
+    ("OK.", None),  # too short to tell
+    ("", None),
+])
+def test_spoken_language_from_the_transcript(text, language):
+    assert spoken_language(text) == language
