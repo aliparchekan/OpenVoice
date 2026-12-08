@@ -4,12 +4,14 @@
 #   8100 Qwen3-ASR-1.7B (speech, accurate)    8103 the same with a 4-bit decoder (speech, fast)
 #   8101 Qwen3-4B-Instruct 4-bit (clean-up, translation, respond; tool calling enabled)
 #   8102 optional translation model: MT_MODEL=mlx-community/Hy-MT2-7B-4bit (+5.4 GB)
+#   8106 Qwen3-Embedding-0.6B (notes folders), only when OPENVOICE_NOTES is set
 # Needs vllm-metal (docs/subsystems/model-workers.md).
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 W=${OPENVOICE_WORK:-$HOME/openvoice-work}
 VLLM=${VLLM:-$W/vllm-metal/.venv-vllm-metal/bin}
 MT_MODEL=${MT_MODEL:-none}
+NOTES=${OPENVOICE_NOTES:-}
 LOGS=${LOGS:-$W/logs}; mkdir -p "$LOGS"
 up() { curl -s -m 2 -o /dev/null -w '%{http_code}' "$1" | grep -q 200; }
 start() { nohup "$@" < /dev/null & }
@@ -32,15 +34,19 @@ if [ "$MT_MODEL" != none ]; then
   up 127.0.0.1:8102/v1/models || start "$VLLM/vllm" serve "$MT_MODEL" --host 127.0.0.1 --port 8102 \
     --max-model-len 4096 --max-num-seqs 1 --kv-cache-memory-bytes 1073741824 > "$LOGS/mt.log" 2>&1
 fi
+if [ -n "$NOTES" ]; then
+  up 127.0.0.1:8106/v1/models || start "$VLLM/vllm" serve Qwen/Qwen3-Embedding-0.6B --runner pooling \
+    --host 127.0.0.1 --port 8106 > "$LOGS/embed.log" 2>&1
+fi
 
 echo "Loading models (first start takes 1-3 min)..."
 for i in $(seq 1 100); do
   up 127.0.0.1:8100/v1/models && up 127.0.0.1:8103/v1/models && up 127.0.0.1:8101/v1/models \
-    && { [ "$MT_MODEL" = none ] || up 127.0.0.1:8102/v1/models; } && break
+    && { [ "$MT_MODEL" = none ] || up 127.0.0.1:8102/v1/models; } && { [ -z "$NOTES" ] || up 127.0.0.1:8106/v1/models; } && break
   sleep 3
 done
 
 up 127.0.0.1:8100/v1/models && up 127.0.0.1:8103/v1/models && up 127.0.0.1:8101/v1/models \
-  && { [ "$MT_MODEL" = none ] || up 127.0.0.1:8102/v1/models; } \
-  && echo "Model servers ready: 8100 (speech), 8103 (fast speech), 8101 (text)$([ "$MT_MODEL" = none ] || echo ", 8102 (translation)")." \
+  && { [ "$MT_MODEL" = none ] || up 127.0.0.1:8102/v1/models; } && { [ -z "$NOTES" ] || up 127.0.0.1:8106/v1/models; } \
+  && echo "Model servers ready: 8100 (speech), 8103 (fast speech), 8101 (text)$([ "$MT_MODEL" = none ] || echo ", 8102 (translation)")$([ -z "$NOTES" ] || echo ", 8106 (notes)")." \
   || { echo "Model servers not ready; see $LOGS/*.log"; exit 1; }

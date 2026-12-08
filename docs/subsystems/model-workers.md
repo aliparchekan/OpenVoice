@@ -10,6 +10,7 @@ Local model servers with OpenAI-compatible APIs. On a Mac they are vLLM with the
 | 8103 | the same with a 4-bit decoder (`quantize_asr.py`) | speech, fast | 2.4 GB |
 | 8101 | mlx-community/Qwen3-4B-Instruct-2507-4bit | clean-up, translation, respond (tool calling: `--enable-auto-tool-choice --tool-call-parser hermes`) | 3.7 GB |
 | 8102 | optional, e.g. mlx-community/Hy-MT2-7B-4bit (`MT_MODEL=...`) | translation | 5.4 GB |
+| 8106 | Qwen/Qwen3-Embedding-0.6B (`--runner pooling`), only when `OPENVOICE_NOTES` is set | [notes](knowledge-base.md#notes-folders) embeddings | weights 1.2 GB |
 
 - **Setup:** `git clone https://github.com/vllm-project/vllm-metal && cd vllm-metal && ./install.sh` (macOS 15+, Apple silicon). The script expects it under `$OPENVOICE_WORK` (default `~/openvoice-work`); override with `VLLM=<venv>/bin`.
 - **ASR memory cap:** `mlx_cache_profile/sitecustomize.py` limits MLX's reusable-buffer cache to 128 MiB in the ASR processes only. Peak memory fell from 12 GB to 5.9 GB, with identical transcripts on 320 clips.

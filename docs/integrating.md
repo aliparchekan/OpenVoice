@@ -32,7 +32,7 @@ Call `GET /v1/capabilities` once at start and hide what the host does not offer:
 - `listen.speakers`: speaker labels;
 - `tools`: built-in and MCP tools.
 
-`contract` names the API version, which is 0.8 in this document. New fields can appear in any 0.x version, so ignore fields you don't know.
+`contract` names the API version, which is 0.9 in this document. New fields can appear in any 0.x version, so ignore fields you don't know.
 
 ## One recording: `POST /v1/dictate`
 

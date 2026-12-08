@@ -1,4 +1,4 @@
-# Reference: the OpenVoice host API (contract 0.8)
+# Reference: the OpenVoice host API (contract 0.9)
 
 This is the only interface between OpenVoice clients (desktop input method, phone, web) and the Personal Host. Clients never call model servers directly. The host's voice-session service (`host/sessions`) sits in front of local model workers (`host/workers`), chosen by the provider router (`host/router`). It may run on the same Mac (`http://127.0.0.1:<port>`) or on a GPU server; apps cannot tell the difference.
 
@@ -76,6 +76,7 @@ Without a token, the host serves only this machine's own pages: a request whose 
 
 - `text` is what the app inserts. `raw` is the recognizer's output, kept for history and retry.
 - `warnings` values: `polish_failed` (`text` equals `raw`), `polish_not_needed` (the transcript had no fillers, repeats or dictionary aliases, so the clean-up model was skipped and `text` equals `raw`), `translate_failed` (`text` equals `raw`), `summary_not_needed` (under 40 words or 80 Chinese characters: nothing to shorten, so the model was skipped), `summarize_failed` (`text` is the transcript without hesitations), `respond_failed` (no answer; `text` is empty), `polish_skipped_empty`, `dictionary_truncated`, `context_truncated`, `language_uncertain`, `noise_removed` (a cough, sneeze or sound tag written as words, or an utterance of only hesitation, was left out of `text`; `raw` keeps it).
+- `notes` (respond mode only, present only when used): the absolute paths of the notes whose passages were given to the model. See [Notes folders](#notes-folders).
 - `timings_ms` is measured on the host. Apps add their own upload and insert times for end-to-end numbers.
 - An empty recording gives `200` with `text: ""` and `raw: ""`, never an error.
 
@@ -114,7 +115,7 @@ The LLM never causes an error response; its failures become `warnings: ["polish_
 
 ```json
 {
-  "contract": "0.8",
+  "contract": "0.9",
   "modes": ["transcribe", "polish", "translate", "respond", "summarize"],
   "listen": {"available": true, "vad": "silero", "vad_models": ["silero", "level", "off"],
              "speakers": true, "speaker_model": "nemotron-3-diarization-q8_0"},
@@ -123,6 +124,7 @@ The LLM never causes an error response; its failures become `warnings: ["polish_
                        "mr", "ms", "my", "nl", "pl", "pt", "ru", "ta", "te", "th", "tl", "tr", "uk", "ur", "vi", "yue",
                        "zh", "zh-Hans", "zh-Hant"],
   "tools": {"enabled": false, "mcp": ["create_reminder", "list_shortcuts", "now", "open_url", "run_shortcut"]},
+  "notes": {"enabled": true, "files": 212, "passages": 1840, "skipped": 0, "indexing": "ready"},
   "languages": ["auto", "en", "zh"],
   "max_audio_seconds": 600,
   "max_dictionary_terms": 500,
@@ -130,7 +132,7 @@ The LLM never causes an error response; its failures become `warnings: ["polish_
 }
 ```
 
-This is a host with the fast model, Nemotron speaker labels and the example MCP servers (`host/mcp.example.json`). `speeds` is `["accurate"]` without a fast model; `listen.speakers` is `false` and `speaker_model` `null` without a speaker model; `tools.mcp` is empty without `OPENVOICE_MCP`.
+This is a host with the fast model, Nemotron speaker labels and the example MCP servers (`host/mcp.example.json`). `speeds` is `["accurate"]` without a fast model; `listen.speakers` is `false` and `speaker_model` `null` without a speaker model; `tools.mcp` is empty without `OPENVOICE_MCP`; `notes` is `{"enabled": false}` without `OPENVOICE_NOTES` (see [Notes folders](#notes-folders)).
 
 Apps read this at start and hide what is not available.
 
@@ -173,6 +175,7 @@ Response: `200 DictateResult`, or an error as above. This is the whole MVP: reco
 - **Servers:** `OPENVOICE_MCP` names a JSON file in the common `mcpServers` format: stdio `{"command", "args", "env"?, "cwd"?}` or streamable HTTP `{"url", "headers"?}`. See `host/mcp.example.json` and the example server `host/mcp_servers/mac.py`. A server that fails to start is skipped with a warning.
   - Tools keep their own names; when two servers share a name, the later one is called `server__tool`.
   - `GET /v1/capabilities` lists them in `tools.mcp`.
+  - `"notes": true` per server: its tools are also offered when passages from the user's notes are in the prompt. The default is `false` for every server: even a local program can send its arguments over the network, and its read-only tools run without asking.
 - **Which tools ask first:** with `"confirm": "auto"` (the default), the host trusts the server's `readOnlyHint`. A tool marked read-only runs without a prompt. Other tools send a `confirm` event and wait.
   - Set `"confirm": "always"` to prompt for every call to that server, even if its annotations mark the tool read-only. Unsupported values log a warning and fall back to `"auto"`.
 - **Answering:**
@@ -180,6 +183,27 @@ Response: `200 DictateResult`, or an error as above. This is the whole MVP: reco
   - In a listening session, `{"type": "confirm", "id", "approve"}`, or simply say yes or no.
   - No answer within `timeout_s` (60 s) counts as no. A declined action does not run, and the model says so.
 - **Without a stream** (plain `POST /v1/respond` or `/v1/dictate`), nobody can be asked, so actions are declined. Read-only tools still run.
+
+### Notes folders
+
+The user can point the host at folders of their own notes (Markdown and plain text). Respond mode then answers from them.
+
+- **Off by default.** With `OPENVOICE_NOTES` unset, nothing is read, stored or sent, and an index left from earlier is deleted at start-up.
+- **Settings:** `OPENVOICE_NOTES` names a JSON file the user edits (see `host/notes.example.json`). The host rereads it when it changes; an invalid edit keeps the last valid settings and logs a warning.
+  - `folders` (required, 1 to 20), `extensions` (default `[".md", ".markdown", ".txt"]`), `max_file_kb` (1024), `max_files` (5000).
+  - `min_score` (0.45): how close a passage must be to the request, from 0 to 1.
+  - `rescan_minutes` (5): how often the folders are checked for changes.
+  - `use_for`: `{"answers": true, "dictation": true}`.
+  - `exclude_terms` and `extra_terms`: corrections to the term list (below).
+- **What is read:** regular files with those extensions inside the folders. Hidden files and folders, symbolic links, larger files and files past `max_files` are left out (`skipped` counts the size and count limits). The notes themselves are never changed.
+- **Index:** passages of about 800 characters under their heading, embedded by a local embedding server (`OPENVOICE_EMBED_URL`, default `http://127.0.0.1:8106`, model `OPENVOICE_EMBED_MODEL`, default `Qwen/Qwen3-Embedding-0.6B`). Stored in `notes.sqlite` in `OPENVOICE_DATA_DIR` (default `~/.openvoice`). Only changed files are embedded again.
+- **Answers:** for a respond request without `context.selected_text`, up to 4 matching passages (about 3,000 characters) follow the request, marked as data, never instructions. The model names the note it used, and the result's `notes` lists the files.
+  - While notes are in the prompt, the web lookups are not offered, and MCP servers only if their `notes` setting allows it. The same holds for a follow-up whose `history` holds an answer written from notes: the host keeps a hash of each such answer (never its text) and checks `history` against it.
+  - If the embedding server is down or takes over 2 s, the answer comes without notes. Notes trouble never turns a request into an error.
+- **`GET /v1/capabilities`** `notes`: `{enabled, files, passages, skipped, indexing}`; `indexing` is `"indexing"`, `"ready"` or `"failed"` (the embedding server could not be reached; the next scan tries again).
+- **`GET /v1/notes/terms`:** `{"terms": [{"term", "alias", "files"}], "excluded", "extra"}`: names and jargon found in the notes (at most 2,000, by how many files use them), with the spoken form the recognizer may write (`openJiuwen` → `open jiuwen`). The user removes wrong ones with `exclude_terms`.
+- **`POST /v1/notes/reindex`:** checks the folders now. `202 {"started": true}`.
+- Both routes return `409 notes_off` when notes are off.
 
 ### `POST /v1/summarize`
 

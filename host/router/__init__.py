@@ -27,4 +27,7 @@ def load():
     fast = env("OPENVOICE_ASR_FAST_URL", "http://127.0.0.1:8103")
     if fast != "none":
         routes["asr_fast"] = Route(fast.rstrip("/"), env("OPENVOICE_ASR_FAST_MODEL", "Qwen3-ASR-1.7B-4bit"))
+    # Embedding model for the user's notes (host/sessions/notes.py); used only when OPENVOICE_NOTES is set.
+    routes["embed"] = Route(env("OPENVOICE_EMBED_URL", "http://127.0.0.1:8106").rstrip("/"),
+                            env("OPENVOICE_EMBED_MODEL", "Qwen/Qwen3-Embedding-0.6B"))
     return routes

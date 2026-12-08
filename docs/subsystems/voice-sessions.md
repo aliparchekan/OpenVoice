@@ -2,7 +2,7 @@
 
 Status: Listen milestone, on `main`. Code: `host/sessions/app.py`. API: [reference.md](../reference.md) and [openapi.yaml](../openapi.yaml); this doc covers only what they don't: how the pieces fit and why.
 
-**Owns:** every route a client calls (`/v1/dictate`, `/v1/listen`, `/v1/respond`, `/v1/translate`, `/v1/summarize`, `/v1/confirm`, `/v1/health`, `/v1/capabilities`), auth, limits, and the order of the stages below. **Depends on:** [provider-router](provider-router.md) for where each stage goes, [model-workers](model-workers.md) for the servers, [asr-pipeline](asr-pipeline.md), [translation](translation.md), [mcp-tools](mcp-tools.md) and [speaker-labels](speaker-labels.md) for the stages themselves.
+**Owns:** every route a client calls (`/v1/dictate`, `/v1/listen`, `/v1/respond`, `/v1/translate`, `/v1/summarize`, `/v1/confirm`, `/v1/health`, `/v1/capabilities`, `/v1/notes/terms`, `/v1/notes/reindex`), auth, limits, and the order of the stages below. **Depends on:** [provider-router](provider-router.md) for where each stage goes, [model-workers](model-workers.md) for the servers, [asr-pipeline](asr-pipeline.md), [translation](translation.md), [mcp-tools](mcp-tools.md) and [speaker-labels](speaker-labels.md) for the stages themselves.
 
 ## One utterance
 
@@ -28,7 +28,7 @@ The one streaming route (AGENTS.md); push-to-talk is the same socket with `vad: 
 
 ## Respond mode
 
-The text model answers the request, or rewrites `context.selected_text`, streaming `delta`s that are only a preview: `final.text` is what to insert. Up to two tool rounds, then an answer without tools. A cut-off answer (`finish_reason: "length"`) is a failure, never inserted. Built-in lookups (`tools.py`: weather, Wikipedia search) are offered only with `OPENVOICE_TOOLS=1`, because the query leaves the device, and never with selected text; MCP tools are covered in [mcp-tools](mcp-tools.md).
+The text model answers the request, or rewrites `context.selected_text`, streaming `delta`s that are only a preview: `final.text` is what to insert. Up to two tool rounds, then an answer without tools. A cut-off answer (`finish_reason: "length"`) is a failure, never inserted. Built-in lookups (`tools.py`: weather, Wikipedia search) are offered only with `OPENVOICE_TOOLS=1`, because the query leaves the device, and never with selected text; MCP tools are covered in [mcp-tools](mcp-tools.md). With notes on, `notes_for` adds matching passages from the user's notes to the request (not with selected text), and the built-in lookups are then not offered ([knowledge-base](knowledge-base.md#notes-folders)).
 
 ## Invariants
 
