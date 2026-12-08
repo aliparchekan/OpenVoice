@@ -6,7 +6,7 @@ import zlib
 
 import pytest
 
-from .notes import QUERY, Index, Settings, load_settings, note_files, passages, spoken, terms
+from .notes import QUERY, Hit, Index, Settings, dictation_terms, load_settings, note_files, passages, spoken, terms
 
 
 def test_settings_need_folders_and_take_defaults(tmp_path):
@@ -246,3 +246,15 @@ def test_an_unchanged_scan_does_not_rebuild_the_index(tmp_path, monkeypatch):
     (d / "cat.txt").unlink()
     run(index.scan(Settings(folders=[str(d)])))
     assert loads == [1]
+
+
+def test_dictation_terms_rules():
+    hits = [Hit("a", "", "Sam ran Qwen3 for WorkSwarm.", ["Sam", "Qwen3"], 0.9),
+            Hit("b", "", "Priya met the MCP people.", ["Priya", "MCP", "qwen3"], 0.8),
+            Hit("c", "", "x", ["GB10"], 0.7),
+            Hit("d", "", "x", ["Late"], 0.6)]
+    s = Settings(folders=["~/n"], exclude_terms=["priya"], extra_terms=["WorkSwarm", "Nowhere"])
+    got = dictation_terms(hits, s, known={"sam"})
+    assert got == ["Qwen3", "MCP", "GB10", "WorkSwarm"]
+    many = [Hit("a", "", "", [f"Name{i}" for i in range(30)], 0.9)]
+    assert len(dictation_terms(many, s, set())) == 20 and dictation_terms([], s, set()) == []

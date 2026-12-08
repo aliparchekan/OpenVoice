@@ -379,3 +379,27 @@ class Index:
         ranked = sorted(files, key=lambda t: (-len(files[t]), t.casefold()))[:2000]
         return dict(terms=[dict(term=t, alias=spoken(t), files=len(files[t])) for t in ranked],
                     excluded=list(exclude), extra=list(extra))
+
+
+DICTATION_TERMS = 20
+
+
+def dictation_terms(hits, settings, known):
+    """Spelling hints for a dictation from its best 3 matching passages: their terms, plus extra_terms a passage
+    mentions, without exclude_terms or terms already in `known` (case-folded), at most 20."""
+    skip = {e.casefold() for e in settings.exclude_terms} | {k.casefold() for k in known}
+    best = hits[:3]
+    mentioned = " ".join(h.text for h in best).casefold()
+    found = [t for h in best for t in h.terms] + [t for t in settings.extra_terms if t.casefold() in mentioned]
+    out = []
+    for t in found:
+        if t.casefold() not in skip:
+            skip.add(t.casefold())
+            out.append(t)
+    return out[:DICTATION_TERMS]
+
+
+def worth_looking_up(text):
+    """A dictation long enough to say what it is about: 3 words, or 6 Han characters."""
+    return len(re.findall(r"[^\W\d_]+|\d+", re.sub(r"[\u4e00-\u9fff]", " ", text))) >= 3 or \
+        len(re.findall(r"[\u4e00-\u9fff]", text)) >= 6
