@@ -1,6 +1,8 @@
 """What the host asks the text model, and how it checks the answer."""
 import json
+import logging
 import re
+import stat
 import unicodedata
 from collections import Counter
 from datetime import datetime
@@ -73,6 +75,89 @@ def needs_polish(raw, options):
     if any(a and a.casefold() in lowered for e in options.dictionary for a in e.aliases):
         return True
     return bool(DISFLUENCY.search(raw)) or corrected(raw)
+
+
+# Style when the request sets none: by the kind of field, else by the app (bundle id -> kind, in apps.json; an entry
+# ending in "." is a prefix). "literal" is the host's own: no model, no added capital or full stop (terminals, code).
+KIND_STYLES = {"chat": "casual", "email": "formal", "document": "neutral", "other": "neutral",
+               "search": "literal", "code": "literal", "terminal": "literal"}
+STYLES = {"as_is", "casual", "neutral", "formal", "literal"}
+APPS = Path(__file__).with_name("apps.json")
+APP_KINDS = json.loads(APPS.read_text(encoding="utf-8"))
+log = logging.getLogger("openvoice.styles")
+
+
+def by_app(table, app_id):
+    """The value for app_id in {bundle id or prefix: value}, exact entries first; None when absent."""
+    if not app_id:
+        return None
+    if app_id in table:
+        return table[app_id]
+    return next((v for k, v in table.items() if k.endswith(".") and app_id.startswith(k)), None)
+
+
+def style_for(context, user=None):
+    """The polish style for a request that set none (design: the user's app entry, the field kind, the built-in app
+    table). user: the parsed OPENVOICE_STYLES file, or None."""
+    user = user or {}
+    kinds = {**KIND_STYLES, **user.get("kinds", {})}
+    mine = by_app(user.get("apps", {}), context.app_id)
+    if mine:
+        return mine
+    if context.field_kind != "other":
+        return kinds[context.field_kind]
+    kind = by_app({app: k for k, apps in APP_KINDS.items() for app in apps}, context.app_id)
+    return kinds[kind] if kind else kinds["other"]
+
+
+_styles_cache = {}
+STYLES_MAX_BYTES = 64 * 1024  # a styles file is a few lines; anything larger is a mistake, not read
+
+
+def user_styles(path):
+    """The OPENVOICE_STYLES file as {"kinds": {...}, "apps": {...}}, or None when unset, missing or invalid (logged once,
+    without the content). Re-read only when the file changes; a broken file never breaks a request."""
+    if not path:
+        return None
+    path = Path(path).expanduser()
+    try:
+        st = path.stat()
+        key = (path, st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        st, key = None, (path, None)
+    if _styles_cache.get("key") == key:
+        return _styles_cache["value"]
+    try:
+        if st is None or not stat.S_ISREG(st.st_mode) or st.st_size > STYLES_MAX_BYTES:
+            raise ValueError  # missing, a directory or device, or too large
+        data = json.loads(path.read_text(encoding="utf-8"))
+        kinds, apps = data.get("kinds", {}), data.get("apps", {})
+        if (set(data) - {"kinds", "apps"} or not isinstance(kinds, dict) or not isinstance(apps, dict)
+                or set(kinds) - set(KIND_STYLES) or not all(isinstance(k, str) and k for k in apps)
+                or not set(kinds.values()) | set(apps.values()) <= STYLES):
+            raise ValueError
+        value = {"kinds": kinds, "apps": apps}
+    except Exception:  # includes RecursionError from absurd nesting
+        log.warning("OPENVOICE_STYLES is missing or not a valid styles file; using the built-in table")
+        value = None
+    _styles_cache.update(key=key, value=value)
+    return value
+
+
+def literal(text, dictionary=()):
+    """The transcript as typed into a terminal or code: fillers out, dictionary aliases as their terms, no trailing full
+    stop, and no capital the recognizer added to an ordinary first word ("Git status." -> "git status"; README, I, iOS
+    and GB10 stay)."""
+    t = unfill(text)
+    for entry in dictionary:
+        for alias in filter(None, entry.aliases):
+            t = re.sub(r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])", lambda _: entry.term, t, flags=re.I)
+    if t.endswith((".", "。")) and not t.endswith(".."):
+        t = t[:-1]
+    first = re.match(r"[A-Za-z]+(?=\W|$)", t)
+    if first and first[0] != "I" and first[0][0].isupper() and first[0][1:].islower():
+        t = t[0].lower() + t[1:]
+    return t
 
 
 def messages(raw, options):

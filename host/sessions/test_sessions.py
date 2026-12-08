@@ -1385,3 +1385,76 @@ def test_diarizer_that_died_drops_audio_and_fails_fast():
     with pytest.raises(ValueError):
         s.label(b"", span=(0, 1))
     assert time.monotonic() - t < 0.1
+
+
+def style_backend(heard, chats):
+    """The recognizer hears `heard`; each chat request's messages go to `chats`; clean-up and translation reply "Hi there."."""
+    def serve(req):
+        body = req.read()
+        if req.url.path == "/v1/audio/transcriptions":
+            return httpx.Response(200, json={"text": "language English<asr_text>" + heard})
+        chats.append(json.loads(body)["messages"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Hi there."}, "finish_reason": "stop"}]})
+    return httpx.MockTransport(serve)
+
+
+def styled(heard, opts, data=None):
+    chats = []
+    with TestClient(create_app(style_backend(heard, chats)), base_url="http://127.0.0.1") as c:
+        return post(c, opts, data).json(), chats
+
+
+def test_terminal_dictation_is_literal():
+    r, chats = styled("Um, git status.", {"context": {"field_kind": "terminal"}})
+    assert (r["text"], r["raw"], r["warnings"], chats) == ("git status", "Um, git status.", [], [])
+    assert "llm" not in r["models"]
+
+
+def test_style_comes_from_the_app():
+    r, chats = styled("um hi there", {"context": {"app_id": "com.apple.mail"}})
+    assert r["text"] == "Hi there." and json.loads(chats[-1][1]["content"])["settings"]["style"] == "formal"
+
+
+def test_a_sent_style_wins_over_the_context():
+    r, chats = styled("See you at three.", {"style": "neutral", "context": {"field_kind": "terminal"}})
+    assert (r["text"], r["warnings"], chats) == ("See you at three.", ["polish_not_needed"], [])
+
+
+def test_an_inferred_style_alone_does_not_run_the_model():
+    # Live, 8 Dec: formal and casual gave the same text as neutral, so a clean chat dictation stays as fast as before.
+    r, chats = styled("See you at three.", {"context": {"field_kind": "chat"}})
+    assert (r["warnings"], chats) == (["polish_not_needed"], [])
+    r, chats = styled("um see you at three", {"context": {"field_kind": "chat"}})
+    assert len(chats) == 1 and json.loads(chats[0][1]["content"])["settings"]["style"] == "casual"
+
+
+def test_literal_keeps_silence_and_applies_replacements():
+    r, _ = styled("", {"context": {"field_kind": "terminal"}}, wav(b"\0\0" * 1600))
+    assert (r["text"], r["warnings"]) == ("", ["polish_skipped_empty"])
+    r, chats = styled("Btw git status.", {"context": {"field_kind": "terminal"},
+                                          "replacements": [{"say": "btw", "write": "by the way"}]})
+    assert (r["text"], chats) == ("by the way git status", [])
+
+
+def test_translate_ignores_the_terminal_context():
+    r, chats = styled("Um, git status.", {"mode": "translate", "output_language": "fr", "context": {"field_kind": "terminal"}})
+    assert r["text"] == "Hi there." and len(chats) == 1
+
+
+def test_styles_file_overrides_per_app(tmp_path, monkeypatch):
+    f = tmp_path / "styles.json"
+    f.write_text('{"apps": {"com.apple.Terminal": "neutral"}}')
+    monkeypatch.setenv("OPENVOICE_STYLES", str(f))
+    r, chats = styled("See you at three.", {"context": {"app_id": "com.apple.Terminal"}})
+    assert (r["text"], r["warnings"], chats) == ("See you at three.", ["polish_not_needed"], [])
+
+
+def test_an_unknown_app_sends_the_same_request_as_before():
+    r, chats = styled("um hi there", {"context": {"app_id": "com.example.unknown"}})
+    assert "style" not in json.loads(chats[-1][1]["content"])["settings"]
+
+
+def test_terminal_keeps_the_dictionary():
+    r, chats = styled("Cube control get pods.", {"context": {"field_kind": "terminal"},
+                                                 "dictionary": [{"term": "kubectl", "aliases": ["cube control"]}]})
+    assert (r["text"], chats) == ("kubectl get pods", [])

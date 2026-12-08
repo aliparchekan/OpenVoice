@@ -1,0 +1,9 @@
+{
+  "email": ["com.apple.mail", "com.microsoft.Outlook", "com.readdle.smartemail-Mac"],
+  "chat": ["com.apple.MobileSMS", "com.tinyspeck.slackmacgap", "com.tencent.xinWeChat", "ru.keepcoder.Telegram",
+           "com.hnc.Discord", "com.microsoft.teams2", "net.whatsapp.WhatsApp"],
+  "terminal": ["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty",
+               "net.kovidgoyal.kitty", "org.alacritty"],
+  "code": ["com.apple.dt.Xcode", "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.jetbrains.",
+           "dev.zed.Zed", "com.sublimetext.4", "com.todesktop.230313mzl4w4u92"]
+}

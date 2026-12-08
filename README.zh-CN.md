@@ -151,6 +151,7 @@ OpenVoice 持续发布：`main` 上每个通过 CI 的提交都会成为一个�
 可选项，默认全部关闭：
 - `OPENVOICE_TOOLS=1`：回答模式下的天气和网页搜索（查询会发送到本机之外）。
 - `OPENVOICE_MCP=host/mcp.example.json`：MCP 工具，例如示例 macOS 服务；执行操作前会先询问。
+- `OPENVOICE_STYLES=~/.openvoice/styles.json`：按应用或输入框类型自定义整理风格（格式见 `docs/reference.md`）。
 - `OPENVOICE_LABS=1`：后续里程碑的功能，目前是说话人标签（配置见 `host/README.md`）。
 
 API 和全部设置见 `docs/reference.md`；`.venv/bin/python -m pytest -q host` 运行测试。

@@ -1,9 +1,11 @@
+import json
 from datetime import datetime
 
 import pytest
 
-from ..options import Options, Replacement, Term, Turn
-from . import accepted, chinese, corrected, needs_polish, replaced, respond, text_call, tidy, unfill
+from ..options import Context, Options, Replacement, Term, Turn
+from . import (APPS, accepted, chinese, corrected, literal, needs_polish, replaced, respond, style_for, text_call, tidy,
+               unfill, user_styles)
 
 
 @pytest.mark.parametrize("raw, clean", [
@@ -151,3 +153,84 @@ def test_replacements(text, out):
     table = [Replacement(say=s, write=w) for s, w in [("btw", "by the way"), ("asap", "ASAP"), ("my email", "sam@example.com"),
                                                         ("我的邮箱", "sam@example.com"), ("open voice", "OpenVoice")]]
     assert replaced(text, table) == out
+
+
+@pytest.mark.parametrize("ctx, style", [
+    ({}, "neutral"), ({"field_kind": "chat"}, "casual"), ({"field_kind": "email"}, "formal"),
+    ({"field_kind": "document"}, "neutral"), ({"field_kind": "terminal"}, "literal"),
+    ({"field_kind": "code"}, "literal"), ({"field_kind": "search"}, "literal"),
+    ({"app_id": "com.apple.mail"}, "formal"), ({"app_id": "com.apple.Terminal"}, "literal"),
+    ({"app_id": "com.apple.MobileSMS"}, "casual"), ({"app_id": "com.example.unknown"}, "neutral"),
+    ({"field_kind": "document", "app_id": "com.apple.Terminal"}, "neutral"),  # an explicit kind wins over the app
+])
+def test_style_for_the_context(ctx, style):
+    assert style_for(Context(**ctx)) == style
+
+
+def test_style_for_matches_a_bundle_prefix():
+    prefix = next(p for kind in json.loads(APPS.read_text()).values() for p in kind if p.endswith("."))
+    assert style_for(Context(app_id=prefix + "anything")) != "neutral"
+
+
+@pytest.mark.parametrize("ctx, user, style", [
+    ({"field_kind": "chat"}, {"kinds": {"chat": "neutral"}}, "neutral"),
+    ({"app_id": "com.example.notes", "field_kind": "document"}, {"apps": {"com.example.notes": "formal"}}, "formal"),
+    ({"app_id": "com.example.ide.pro"}, {"apps": {"com.example.ide.": "literal"}}, "literal"),
+    ({"app_id": "com.apple.Terminal"}, {"kinds": {"terminal": "as_is"}}, "as_is"),
+])
+def test_user_styles_override_the_built_in_table(ctx, user, style):
+    assert style_for(Context(**ctx), user) == style
+
+
+def test_user_styles_file_is_validated(tmp_path):
+    f = tmp_path / "styles.json"
+    assert user_styles(f) is None  # missing
+    f.write_text('{"apps": {"x": "shouty"}}')
+    assert user_styles(f) is None  # unknown style
+    f.write_text("not json")
+    assert user_styles(f) is None
+    f.write_text('{"kinds": {"chats": "formal"}}')
+    assert user_styles(f) is None  # unknown field kind
+    f.write_text('{"kinds": {"chat": "formal"}}')
+    assert user_styles(f) == {"kinds": {"chat": "formal"}, "apps": {}}
+    assert user_styles(None) is None
+
+
+@pytest.mark.parametrize("heard, out", [
+    ("Git status.", "git status"), ("Um, git log.", "git log"), ("嗯，打开终端。", "打开终端"),
+    ("README first.", "README first"), ("I think so.", "I think so"), ("iOS build.", "iOS build"),
+    ("OK.", "OK"), ("npm run dev", "npm run dev"), ("Hello. World.", "hello. World"), ("GB10 is up.", "GB10 is up"),
+])
+def test_literal_drops_fillers_the_last_full_stop_and_the_added_capital(heard, out):
+    assert literal(heard) == out
+
+
+def test_user_styles_file_never_breaks_a_request(tmp_path, caplog):
+    f = tmp_path / "styles.json"
+    with caplog.at_level("WARNING"):
+        assert user_styles(f) is None
+    assert "OPENVOICE_STYLES" in caplog.text and str(tmp_path) not in caplog.text  # a typo in the path gets a hint
+    f.write_text("[" * 200000 + "]" * 200000)
+    assert user_styles(f) is None  # nesting too deep for the parser
+    f.write_bytes(b'{"kinds": {"chat": "\xff"}}')
+    assert user_styles(f) is None
+    f.write_text('{"apps": {"' + "x" * 300000 + '": "formal"}}')
+    assert user_styles(f) is None  # larger than a styles file can need
+    assert user_styles(tmp_path) is None  # a directory
+
+
+def test_user_styles_rereads_a_rewrite_with_the_same_mtime(tmp_path):
+    import os
+    f = tmp_path / "styles.json"
+    f.write_text('{"kinds": {"chat": "formal"}}')
+    stamp = f.stat().st_mtime_ns
+    assert user_styles(f)["kinds"] == {"chat": "formal"}
+    f.write_text('{"kinds": {"chat": "as_is", "email": "casual"}}')
+    os.utime(f, ns=(stamp, stamp))
+    assert user_styles(f)["kinds"] == {"chat": "as_is", "email": "casual"}
+
+
+def test_literal_resolves_dictionary_aliases():
+    kubectl = [Term(term="kubectl", aliases=["cube control"])]
+    assert literal("Cube control get pods.", kubectl) == "kubectl get pods"
+    assert literal("Um, run cube control apply.", kubectl) == "run kubectl apply"

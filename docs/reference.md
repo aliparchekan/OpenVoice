@@ -39,7 +39,7 @@ Without a token, the host serves only this machine's own pages: a request whose 
 | `output_language` | string | none | Required for `translate`, rejected for other modes (`400 unsupported_option`). One of `capabilities.output_languages` (`en`, `zh`, `zh-Hant`, `yue`, `ja`, `ko`, `fr`, `de`, `es`, …). |
 | `speed` | `"accurate"` \| `"fast"` | `"accurate"` | `fast` uses the 4-bit speech model: about 100 ms faster, slightly more errors on mixed Chinese-English. `400 unsupported_option` when `capabilities.speeds` lacks it. |
 | `clean_up` | boolean | `true` | For `translate`: drop hesitations (`um`, `uh`, `ah`, `er`, `hmm`, `呃`, `嗯`) from English and Chinese speech before translating (in other languages such words can mean something: German `er` is "he"), so the translation has none. Words that may mean something (`you know`, `那个`, repeats) stay. A spoken self-correction ("at 2 p.m. No, 3 p.m.", "John. Sorry, I mean Jake", "两点的会。不对，三点") is resolved by the clean-up model first, so only "3 p.m." is translated; that one extra call (~0.2–0.3 s) happens only when such a cue is heard. `false` translates every word; `raw` always keeps them. Ignored by other modes (`polish` always resolves self-corrections). |
-| `style` | `"as_is"` \| `"casual"` \| `"neutral"` \| `"formal"` | `"neutral"` | Tone for `polish`. `as_is` keeps the wording and only fixes fillers and punctuation. |
+| `style` | `"as_is"` \| `"casual"` \| `"neutral"` \| `"formal"` | `"neutral"` | Tone for `polish`. `as_is` keeps the wording and only fixes fillers and punctuation. When it is not sent, the host picks it from `context` (see "App-aware styles" below). |
 | `instructions` | string (≤ 2000) | none | The user's own rule for this app or for all apps ("use British spelling", "bullets for lists"). Added to the polish prompt. |
 | `dictionary` | `DictTerm[]` (≤ 500) | `[]` | Names and jargon. Sent to the speech model as context where it supports that, and always to the LLM. |
 | `replacements` | `Replacement[]` (≤ 500) | `[]` | The user's own shortcuts, `{say, write}` (`say` ≤ 100 characters, `write` ≤ 2000): whenever `say` is heard as whole words, in any case, `write` is written instead ("btw" → "by the way", "my email" → the address). Applied in `transcribe` and `polish` (after recognition and clean-up, so the model never sees the expansion) and in `translate` (before translating; `write` is kept as it is). Not used in `respond`. `raw` keeps what was said. |
@@ -53,10 +53,25 @@ Without a token, the host serves only this machine's own pages: a request whose 
 |---|---|---|
 | `app_id` | string | Bundle id or package name (`com.tinyspeck.slackmacgap`, `com.android.chrome`). |
 | `app_name` | string | Display name. |
-| `field_kind` | `"chat"` \| `"email"` \| `"document"` \| `"code"` \| `"search"` \| `"terminal"` \| `"other"` | The app's best guess of the target field. |
+| `field_kind` | `"chat"` \| `"email"` \| `"document"` \| `"code"` \| `"search"` \| `"terminal"` \| `"other"` | The app's best guess of the target field. Picks the polish style when `style` is not sent. |
 | `text_before` | string (≤ 2000) | Text before the cursor. Opt-in only. |
 | `selected_text` | string (≤ 8000) | Current selection. Opt-in only. |
 | `url_host` | string | For browsers: host only, never the full URL. |
+
+**App-aware styles.** In `polish`, a request that sends no `style` gets one from where the text goes:
+
+| `field_kind` | Style |
+|---|---|
+| `chat` | `casual` |
+| `email` | `formal` |
+| `document`, `other` | `neutral` |
+| `search`, `code`, `terminal` | literal |
+
+- With `field_kind` `other` (the default), the host looks up `app_id` in its table of common mail, chat, terminal and code-editor apps (`host/sessions/prompts/apps.json`); unknown apps stay `neutral`.
+- **Literal** skips the clean-up model: the text is the transcript without clear hesitations, its trailing full stop, or the capital the recognizer gave an ordinary first word (`Um, git status.` → `git status`; `README` and `I` stay). Dictionary aliases become their terms and replacements still apply; `instructions` are not used.
+- **The user's own table:** `OPENVOICE_STYLES` on the host names a JSON file, `{"kinds": {"chat": "neutral"}, "apps": {"com.example.notes": "formal", "com.example.ide.": "literal"}}`. Values are `as_is`, `casual`, `neutral`, `formal` or `literal`; an `apps` key ending in `.` is a prefix. An `apps` entry comes first, then `field_kind`, then the built-in app table. A `kinds` entry for `other` also applies to requests that send no context. The file is re-read when it changes; a missing or invalid file (or one over 64 KB) is ignored with a log line.
+- A chosen `casual` or `formal` is used when the clean-up model runs for a filler, repeat or correction; on its own it doesn't run the model (unlike a `style` the app sends), so a clean dictation stays as fast as before.
+- A `style` the app sends always wins.
 
 ### `DictateResult`
 

@@ -170,6 +170,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
     models = {k: r.model for k, r in routes.items()}
     # Respond-mode lookups send their query off the device: opt-in only (Local First, AGENTS.md).
     tools_on = os.getenv("OPENVOICE_TOOLS") == "1"
+    styles_path = os.getenv("OPENVOICE_STYLES")  # the user's per-app and per-field styles (design: app-aware styles)
     # Later-milestone features land behind Labs, off by default (AGENTS.md): speaker labels until Meetings.
     labels_on = os.getenv("OPENVOICE_LABS") == "1" and (speaker_factory is not None or diarizer.available())
     speaker_factory = speaker_factory or (lambda: diarizer.DiarSession(diarizer.load()))
@@ -462,7 +463,16 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             if language == "auto":
                 warnings.append("language_uncertain")
         text = raw
-        if opts.mode == "polish" and raw and not prompts.needs_polish(raw, opts):
+        asked = opts  # the clean-up gate sees the request as sent: an inferred style alone doesn't run the model
+        if opts.mode == "polish" and "style" not in opts.model_fields_set:
+            style = prompts.style_for(opts.context, prompts.user_styles(styles_path))
+            if style not in ("literal", opts.style):  # unchanged requests stay as they were sent
+                opts = opts.model_copy(update={"style": style})
+        else:
+            style = opts.style
+        if opts.mode == "polish" and raw and style == "literal":
+            text = prompts.literal(raw, opts.dictionary)  # a terminal or code: no model, no added capital or full stop
+        elif opts.mode == "polish" and raw and not prompts.needs_polish(raw, asked):
             warnings.append("polish_not_needed")  # nothing for the model to fix: about 190 ms saved
         elif opts.mode == "polish" and raw:
             t = time.monotonic()

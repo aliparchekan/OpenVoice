@@ -218,6 +218,7 @@ computer: the models run locally and the host listens on `127.0.0.1` only.
 Optional, all off by default:
 - `OPENVOICE_TOOLS=1`: weather and web search in respond mode (these send the query off the computer).
 - `OPENVOICE_MCP=host/mcp.example.json`: MCP tools, such as the example macOS server; actions ask before they run.
+- `OPENVOICE_STYLES=~/.openvoice/styles.json`: your own clean-up style per app or per kind of field (format in `docs/reference.md`).
 - `OPENVOICE_LABS=1`: features from later milestones, today speaker labels (setup in `host/README.md`).
 
 `docs/reference.md` has the API and every setting; `.venv/bin/python -m pytest -q host` runs the tests.
