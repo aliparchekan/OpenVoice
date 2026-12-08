@@ -193,13 +193,14 @@ The user can point the host at folders of their own notes (Markdown and plain te
   - `folders` (required, 1 to 20), `extensions` (default `[".md", ".markdown", ".txt"]`), `max_file_kb` (1024), `max_files` (5000).
   - `min_score` (0.45): how close a passage must be to the request, from 0 to 1.
   - `rescan_minutes` (5): how often the folders are checked for changes.
-  - `use_for`: `{"answers": true, "dictation": true}`.
+  - `use_for`: `{"answers": true, "dictation": true}`: answers in respond mode, spellings in listening sessions (below).
   - `exclude_terms` and `extra_terms`: corrections to the term list (below).
 - **What is read:** regular files with those extensions inside the folders. Hidden files and folders, symbolic links, larger files and files past `max_files` are left out (`skipped` counts the size and count limits). The notes themselves are never changed.
 - **Index:** passages of about 800 characters under their heading, embedded by a local embedding server (`OPENVOICE_EMBED_URL`, default `http://127.0.0.1:8106`, model `OPENVOICE_EMBED_MODEL`, default `Qwen/Qwen3-Embedding-0.6B`). Stored in `notes.sqlite` in `OPENVOICE_DATA_DIR` (default `~/.openvoice`). Only changed files are embedded again.
 - **Answers:** for a respond request without `context.selected_text`, up to 4 matching passages (about 3,000 characters) follow the request, marked as data, never instructions. The model names the note it used, and the result's `notes` lists the files.
   - While notes are in the prompt, the web lookups are not offered, and MCP servers only if their `notes` setting allows it.
   - If the embedding server is down or takes over 2 s, the answer comes without notes. Notes trouble never turns a request into an error.
+- **Dictation:** in `/v1/listen`, each polish, translate or summarize utterance of at least 3 words or 6 Han characters is looked up after its `final`. Names and jargon from the best matches (the latest 20, not in `dictionary`) go to the recognizer for the next utterances, after the user's own terms, so a name it misheard once is spelled right from then on. Nothing waits for this lookup, and one-shot `/v1/dictate` does none.
 - **`GET /v1/capabilities`** `notes`: `{enabled, files, passages, skipped, indexing}`; `indexing` is `"indexing"`, `"ready"` or `"failed"` (the embedding server could not be reached; the next scan tries again).
 - **`GET /v1/notes/terms`:** `{"terms": [{"term", "alias", "files"}], "excluded", "extra"}`: names and jargon found in the notes (at most 2,000, by how many files use them), with the spoken form the recognizer may write (`openJiuwen` → `open jiuwen`). The user removes wrong ones with `exclude_terms`.
 - **`POST /v1/notes/reindex`:** checks the folders now. `202 {"started": true}`.

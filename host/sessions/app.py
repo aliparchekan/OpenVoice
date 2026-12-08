@@ -243,6 +243,18 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             room_left -= len(hit.text)
         return found
 
+    async def learn_terms(raw, opts, session_terms):
+        """After an utterance's final: terms from notes that match it join the session's (the latest 20), for the
+        recognizer's next utterances. Off the dictation's path: after a pause the embedding server can take a second."""
+        settings = notes_settings()
+        if opts.mode not in ("polish", "translate", "summarize") or not raw or not settings \
+                or not settings.use_for.dictation or not notes_module.worth_looking_up(raw):
+            return
+        hits = await index.query(raw, 3, settings.min_score)
+        new = notes_module.dictation_terms(hits, settings, {item.term for item in opts.dictionary})
+        kept = [t for t in session_terms if t not in new]
+        session_terms[:] = (kept + new)[-notes_module.DICTATION_TERMS:]
+
     confirmations = {}  # confirm id -> Future[bool], while an action waits for the user
     speaker_jobs = set()  # labelling threads in flight, across sessions; they can outlive a disconnect
 
@@ -496,9 +508,10 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         answer.set_result(bool(approve))
         return True
 
-    async def process(opts, pcm, start, decode_ms, emit=None, speaker=None):
+    async def process(opts, pcm, start, decode_ms, emit=None, speaker=None, session_terms=None):
         """speaker: in a labelled listen session, returns this utterance's label (or None) once the transcript is
-        out, so the model is told who is talking."""
+        out, so the model is told who is talking. session_terms: in a listen session, terms from the user's notes
+        found in earlier utterances; the recognizer gets them after the user's own."""
         if opts.speed == "fast" and "asr_fast" not in urls:
             raise Fault(400, "unsupported_option", "This host has no fast speech model.")
         warnings, extra = [], {}
@@ -512,8 +525,11 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             data = {"model": models[asr]}
             if opts.language != "auto":
                 data["language"] = opts.language
-            if opts.dictionary:
-                data["prompt"] = ", ".join(item.term for item in opts.dictionary)
+            own = [item.term for item in opts.dictionary]
+            mine = {t.casefold() for t in own}
+            words = own + [t for t in session_terms or () if t.casefold() not in mine]
+            if words:
+                data["prompt"] = ", ".join(words)
             try:
                 r = await app.state.client.post(urls[asr] + "/v1/audio/transcriptions", data=data,
                                                 files={"file": ("audio.wav", wav(pcm), "audio/wav")})
@@ -877,6 +893,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                 await send(dict(type="ready", request_id=opts.request_id))
 
                 history = list(opts.history)
+                session_terms = []  # spelling hints from the user's notes, for the recognizer's next utterances
 
                 async def utterances():
                     while (item := await queue.get()) is not None:
@@ -894,11 +911,14 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                         u = opts.model_copy(update=dict(history=history[-20:], request_id=f"{opts.request_id}-{n}"))
                         try:
                             result = await process(u, pcm, time.monotonic(), 0, emit,
-                                                   speaker=(lambda: fields.get("speaker")) if labeller else None)
+                                                   speaker=(lambda: fields.get("speaker")) if labeller else None,
+                                                   session_terms=session_terms)
                         except Fault as fault:
                             await send(dict(type="error", utterance=n, error=fault.detail))
                             continue
                         await send(dict(type="final", utterance=n, result=result, **fields))
+                        # In the background: the next utterance must not wait for the embedding server either.
+                        tasks.append(asyncio.create_task(learn_terms(result["raw"], u, session_terms)))
                         if opts.mode == "respond" and result["raw"] and result["text"]:
                             speaker = fields.get("speaker")
                             history.extend([Turn(role="user", content=spoken_by(result["raw"], speaker)[:8000]),
@@ -925,7 +945,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                 async def partial(n, pcm):
                     p = opts.model_copy(update=dict(mode="transcribe", output_language="", **partial_route))
                     try:
-                        result = await process(p, pcm, time.monotonic(), 0)
+                        result = await process(p, pcm, time.monotonic(), 0, session_terms=list(session_terms))
                         if result["text"] and seg.active and current[0] == n:
                             await send(dict(type="partial", utterance=n, text=result["text"]))
                     except Fault:

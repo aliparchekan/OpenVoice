@@ -1,6 +1,6 @@
 # Knowledge Base
 
-Status: Listen milestone, partly on `main`. The personal lexicon exists as per-request lists the client sends. The notes index and retrieval for respond mode are built; notes in dictation, documents and approved minutes are not yet. Code: `host/sessions/options.py` (`Term`, `Replacement`), `host/sessions/prompts/`, `host/sessions/notes.py`.
+Status: Listen milestone, partly on `main`. The personal lexicon exists as per-request lists the client sends. The notes index, answers from notes and note terms in dictation are built; documents and approved minutes are not yet. Code: `host/sessions/options.py` (`Term`, `Replacement`), `host/sessions/prompts/`, `host/sessions/notes.py`.
 
 **Owns:** the personal lexicon (recognizer hotwords and LLM glossary) and, later, the local knowledge base: indexing local notes, documents and approved minutes with embeddings, and retrieving context for the LLM. Everything stays on the device.
 
@@ -21,8 +21,9 @@ Off unless `OPENVOICE_NOTES` names a settings file the user edits (fields and ro
 - **Index** (`Index`): SQLite rows plus one normalised matrix in memory; search is one matrix product. A background task scans at start-up, every `rescan_minutes`, and on `POST /v1/notes/reindex`; only changed files are embedded again, and vanished ones are dropped. Changing the embedding model empties the index.
 - **Answers:** respond mode adds up to 4 passages above `min_score` to the user turn, marked as data. Lookups that leave the device are not offered while notes are in the prompt ([mcp-tools](mcp-tools.md) for the MCP `notes` setting).
 - **Terms** (`terms`, `spoken`): names and jargon per passage (inner capitals, digits, acronyms, capitalised names not at a sentence start), with the spoken form a recognizer writes. `GET /v1/notes/terms` lists them for the user to correct with `exclude_terms` and `extra_terms`.
+- **Dictation** (`dictation_terms`, `learn_terms` in `app.py`): in a listening session with `use_for.dictation`, each polish, translate or summarize final of at least 3 words or 6 Han characters is looked up after it is sent. The terms of the best 3 passages above `min_score`, plus `extra_terms` they mention, minus `exclude_terms` and the session's own dictionary, join the session's list (the latest 20), which the recognizer gets after the user's terms for the next utterances. Measured: a voice the recognizer heard as "OpenJin" came out "openJiuwen" from the next utterance on. One-shot `/v1/dictate` does not look up: the first request after a few seconds idle took the embedding server 170-900 ms, too slow for every dictation. Chinese terms are not extracted yet.
 - **Failure:** an unreachable embedding server marks the index `failed`, and a query waits at most 2 s (`QUERY_SECONDS`); answers go on without notes. A damaged index file is rebuilt; an unusable data folder leaves notes off. A folder that is missing for one pass (an unmounted drive) drops its files, which are embedded again when it is back.
 
 ## Not built yet
 
-Notes terms in dictation, documents other than text notes, approved minutes, and any lexicon stored on the host. The index content never leaves the device unless the user opts in per stage ([cloud-provider](cloud-provider.md)).
+Chinese terms from notes, documents other than text notes, approved minutes, and any lexicon stored on the host. The index content never leaves the device unless the user opts in per stage ([cloud-provider](cloud-provider.md)).

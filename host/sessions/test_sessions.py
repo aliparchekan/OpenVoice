@@ -1516,7 +1516,8 @@ def bag(text, dims=256):
     return v
 
 
-def notes_transport(chats, embed_status=200, heard="when do we ship the launch"):
+def notes_transport(chats, embed_status=200, heard="when do we ship the launch", reply="Monday.", asr=None, queries=None):
+    """asr: collects each recognizer request's prompt (None without one); queries: each query sent to /v1/embeddings."""
     from .notes import QUERY
     def serve(req):
         body = req.read()
@@ -1527,12 +1528,20 @@ def notes_transport(chats, embed_status=200, heard="when do we ship the launch")
             if embed_status != 200:
                 return httpx.Response(embed_status)
             texts = json.loads(body)["input"]
+            if queries is not None:
+                queries.extend(t.removeprefix(QUERY) for t in texts if t.startswith(QUERY))
             return httpx.Response(200, json={"data": [{"index": i, "embedding": bag(t.removeprefix(QUERY))}
                                                       for i, t in enumerate(texts)]})
         if req.url.path == "/v1/audio/transcriptions":
+            if asr is not None:
+                found = re.search(rb'name="prompt"\r\n\r\n(.*?)\r\n', body, re.S)
+                asr.append(found and found.group(1).decode())
             return httpx.Response(200, json={"text": "language English<asr_text>" + heard})
-        chats.append(json.loads(body))
-        return sse_chat("Monday.")
+        chat = json.loads(body)
+        chats.append(chat)
+        if chat.get("stream"):
+            return sse_chat(reply)
+        return httpx.Response(200, json={"choices": [{"message": {"content": reply}, "finish_reason": "stop"}]})
     return httpx.MockTransport(serve)
 
 
@@ -1730,3 +1739,62 @@ def test_a_failing_notes_pass_keeps_the_host_and_the_loop(tmp_path, monkeypatch)
             time.sleep(0.01)
         assert c.post("/v1/notes/reindex").status_code == 202
         assert indexed(c)["indexing"] == "ready" and len(calls) == 2
+
+
+# Notes in dictation (PR B): in a listening session, terms from notes that match an utterance go to the recognizer
+# for the next ones. The lookup runs after the final is sent, so no dictation waits for it.
+SAID = "the open jiuwen demo is on monday"
+
+
+def test_one_shot_dictation_never_queries_notes(tmp_path, monkeypatch):
+    notes_setup(tmp_path, monkeypatch)
+    for opts in ({"mode": "polish"}, {"mode": "translate", "output_language": "zh"}, {"mode": "summarize"},
+                 {"mode": "transcribe"}):
+        chats, queries = [], []
+        with TestClient(create_app(notes_transport(chats, heard=" ".join([SAID] * 8), queries=queries)),
+                        base_url="http://127.0.0.1") as c:
+            indexed(c)
+            body = post(c, opts).json()
+        assert queries == [] and "notes" not in body["timings_ms"], opts
+        assert not any("openJiuwen" in json.dumps(chat["messages"]) for chat in chats), opts
+
+
+def listen_twice(tmp_path, monkeypatch, heard=SAID, mode="polish", embed_status=200, **settings):
+    """Two utterances in one session; returns the recognizer prompts, the note queries and the finals."""
+    notes_setup(tmp_path, monkeypatch, **settings)
+    asr, queries, finals = [], [], []
+    transport = notes_transport([], embed_status=embed_status, heard=heard, reply="The openJiuwen demo is on Monday.",
+                                asr=asr, queries=queries)
+    with TestClient(create_app(transport, vad_factory=FakeVAD), base_url="http://127.0.0.1") as c:
+        indexed(c)
+        with c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+            ws.send_json({**START, "options": {"mode": mode, "dictionary": [{"term": "Kubernetes"}]}})
+            assert ws.receive_json()["type"] == "ready"
+            for _ in (1, 2):
+                speak(ws)
+                finals.append(listen_events(ws, "final")[-1]["result"])
+            ws.send_json({"type": "stop"})
+            listen_events(ws, "done")
+    return asr, queries, finals
+
+
+def test_listen_sends_note_terms_to_the_recognizer_next_time(tmp_path, monkeypatch):
+    asr, queries, finals = listen_twice(tmp_path, monkeypatch)
+    assert asr[0] == "Kubernetes" and asr[-1] == "Kubernetes, Sam, openJiuwen"  # in the order the note names them
+    assert queries[0] == SAID and all("notes" not in f["timings_ms"] for f in finals)  # not on the dictation's path
+
+
+@pytest.mark.parametrize("heard, mode", [(SAID, "transcribe"), ("open jiuwen", "polish"), ("开放九问", "polish")])
+def test_listen_transcribe_and_short_utterances_never_query(tmp_path, monkeypatch, heard, mode):
+    asr, queries, _ = listen_twice(tmp_path, monkeypatch, heard=heard, mode=mode)
+    assert queries == [] and set(asr) == {"Kubernetes"}
+
+
+def test_listen_dictation_can_be_turned_off(tmp_path, monkeypatch):
+    asr, queries, _ = listen_twice(tmp_path, monkeypatch, use_for={"answers": True, "dictation": False})
+    assert queries == [] and set(asr) == {"Kubernetes"}
+
+
+def test_listen_embedding_down_still_transcribes(tmp_path, monkeypatch):
+    asr, _, finals = listen_twice(tmp_path, monkeypatch, embed_status=503)
+    assert set(asr) == {"Kubernetes"} and all(f["raw"] == SAID for f in finals)
