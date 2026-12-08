@@ -1,0 +1,9 @@
+{
+  "folders": ["~/Documents/Notes"],
+  "extensions": [".md", ".markdown", ".txt"],
+  "min_score": 0.45,
+  "rescan_minutes": 5,
+  "use_for": {"answers": true, "dictation": true},
+  "exclude_terms": [],
+  "extra_terms": []
+}

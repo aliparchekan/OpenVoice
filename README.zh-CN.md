@@ -151,6 +151,7 @@ OpenVoice 持续发布：`main` 上每个通过 CI 的提交都会成为一个�
 可选项，默认全部关闭：
 - `OPENVOICE_TOOLS=1`：回答模式下的天气和网页搜索（查询会发送到本机之外）。
 - `OPENVOICE_MCP=host/mcp.example.json`：MCP 工具，例如示例 macOS 服务；执行操作前会先询问。
+- `OPENVOICE_NOTES=host/notes.example.json`（复制一份并填入你自己的文件夹）：回答模式根据你的笔记作答，读取和向量化都在本机完成。运行 `start_local.sh` 时也要设置，它会随之启动向量模型服务。
 - `OPENVOICE_LABS=1`：后续里程碑的功能，目前是说话人标签（配置见 `host/README.md`）。
 
 API 和全部设置见 `docs/reference.md`；`.venv/bin/python -m pytest -q host` 运行测试。

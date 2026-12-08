@@ -6,7 +6,8 @@ import os
 import time
 import uuid
 import wave
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -15,7 +16,7 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 
 from .. import router
-from . import diarizer, prompts, tools, vad as vad_module
+from . import diarizer, notes as notes_module, prompts, tools, vad as vad_module
 from .mcp_tools import MCPTools
 from .noise import without_noise
 from .options import Options, RespondRequest, SummarizeRequest, Term, TranslateRequest, Turn
@@ -194,6 +195,54 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         return result
     active = 0
     mcp_tools = mcp or MCPTools()
+    # The user's notes folders (Listen: local knowledge base): off, and nothing stored, unless OPENVOICE_NOTES is set.
+    notes_db = Path(os.getenv("OPENVOICE_DATA_DIR", "~/.openvoice")).expanduser() / "notes.sqlite"
+    notes_file = notes_module.SettingsFile(os.environ["OPENVOICE_NOTES"]) if os.getenv("OPENVOICE_NOTES") else None
+    if notes_file is None:
+        notes_db.unlink(missing_ok=True)  # turned off: the index goes; the notes themselves are never touched
+
+    async def embed(texts):
+        r = await app.state.client.post(urls["embed"] + "/v1/embeddings", json={"model": models["embed"], "input": texts})
+        r.raise_for_status()
+        return [row["embedding"] for row in sorted(r.json()["data"], key=lambda row: row["index"])]
+    index = None
+    if notes_file:
+        try:
+            index = notes_module.Index(notes_db, embed, models["embed"])
+        except OSError as exc:  # the data folder can't be written: run without notes
+            notes_module.log.warning("Notes off: data folder unusable (%s)", type(exc).__name__)
+    rescan = asyncio.Event()
+
+    async def keep_notes():
+        """Index at start-up, then every rescan_minutes or on POST /v1/notes/reindex."""
+        while True:
+            rescan.clear()
+            settings = notes_file.get()
+            try:
+                if settings:
+                    await index.scan(settings)
+            except Exception as exc:  # keep the loop: the next pass may work
+                notes_module.log.warning("Notes pass failed: %s", type(exc).__name__)
+            with suppress(TimeoutError):
+                await asyncio.wait_for(rescan.wait(), (settings.rescan_minutes if settings else 5) * 60)
+
+    def notes_settings():
+        """The notes settings, or None when notes are off or no valid settings file was ever read."""
+        return notes_file.get() if index else None
+
+    async def notes_for(raw, opts):
+        """Passages from the user's notes that match a request, at most 4 and about 3,000 characters."""
+        settings = notes_settings()
+        if not settings or not settings.use_for.answers or opts.context.selected_text:
+            return []
+        found, room_left = [], 3000
+        for hit in await index.query(raw, 4, settings.min_score):
+            if len(hit.text) > room_left:
+                break
+            found.append(hit)
+            room_left -= len(hit.text)
+        return found
+
     confirmations = {}  # confirm id -> Future[bool], while an action waits for the user
     speaker_jobs = set()  # labelling threads in flight, across sessions; they can outlive a disconnect
 
@@ -205,7 +254,14 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             app.state.client, app.state.web = client, web
             if mcp is None and os.getenv("OPENVOICE_MCP"):
                 await mcp_tools.start(os.environ["OPENVOICE_MCP"], stack)
-            yield
+            keeper = asyncio.create_task(keep_notes()) if index else None
+            try:
+                yield
+            finally:
+                if keeper:
+                    keeper.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await keeper
         cache.clear()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -256,7 +312,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                 return any(row["id"] == models[k] for row in response.json()["data"])
             except (httpx.HTTPError, KeyError, TypeError, ValueError):
                 return False
-        names = [k for k in ("asr", "llm", "asr_fast") if k in urls]
+        names = [k for k in ("asr", "llm", "asr_fast") if k in urls] + (["embed"] if index else [])
         if (urls["mt"], models["mt"]) != (urls["llm"], models["llm"]):
             names.append("mt")  # a separate translation model
         backends = {k: dict(ok=ok, model=models[k]) for k, ok in zip(names, await asyncio.gather(*map(probe, names)))}
@@ -267,7 +323,11 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
     @app.get("/v1/capabilities")
     async def capabilities(request: Request):
         auth(request)
-        return dict(contract="0.8", modes=list(MODES),
+        notes = dict(enabled=False)
+        if notes_settings():
+            notes = dict(enabled=True, files=index.files, passages=index.passages, skipped=index.skipped,
+                         indexing=index.state)
+        return dict(contract="0.9", modes=list(MODES), notes=notes,
                     listen=dict(available=vad_module.MODEL.is_file(), vad="silero", vad_models=["silero", "level", "off"],
                                 speakers=labels_on, speaker_model=diarizer.MODEL_ID if labels_on else None),
                     speeds=["accurate", "fast"] if "asr_fast" in urls else ["accurate"], languages=["auto", "en", "zh"],
@@ -333,15 +393,19 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError, AttributeError):
             return None
 
-    async def respond(raw, opts, emit=None, speakers=False):
+    async def respond(raw, opts, emit=None, speakers=False, notes=()):
         """The answer to the spoken request (or the rewrite of the selected text), calling the built-in tools and MCP
         tools when it needs to. The model is streamed: each piece of the answer goes to `emit("delta", ...)` as it is written.
+        notes: passages from the user's notes for the prompt (notes_for).
         Returns (the answer, or None when the model fails; the tool calls made)."""
         can_ask, emit = emit is not None, emit or (lambda kind, data: asyncio.sleep(0))
-        # The lookups send what the model writes to the internet, so not while it works on the user's selected text.
-        specs = (tools.SPECS if tools_on and not opts.context.selected_text else []) + mcp_tools.specs
+        # The lookups send what the model writes to the internet, so not while it works on the user's selected text
+        # or notes; MCP servers see notes only when the user's MCP config allows it ("notes": true).
+        actions = mcp_tools.specs_for(bool(notes))
+        specs = (tools.SPECS if tools_on and not opts.context.selected_text and not notes else []) + actions
         offered = {t["function"]["name"] for t in specs}
-        messages, calls = prompts.respond(raw, opts, actions=bool(mcp_tools.specs), speakers=speakers), []
+        shown = [(index.label(h.path), h.heading, h.text) for h in notes]
+        messages, calls = prompts.respond(raw, opts, actions=bool(actions), speakers=speakers, notes=shown), []
         try:
             for turn in range(3):  # at most two tool rounds, then a final answer without tools
                 text, shown, pending, last, finish = "", 0, {}, turn == 2, None
@@ -527,9 +591,16 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             text = prompts.replaced(text, opts.replacements)  # after clean-up, so the model never sees the expansion
         if opts.mode == "respond" and raw:
             t = time.monotonic()
+            found = []
+            if index:
+                found = await notes_for(raw, opts)
+                timings["notes"] = round((time.monotonic()-t)*1000)
+                used["embed"] = models["embed"]
+            if found:
+                extra["notes"] = list(dict.fromkeys(h.path for h in found))
             used["llm"] = models["llm"]
             text, extra["tool_calls"] = await respond(spoken_by(raw, speaker and speaker()), opts, emit,
-                                                      speakers=speaker is not None)
+                                                      speakers=speaker is not None, notes=found)
             if text is None:
                 text = ""
                 warnings.append("respond_failed")
@@ -638,14 +709,42 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
 
         async def work(emit=None):
             start = time.monotonic()
-            text, calls = await respond(req.text, opts, emit)
-            return dict(request_id=opts.request_id, mode="respond", raw=req.text, text=text or "",
-                        warnings=[] if text else ["respond_failed"], tool_calls=calls,
-                        timings_ms=dict(respond=round((time.monotonic()-start)*1000)), models=dict(llm=models["llm"]))
+            found = await notes_for(req.text, opts) if index else []
+            looked = round((time.monotonic()-start)*1000)
+            text, calls = await respond(req.text, opts, emit, notes=found)
+            result = dict(request_id=opts.request_id, mode="respond", raw=req.text, text=text or "",
+                          warnings=[] if text else ["respond_failed"], tool_calls=calls,
+                          timings_ms=dict(respond=round((time.monotonic()-start)*1000)), models=dict(llm=models["llm"]))
+            if index:
+                result["timings_ms"]["notes"] = looked
+                result["models"]["embed"] = models["embed"]
+            if found:
+                result["notes"] = list(dict.fromkeys(h.path for h in found))
+            return result
         if stream:
             return sse(work)
         with slot():
             return await work()
+
+    def notes_on():
+        settings = notes_settings()
+        if not settings:
+            raise Fault(409, "notes_off", "Notes are off: set OPENVOICE_NOTES to a valid settings file.")
+        return settings
+
+    @app.get("/v1/notes/terms")
+    async def notes_terms(request: Request):
+        """The terms found in the user's notes, so they can choose what to exclude (exclude_terms)."""
+        auth(request)
+        settings = notes_on()
+        return index.term_list(settings.exclude_terms, settings.extra_terms)
+
+    @app.post("/v1/notes/reindex")
+    async def notes_reindex(request: Request):
+        auth(request)
+        notes_on()
+        rescan.set()  # the indexing loop starts a pass now, or right after the one running
+        return JSONResponse({"started": True}, status_code=202)
 
     @app.post("/v1/dictate")
     async def dictate(request: Request, stream: bool = False):

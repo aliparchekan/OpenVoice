@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: OpenVoice host API
-  version: "0.8"  # the contract version; GET /v1/capabilities reports the same
+  version: "0.9"  # the contract version; GET /v1/capabilities reports the same
   description: >
-    HTTP part of the OpenVoice host API, contract 0.8. Principles, auth and the
+    HTTP part of the OpenVoice host API, contract 0.9. Principles, auth and the
     one streaming route, the /v1/listen WebSocket, are in reference.md.
 servers:
   - url: http://127.0.0.1:8765
@@ -101,6 +101,38 @@ paths:
                   timings_ms: { type: object }
                   models: { type: object }
         "400": { $ref: "#/components/responses/Error" }
+  /v1/notes/terms:
+    get:
+      summary: The terms found in the user's notes, to review and exclude
+      responses:
+        "200":
+          description: Terms by how many notes use them (at most 2,000), and the user's own exclusions and additions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  terms:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        term: { type: string }
+                        alias: { type: [string, "null"], description: "How it is heard, e.g. open jiuwen" }
+                        files: { type: integer }
+                  excluded: { type: array, items: { type: string } }
+                  extra: { type: array, items: { type: string } }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/notes/reindex:
+    post:
+      summary: Index the user's notes again now
+      responses:
+        "202":
+          description: A pass starts now, or right after the one running
+          content:
+            application/json:
+              schema: { type: object, properties: { started: { type: boolean } } }
+        "409": { $ref: "#/components/responses/Error" }
   /v1/confirm:
     post:
       summary: Answer a `confirm` event (an MCP action waiting for the user)
@@ -261,6 +293,10 @@ components:
         tool_calls:
           type: array
           items: { type: object, properties: { name: { type: string }, arguments: { type: object }, ms: { type: integer } } }
+        notes:
+          type: array
+          items: { type: string }
+          description: "respond: absolute paths of the notes whose passages were given to the model; absent when none"
         warnings:
           type: array
           items:
@@ -272,12 +308,14 @@ components:
             decode: { type: integer }
             asr: { type: integer }
             polish: { type: integer }
+            notes: { type: integer, description: "respond, with notes on: the notes lookup" }
             total: { type: integer }
         models:
           type: object
           properties:
             asr: { type: string }
             llm: { type: string }
+            embed: { type: string }
     Health:
       type: object
       required: [status, version]
@@ -319,6 +357,15 @@ components:
           properties:
             enabled: { type: boolean, description: "Built-in tools (weather, web search) are on (OPENVOICE_TOOLS)" }
             mcp: { type: array, items: { type: string }, description: Names of the MCP tools the host can call }
+        notes:
+          type: object
+          description: The user's notes folders (OPENVOICE_NOTES); only `enabled` when they are off
+          properties:
+            enabled: { type: boolean }
+            files: { type: integer }
+            passages: { type: integer }
+            skipped: { type: integer, description: Notes left out for size or count }
+            indexing: { type: string, enum: [indexing, ready, failed] }
         max_audio_seconds: { type: integer }
         max_dictionary_terms: { type: integer }
         audio_formats: { type: array, items: { type: string } }

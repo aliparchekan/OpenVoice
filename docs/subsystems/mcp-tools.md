@@ -18,5 +18,6 @@ Status: Listen milestone, on `main`. Code: `host/sessions/mcp_tools.py`, the too
 - A tool's output is cut to 4,000 characters before it goes back to the model, and an action's result is framed so the model confirms what was done rather than repeating the request.
 - Logs name the server, the tool and the error type only, never arguments or results.
 - MCP tools are offered even with selected text. A configured server can run as a local subprocess or be reached over HTTP, so tool arguments may leave the device if the server is remote.
+- **Notes:** while passages from the user's notes are in the prompt, a server's tools are offered only if its `"notes"` setting is `true`. The default is `false` for every server, local or remote, since a local program can still reach the network. A non-boolean value logs a warning and counts as `false`.
 
 Tool-choice checks against the example server: [host/eval](../../host/eval/README.md).
