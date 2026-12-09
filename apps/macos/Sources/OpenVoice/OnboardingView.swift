@@ -14,8 +14,8 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(tr("Welcome to OpenVoice", "欢迎使用 OpenVoice"))
                 .font(.title2).bold()
-            Text(tr("Three permissions are needed: to hear you, to detect the hotkey anywhere, and to paste the transcribed text at your cursor.",
-                    "需要三项权限：听到你说话、在任何位置检测热键、把识别出的文字粘贴到光标位置。"))
+            Text(tr("Three permissions are needed: to hear you, to detect the hotkey anywhere, and to paste the transcribed text at your cursor. If OpenVoice isn't in a list in System Settings, drag its icon from here into the list.",
+                    "需要三项权限：听到你说话、在任何位置检测热键、把识别出的文字粘贴到光标位置。如果系统设置的列表里没有 OpenVoice，把这里的图标拖进列表即可。"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
@@ -29,7 +29,8 @@ struct OnboardingView: View {
                 title: tr("Input Monitoring", "输入监控"),
                 detail: tr("Lets the app notice when the hotkey is pressed, system-wide.", "让应用能在系统范围内检测到热键被按下。"),
                 granted: permissions.inputMonitoring,
-                action: permissions.requestInputMonitoring
+                action: permissions.requestInputMonitoring,
+                draggable: true
             )
             if !permissions.inputMonitoring && permissions.inputMonitoringRequested {
                 HStack {
@@ -46,7 +47,8 @@ struct OnboardingView: View {
                 title: tr("Accessibility", "辅助功能"),
                 detail: tr("Lets the app paste the result at your cursor.", "让应用能把结果粘贴到光标所在位置。"),
                 granted: permissions.accessibility,
-                action: permissions.requestAccessibility
+                action: permissions.requestAccessibility,
+                draggable: true
             )
 
             HStack {
@@ -77,6 +79,9 @@ private struct PermissionRow: View {
     let detail: String
     let granted: Bool
     let action: () -> Void
+    /// Offers the app's icon to drag into the list System Settings shows, which is easier than finding the app
+    /// with its + button. Only from a packaged app: `swift run` has no bundle to drag.
+    var draggable = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -97,6 +102,13 @@ private struct PermissionRow: View {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
             } else {
+                if draggable && Bundle.main.bundleURL.pathExtension == "app" {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
+                        .resizable()
+                        .frame(width: 28, height: 28)
+                        .onDrag { NSItemProvider(contentsOf: Bundle.main.bundleURL) ?? NSItemProvider() }
+                        .help(tr("Drag into the list in System Settings", "拖到系统设置的列表中"))
+                }
                 Button(tr("Allow", "允许"), action: action)
             }
         }

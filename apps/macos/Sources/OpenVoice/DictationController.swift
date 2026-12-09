@@ -187,11 +187,16 @@ final class DictationController: ObservableObject {
         case .transcript(let text, let raw):
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { clearLiveText(); break }
-            injector.paste(text)
+            let pasted = injector.paste(text)
             // In Translate, what was heard goes first and the pasted translation under it.
             let heard = mode == .translate ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text
             let translation = mode == .translate ? text : nil
             History.shared.add(heard, mode: mode, translation: translation)
+            guard pasted else {
+                overlay.flash(.error(tr("No text field to paste into, so it was copied: ", "没有可粘贴的输入框，已复制：") + text),
+                              for: 4) { [weak self] in self?.sessionCard }
+                break
+            }
             // Then back to what the session is doing; `done` hides the card.
             overlay.flash(.result(heard, translation: translation), for: 2) { [weak self] in self?.sessionCard }
         case .sentenceFailed(let message):

@@ -58,13 +58,18 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
 A tap is the key pressed and released on its own within half a second:
 Option shortcuts such as ⌥2 or ⌥-click don't start dictation. What the
 clipboard held, text, images or files, is put back after each paste.
+The hotkeys also work while an OpenVoice window is in front. With Finder or
+the desktop in front and no text field focused, nothing is pasted (Finder
+would save the text as a clipping file on the Desktop): the text is left on
+the clipboard, and the card says so.
 
 ## Permissions
 
 On first launch OpenVoice opens a walkthrough: each permission, what it is
 for, and a dot that turns green once it is granted. **Allow** shows the
 system prompt or opens its page in System Settings → Privacy & Security; the
-window updates when you come back. Open it again from Settings → Permissions.
+window updates when you come back. If OpenVoice isn't in the list there,
+drag the app icon shown next to **Allow** into it. Open it again from Settings → Permissions.
 Permissions granted later, even after **Continue without granting**, work
 without a relaunch, except Input Monitoring: macOS applies it only once
 OpenVoice reopens, so the walkthrough offers **Reopen OpenVoice**. While one is missing, the menu says which and opens the
