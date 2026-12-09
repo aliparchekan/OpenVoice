@@ -26,6 +26,10 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         /// (`translate_failed`); the host's `text` is then the untranslated
         /// sentence, which must not be pasted as a translation.
         case translationFailed(raw: String)
+        /// Summary: what was heard (`raw`) couldn't be summarized
+        /// (`summarize_failed`); the host's `text` is then the transcript,
+        /// which must not be pasted as a summary.
+        case summaryFailed(raw: String)
         /// Agent: a piece of the answer as it is written. `transcript`
         /// then carries the whole answer.
         case answerDelta(String)
@@ -87,9 +91,11 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
     /// `{role, content}` (at most 20), so a question can follow up on them.
     /// `cleanUp`: Transcribe asks for the host's clean-up (see hostMode).
     /// `context`: where the text goes (AppContext).
+    /// `form`: Summary's paragraph or bullets.
     init(hostBaseURL: URL, mode: DictationMode, outputLanguage: String?, endSilenceMs: Int,
          dictionary: [String], speed: String, cleanUp: Bool, history: [[String: String]] = [],
-         context: [String: String] = [:], onEvent: @escaping @MainActor @Sendable (Event) -> Void) {
+         context: [String: String] = [:], form: String? = nil,
+         onEvent: @escaping @MainActor @Sendable (Event) -> Void) {
         self.onEvent = onEvent
         var options: [String: Any] = ["mode": Self.hostMode(mode, cleanUp: cleanUp), "language": "auto", "speed": speed]
         if let outputLanguage {
@@ -104,11 +110,16 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         if !context.isEmpty {
             options["context"] = context
         }
+        if let form {
+            options["form"] = form
+        }
+        // The host summarizes each utterance on its own: in Summary,
+        // push-to-talk makes everything said until stop one utterance.
         let start: [String: Any] = [
             "type": "start",
             "audio": ["encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1],
             "options": options,
-            "vad": ["model": "silero", "end_silence_ms": endSilenceMs, "partials": true],
+            "vad": ["model": mode == .summarize ? "off" : "silero", "end_silence_ms": endSilenceMs, "partials": true],
         ]
         let data = try! JSONSerialization.data(withJSONObject: start)
         startMessage = String(decoding: data, as: UTF8.self)
@@ -223,13 +234,7 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         case "transcript" where object["answer"] != nil:
             deliver(.confirmAnswered)
         case "final":
-            let result = object["result"] as? [String: Any]
-            let raw = result?["raw"] as? String ?? ""
-            if (result?["warnings"] as? [String] ?? []).contains("translate_failed") {
-                deliver(.translationFailed(raw: raw))
-            } else {
-                deliver(.transcript(result?["text"] as? String ?? "", raw: raw, notes: result?["notes"] as? [String] ?? []))
-            }
+            deliver(Self.finalEvent(object["result"] as? [String: Any]))
         case "error":
             let message = (object["error"] as? [String: Any])?["message"] as? String ?? "The host reported an error."
             // With an utterance number, one sentence failed; without one, the
@@ -244,6 +249,15 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         default:
             break  // transcript: not used yet
         }
+    }
+
+    /// The event for a `final`'s result.
+    static func finalEvent(_ result: [String: Any]?) -> Event {
+        let raw = result?["raw"] as? String ?? ""
+        let warnings = result?["warnings"] as? [String] ?? []
+        if warnings.contains("translate_failed") { return .translationFailed(raw: raw) }
+        if warnings.contains("summarize_failed") { return .summaryFailed(raw: raw) }
+        return .transcript(result?["text"] as? String ?? "", raw: raw, notes: result?["notes"] as? [String] ?? [])
     }
 
     /// What a `confirm` event's action would do, for the user:
