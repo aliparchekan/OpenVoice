@@ -57,6 +57,12 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(respondHotkey.rawValue, forKey: Keys.respondHotkey) }
     }
 
+    /// Whether Agent, started with text selected in another app, rewrites
+    /// that text ("shorter", "more formal") and pastes the result over it.
+    @Published var editSelection: Bool {
+        didSet { UserDefaults.standard.set(editSelection, forKey: Keys.editSelection) }
+    }
+
     @Published var targetLanguage: String {
         didSet { UserDefaults.standard.set(targetLanguage, forKey: Keys.targetLanguage) }
     }
@@ -100,6 +106,7 @@ final class AppSettings: ObservableObject {
         static let transcribeHotkey = "transcribeHotkey"
         static let translateHotkey = "translateHotkey"
         static let respondHotkey = "respondHotkey"
+        static let editSelection = "editSelection"
         static let targetLanguage = "outputLanguage"
         static let endSilenceMs = "endSilenceMs"
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
@@ -118,6 +125,7 @@ final class AppSettings: ObservableObject {
         translateHotkey = translate
         respondHotkey = Self.free(HotkeyOption(rawValue: defaults.string(forKey: Keys.respondHotkey) ?? "") ?? .leftControl,
                                   taken: [transcribe, translate])
+        editSelection = defaults.object(forKey: Keys.editSelection) as? Bool ?? true
         targetLanguage = defaults.string(forKey: Keys.targetLanguage) ?? LanguagePreset.defaultCode
         let stored = defaults.object(forKey: Keys.endSilenceMs) as? Int ?? Self.defaultEndSilenceMs
         endSilenceMs = min(max(stored, Self.endSilenceRange.lowerBound), Self.endSilenceRange.upperBound)

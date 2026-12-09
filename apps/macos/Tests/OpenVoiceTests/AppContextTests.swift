@@ -21,3 +21,15 @@ struct AppContextTests {
         #expect((start["options"] as? [String: Any])?["context"] as? [String: String] == ["app_id": "com.apple.mail"])
     }
 }
+
+struct SelectionTests {
+    /// A selection is edited only when there is one and the host takes it
+    /// (at most 8000 code points); blank or too long, Agent answers as usual.
+    @Test func onlyASelectionTheHostTakesIsEdited() {
+        #expect(AppContext.selection("  Ship it on Friday. ") == "  Ship it on Friday. ")
+        #expect(AppContext.selection(" \n ") == nil)
+        #expect(AppContext.selection(nil) == nil)
+        #expect(AppContext.selection(String(repeating: "x", count: 8000)) != nil)
+        #expect(AppContext.selection(String(repeating: "x", count: 8001)) == nil)
+    }
+}

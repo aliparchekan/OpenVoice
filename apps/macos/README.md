@@ -46,6 +46,16 @@ time: wait for an answer before asking the next. An action that needs your
 OK (MCP tools, when the host has them) shows in the window: say yes or no,
 or click Allow or Decline.
 
+With text selected in another app, Agent works on it: tap Left Control and
+say what to do ("shorter", "more formal", "in English", "explain this").
+The selection goes to the host as `context.selected_text`, the answer shows
+in the Agent window, and the session ends, one request per tap. **Replace
+selection** under the answer puts it in place of the selection, through
+Accessibility, or by pasting once that app is in front again; only while
+the same field still has the same text selected. Otherwise the answer is
+copied and the selection is left alone. Settings → Agent turns this off;
+the selection only ever goes to the host on this Mac.
+
 While one mode is listening, the other keys do nothing.
 
 The OpenVoice window (menu bar → Settings…) has a tab for each area:
@@ -57,7 +67,10 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
   it; search it, copy an entry to paste it again, or delete it. It stays on this Mac, in
   `~/Library/Application Support/OpenVoice/history.json` (the latest 200),
   left out of Time Machine backups; Clear, or turning it off, deletes it.
-  The menu shows the latest five under Recent.
+  The menu shows the latest five under Recent. With Agent's editing on
+  (Settings → Agent), every Agent tap made while text is selected sends
+  that text to the host, and the answer, which often repeats it, is kept
+  here too.
 - **Model**: downloads the ASR and LLM models and installs the fast
   speech model; the speech model's speed, sent as `options.speed` (Fast,
   the host's smaller model, only while it answers); and whether each of

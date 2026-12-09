@@ -10,6 +10,10 @@ struct AgentTurn: Identifiable {
     /// No real answer ("(No answer.)", "Failed: …"): shown, but not sent as
     /// history, where the model would read it as its own reply.
     var failed = false
+    /// Asked about selected text: the answer can replace it (Replace).
+    var replaceable = false
+    /// What Replace did.
+    var note: String?
 }
 
 /// The Agent window's conversation, for this run of the app. Each session
@@ -34,6 +38,9 @@ final class AgentChat: ObservableObject {
     var onConfirm: ((String, Bool) -> Void)?
     /// Tells a running Agent session to forget; set by DictationController.
     var onClear: (() -> Void)?
+    /// Puts the answer in place of the selection; set by DictationController.
+    /// Returns what happened, to show under the answer.
+    var onReplace: ((String) async -> String)?
 
     private var window: NSWindow?
 
@@ -53,6 +60,8 @@ final class AgentChat: ObservableObject {
     }
 
     func sessionDidStart() {
+        // Only the latest selection can still be there to replace.
+        for index in turns.indices { turns[index].replaceable = false }
         show()
         isListening = true
         resetDraft()
@@ -80,9 +89,19 @@ final class AgentChat: ObservableObject {
     func thinking() { isThinking = true }
     func answerDelta(_ text: String) { liveAnswer += text }
 
-    func add(question: String, answer: String, failed: Bool = false) {
+    func add(question: String, answer: String, failed: Bool = false, replaceable: Bool = false) {
         resetDraft()
-        turns.append(AgentTurn(question: question, answer: answer, failed: failed))
+        turns.append(AgentTurn(question: question, answer: answer, failed: failed, replaceable: replaceable && !failed))
+    }
+
+    func replace(_ id: UUID) {
+        guard let turn = turns.first(where: { $0.id == id }), turn.replaceable else { return }
+        Task {
+            let note = await onReplace?(turn.answer)
+            guard let index = turns.firstIndex(where: { $0.id == id }) else { return }
+            turns[index].replaceable = false
+            turns[index].note = note
+        }
     }
 
     /// During a session the host also forgets: `onClear` sends it `reset`.

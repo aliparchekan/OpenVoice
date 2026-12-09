@@ -39,6 +39,14 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section(tr("Agent", "Agent")) {
+                Toggle(tr("Edit selected text", "编辑选中的文字"), isOn: $settings.editSelection)
+                Text(tr("With text selected in another app, tap the Agent key and say what to change (\"shorter\", \"more formal\", \"in English\"): the rewrite replaces the selection. The selection goes only to OpenVoice's host on this Mac.",
+                        "在其他应用中选中文字后，按 Agent 热键说出要怎么改（“短一点”“正式一些”“翻译成英文”），改写结果会替换选中的文字。选中的文字只发给本机的 OpenVoice 主机。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section(tr("Translation", "翻译")) {
                 Picker(tr("Translate to", "翻译目标语言"), selection: $settings.targetLanguage) {
                     ForEach(LanguagePreset.all, id: \.code) { preset in
