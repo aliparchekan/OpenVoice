@@ -67,6 +67,41 @@ struct HostListenSessionTests {
         #expect(HostListenSession.hostMode(.respond, cleanUp: true) == "respond")
     }
 
+    /// Summary is push-to-talk, so everything said between the two taps is
+    /// one utterance, summarized once, in the chosen form.
+    @Test func summaryIsOneUtteranceInTheChosenForm() throws {
+        func start(_ mode: DictationMode, form: String?) throws -> [String: Any] {
+            let session = HostListenSession(hostBaseURL: URL(string: "http://127.0.0.1:9")!, mode: mode, outputLanguage: nil,
+                                            endSilenceMs: 512, dictionary: [], speed: "accurate", cleanUp: false, form: form) { _ in }
+            defer { session.cancel() }
+            return try #require(JSONSerialization.jsonObject(with: Data(session.startMessage.utf8)) as? [String: Any])
+        }
+        let summary = try start(.summarize, form: "bullets")
+        let options = try #require(summary["options"] as? [String: Any])
+        #expect(options["mode"] as? String == "summarize")
+        #expect(options["form"] as? String == "bullets")
+        #expect((summary["vad"] as? [String: Any])?["model"] as? String == "off")
+
+        let transcribe = try start(.transcribe, form: nil)
+        #expect((transcribe["options"] as? [String: Any])?["form"] == nil)
+        #expect((transcribe["vad"] as? [String: Any])?["model"] as? String == "silero")
+    }
+
+    /// A summary that failed carries the transcript as `text`: it must not
+    /// be pasted as if it were the summary.
+    @Test func failedSummaryIsItsOwnEvent() {
+        guard case .summaryFailed(let raw) = HostListenSession.finalEvent(
+            ["text": "uh the plan", "raw": "uh the plan", "warnings": ["summarize_failed"]]) else {
+            Issue.record("not summaryFailed"); return
+        }
+        #expect(raw == "uh the plan")
+        guard case .transcript(let text, _) = HostListenSession.finalEvent(
+            ["text": "Short.", "raw": "Short.", "warnings": ["summary_not_needed"]]) else {
+            Issue.record("a short summary is still pasted"); return
+        }
+        #expect(text == "Short.")
+    }
+
     /// Audio from before the handshake finishes reaches the host after
     /// `start`, in order, so the first word isn't lost.
     @Test func audioBeforeHandshakeIsSentAfterStart() async throws {
