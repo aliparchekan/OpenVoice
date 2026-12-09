@@ -11,10 +11,12 @@ struct HistoryEntry: Identifiable, Codable {
     var translation: String?
     /// Agent's answer to `text`.
     var answer: String?
+    /// Summary's summary of `text`, which is what was pasted.
+    var summary: String?
 
-    /// What came of `text`, shown under it and copied: the translation or
-    /// the answer.
-    var output: String? { translation ?? answer }
+    /// What came of `text`, shown under it and copied: the translation,
+    /// the answer or the summary.
+    var output: String? { translation ?? answer ?? summary }
 }
 
 /// Every pasted sentence and Agent exchange, newest first, when
@@ -50,9 +52,10 @@ final class History: ObservableObject {
         }
     }
 
-    func add(_ text: String, mode: DictationMode, translation: String? = nil, answer: String? = nil) {
+    func add(_ text: String, mode: DictationMode, translation: String? = nil, answer: String? = nil, summary: String? = nil) {
         guard AppSettings.shared.keepHistory else { return }
-        entries.insert(HistoryEntry(id: UUID(), date: .now, text: text, mode: mode, translation: translation, answer: answer), at: 0)
+        entries.insert(HistoryEntry(id: UUID(), date: .now, text: text, mode: mode, translation: translation, answer: answer,
+                                    summary: summary), at: 0)
         entries = Array(entries.prefix(Self.maxEntries))
         save()
     }

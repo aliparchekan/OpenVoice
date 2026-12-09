@@ -40,6 +40,13 @@ time: wait for an answer before asking the next. An action that needs your
 OK (MCP tools, when the host has them) shows in the window: say yes or no,
 or click Allow or Decline.
 
+Tap Right Option for a summary: OpenVoice listens through pauses until you
+tap Right Option again (or press Esc), then pastes a summary of everything
+you said, as a paragraph or bullet points (Settings → Summary). Under about
+40 words there is nothing to shorten, so what you said is pasted as it is.
+If the summary fails, nothing is pasted: what you said is put on the
+clipboard, and the card says so. It doesn't stop by itself after a silence.
+
 While one mode is listening, the other keys do nothing.
 
 The OpenVoice window (menu bar → Settings…) has a tab for each area:
@@ -47,7 +54,8 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
 - **Vocabulary**: names and jargon the speech model should expect, sent as
   `options.dictionary`.
 - **History**: off until **Keep history** is turned on. Then what was
-  pasted, and Agent's exchanges, newest first; click an entry to expand
+  pasted (with a summary, what was said above it), and Agent's
+  exchanges, newest first; click an entry to expand
   it, or copy it. It stays on this Mac, in
   `~/Library/Application Support/OpenVoice/history.json` (the latest 200),
   left out of Time Machine backups; Clear, or turning it off, deletes it.
@@ -55,9 +63,10 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
 - **Model**: the speech model's speed, sent as `options.speed` (Fast, the
   host's smaller model, only while it answers), and whether each of the
   host's models answers.
-- **Settings**: the three hotkeys, whether Transcribe cleans up, the
-  target language, how long a pause ends a sentence, whether the host is
-  running (with its log), the permissions walkthrough and the app's
+- **Settings**: the four hotkeys, whether Transcribe cleans up, the
+  target language, paragraph or bullets for Summary, how long a pause ends
+  a sentence, whether the host is running (with its log), the permissions
+  walkthrough and the app's
   language.
 
 A tap is the key pressed and released on its own within half a second:
