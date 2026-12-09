@@ -68,19 +68,16 @@ final class HotkeyMonitor {
     init(option: HotkeyOption, onTap: @escaping () -> Void) {
         self.option = option
         self.onTap = onTap
-        // AppKit calls global monitors on the main thread.
-        if let flags = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: { [weak self] event in
-            MainActor.assumeIsolated { self?.handleFlags(event) }
-        }) {
-            monitors.append(flags)
-        }
-        // Any key or click while the modifier is down makes it a shortcut.
+        // AppKit calls monitors on the main thread. The global ones see other apps' events; the local ones,
+        // OpenVoice's own, so the hotkey also works while Settings or the Agent window is in front.
         let others: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
-        if let other = NSEvent.addGlobalMonitorForEvents(matching: others, handler: { [weak self] _ in
-            MainActor.assumeIsolated { self?.pressedAt = nil }
-        }) {
-            monitors.append(other)
-        }
+        let flags: (NSEvent) -> Void = { [weak self] event in MainActor.assumeIsolated { self?.handleFlags(event) } }
+        // Any key or click while the modifier is down makes it a shortcut.
+        let other: (NSEvent) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.pressedAt = nil } }
+        monitors = [NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: flags),
+                    NSEvent.addGlobalMonitorForEvents(matching: others, handler: other),
+                    NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { flags($0); return $0 },
+                    NSEvent.addLocalMonitorForEvents(matching: others) { other($0); return $0 }].compactMap { $0 }
     }
 
     func invalidate() {

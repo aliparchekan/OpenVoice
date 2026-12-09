@@ -20,11 +20,24 @@ final class TextInjector {
     private var restore: Task<Void, Never>?
     private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
-    func paste(_ text: String) {
+    /// Pastes `text` at the cursor and returns true. When there is nowhere to
+    /// paste (see `pastes(into:focusedRole:)`), leaves it on the clipboard
+    /// instead, for the user to paste, and returns false.
+    func paste(_ text: String) -> Bool {
         if !AXIsProcessTrusted() {
             log.warning("Not trusted for Accessibility: macOS will drop the ⌘V")
         }
         let pasteboard = NSPasteboard.general
+        let front = NSWorkspace.shared.frontmostApplication
+        guard Self.pastes(into: front?.bundleIdentifier, focusedRole: front.flatMap { Self.focusedRole(of: $0.processIdentifier) }) else {
+            restore?.cancel()  // shortcut: a restore still pending from a paste just before is dropped with it
+            restore = nil
+            pastedChangeCount = nil
+            saved = []
+            pasteboard.prepareForNewContents(with: .currentHostOnly)
+            pasteboard.setString(text, forType: .string)
+            return false
+        }
         // A sentence pasted before the last one's restore finds our own text
         // on the clipboard: keep what was there before the first.
         if pasteboard.changeCount != pastedChangeCount {
@@ -54,6 +67,7 @@ final class TextInjector {
                 pasteboard.writeObjects(previous)
             }
         }
+        return true
     }
 
     /// Everything the pasteboard holds, ready to be written back: every
@@ -80,6 +94,23 @@ final class TextInjector {
             }
         }
         return items
+    }
+
+    /// Whether ⌘V into this app puts the text somewhere. Not in Finder (the
+    /// desktop is Finder) unless a text field has focus, such as a file name
+    /// being edited: Finder saves pasted text as a clipping file on the Desktop.
+    nonisolated static func pastes(into bundleID: String?, focusedRole: String?) -> Bool {
+        bundleID != "com.apple.finder" || ["AXTextField", "AXTextArea", "AXComboBox"].contains(focusedRole)
+    }
+
+    /// The Accessibility role of the focused element in the app, if it says.
+    private static func focusedRole(of pid: pid_t) -> String? {
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute as CFString,
+                                            &focused) == .success, let focused else { return nil }
+        var role: CFTypeRef?
+        AXUIElementCopyAttributeValue(focused as! AXUIElement, kAXRoleAttribute as CFString, &role)
+        return role as? String
     }
 
     private func postCommandV() {
