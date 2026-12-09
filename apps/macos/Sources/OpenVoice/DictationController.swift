@@ -102,7 +102,8 @@ final class DictationController: ObservableObject {
         let session = HostListenSession(hostBaseURL: AppSettings.hostURL, mode: mode,
                                         outputLanguage: mode == .translate ? settings.targetLanguage : nil,
                                         endSilenceMs: settings.endSilenceMs,
-                                        dictionary: Vocabulary.shared.words, speed: speed.rawValue,
+                                        dictionary: Vocabulary.shared.terms,
+                                        replacements: Vocabulary.shared.replacements, speed: speed.rawValue,
                                         cleanUp: settings.cleanUp,
                                         history: mode == .respond ? chat.history : []) { [weak self] event in
             guard let self, self.sessionID == id else { return }

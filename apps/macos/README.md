@@ -44,8 +44,11 @@ While one mode is listening, the other keys do nothing.
 
 The OpenVoice window (menu bar → Settings…) has a tab for each area:
 
-- **Vocabulary**: names and jargon the speech model should expect, sent as
-  `options.dictionary`.
+- **Vocabulary**: names and jargon the speech model should expect, each
+  with how it tends to be misheard ("work swarm" for WorkSwarm), sent as
+  `options.dictionary` with `aliases`; and shortcuts, a phrase you say and
+  what to write instead ("btw" → "by the way"), sent as
+  `options.replacements` in every mode but Agent.
 - **History**: off until **Keep history** is turned on. Then what was
   pasted, and Agent's exchanges, newest first; click an entry to expand
   it, or copy it. It stays on this Mac, in
