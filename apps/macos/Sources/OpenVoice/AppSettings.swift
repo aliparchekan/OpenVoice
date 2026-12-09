@@ -23,6 +23,21 @@ enum SpeechSpeed: String {
     case fast
 }
 
+/// What Summary pastes (`options.form`).
+enum SummaryForm: String, CaseIterable, Identifiable {
+    case paragraph
+    case bullets
+
+    var id: String { rawValue }
+
+    @MainActor var label: String {
+        switch self {
+        case .paragraph: return tr("A paragraph", "一段话")
+        case .bullets: return tr("Bullet points", "要点列表")
+        }
+    }
+}
+
 /// User settings, persisted in UserDefaults. One shared instance, observed
 /// by the views that show them, and used only on the main actor.
 @MainActor
@@ -61,6 +76,16 @@ final class AppSettings: ObservableObject {
     /// that text ("shorter", "more formal") and pastes the result over it.
     @Published var editSelection: Bool {
         didSet { UserDefaults.standard.set(editSelection, forKey: Keys.editSelection) }
+    }
+
+    /// The key that starts and stops Summary. Right Option by default: a
+    /// tap on Shift alone switches input sources in Chinese input methods.
+    @Published var summaryHotkey: HotkeyOption {
+        didSet { UserDefaults.standard.set(summaryHotkey.rawValue, forKey: Keys.summaryHotkey) }
+    }
+
+    @Published var summaryForm: SummaryForm {
+        didSet { UserDefaults.standard.set(summaryForm.rawValue, forKey: Keys.summaryForm) }
     }
 
     @Published var targetLanguage: String {
@@ -107,6 +132,8 @@ final class AppSettings: ObservableObject {
         static let translateHotkey = "translateHotkey"
         static let respondHotkey = "respondHotkey"
         static let editSelection = "editSelection"
+        static let summaryHotkey = "summaryHotkey"
+        static let summaryForm = "summaryForm"
         static let targetLanguage = "outputLanguage"
         static let endSilenceMs = "endSilenceMs"
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
@@ -123,9 +150,13 @@ final class AppSettings: ObservableObject {
                                   taken: [transcribe])
         transcribeHotkey = transcribe
         translateHotkey = translate
-        respondHotkey = Self.free(HotkeyOption(rawValue: defaults.string(forKey: Keys.respondHotkey) ?? "") ?? .leftControl,
-                                  taken: [transcribe, translate])
+        let respond = Self.free(HotkeyOption(rawValue: defaults.string(forKey: Keys.respondHotkey) ?? "") ?? .leftControl,
+                                taken: [transcribe, translate])
+        respondHotkey = respond
         editSelection = defaults.object(forKey: Keys.editSelection) as? Bool ?? true
+        summaryHotkey = Self.free(HotkeyOption(rawValue: defaults.string(forKey: Keys.summaryHotkey) ?? "") ?? .rightOption,
+                                  taken: [transcribe, translate, respond])
+        summaryForm = SummaryForm(rawValue: defaults.string(forKey: Keys.summaryForm) ?? "") ?? .paragraph
         targetLanguage = defaults.string(forKey: Keys.targetLanguage) ?? LanguagePreset.defaultCode
         let stored = defaults.object(forKey: Keys.endSilenceMs) as? Int ?? Self.defaultEndSilenceMs
         endSilenceMs = min(max(stored, Self.endSilenceRange.lowerBound), Self.endSilenceRange.upperBound)

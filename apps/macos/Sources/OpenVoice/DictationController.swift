@@ -27,6 +27,10 @@ final class DictationController: ObservableObject {
 
     /// A session with no speech for this long stops by itself.
     private static let silenceTimeout: Duration = .seconds(8)
+    /// Summary stops listening just under the host's audio limit: past it the host would split the recording and
+    /// send a summary per part. shortcut: the host's default max_audio_seconds (600); read /v1/capabilities when
+    /// the app can talk to a host set lower.
+    private static let summaryLimit: Duration = .seconds(595)
     /// After stop, how long to wait for the host's `done` before giving up.
     private static let finishTimeout: Duration = .seconds(30)
 
@@ -47,6 +51,7 @@ final class DictationController: ObservableObject {
     /// The latest edit's selection, until Replace or the next session.
     private var replaceTarget: SelectionTarget?
     private var timer: Task<Void, Never>?
+    private var summaryTimer: Task<Void, Never>?
     private var hotkeyChange: AnyCancellable?
     private var inputMonitoringChange: AnyCancellable?
 
@@ -66,7 +71,8 @@ final class DictationController: ObservableObject {
         }
         // A new hotkey takes effect at once, without a relaunch.
         let settings = AppSettings.shared
-        hotkeyChange = settings.$transcribeHotkey.combineLatest(settings.$translateHotkey, settings.$respondHotkey).sink { [weak self] _ in
+        hotkeyChange = settings.$transcribeHotkey.combineLatest(settings.$translateHotkey, settings.$respondHotkey,
+                                                                settings.$summaryHotkey).sink { [weak self] _ in
             // @Published fires before the property changes: read it after.
             DispatchQueue.main.async { self?.watchKeys() }
         }
@@ -82,7 +88,7 @@ final class DictationController: ObservableObject {
         hotkeys.forEach { $0.invalidate() }
         let settings = AppSettings.shared
         hotkeys = [(settings.transcribeHotkey, DictationMode.transcribe), (settings.translateHotkey, .translate),
-                   (settings.respondHotkey, .respond)].map { key, mode in
+                   (settings.respondHotkey, .respond), (settings.summaryHotkey, .summarize)].map { key, mode in
             HotkeyMonitor(option: key) { [weak self] in self?.toggle(mode) }
         }
         escape?.invalidate()
@@ -136,7 +142,8 @@ final class DictationController: ObservableObject {
                                         replacements: Vocabulary.shared.replacements, speed: speed.rawValue,
                                         cleanUp: settings.cleanUp,
                                         history: mode == .respond ? chat.history : [],
-                                        context: context) { [weak self] event in
+                                        context: context,
+                                        form: mode == .summarize ? settings.summaryForm.rawValue : nil) { [weak self] event in
             guard let self, self.sessionID == id else { return }
             self.handle(event)
         }
@@ -160,6 +167,13 @@ final class DictationController: ObservableObject {
             overlay.show(.listening)
         }
         expire(after: Self.silenceTimeout) { $0.stop() }
+        if mode == .summarize {
+            summaryTimer = Task { [weak self] in
+                try? await Task.sleep(for: Self.summaryLimit)
+                guard !Task.isCancelled, let self, self.sessionID == id else { return }
+                self.stop()
+            }
+        }
     }
 
     private func stop() {
@@ -228,14 +242,25 @@ final class DictationController: ObservableObject {
             // Nothing is pasted or kept: the user sees what was lost.
             let heard = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             overlay.flash(.error(tr("Couldn't translate, so nothing was pasted: ", "翻译失败，未粘贴：") + heard), for: 4) { [weak self] in self?.sessionCard }
+        case .summaryFailed(let raw):
+            // Not pasted as a summary, but not lost either: a summary can follow minutes of speech.
+            let heard = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !heard.isEmpty else { clearLiveText(); break }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(heard, forType: .string)
+            History.shared.add(heard, mode: .summarize)
+            overlay.flash(.error(tr("Couldn't summarize, so what you said was copied: ", "摘要失败，已复制你说的内容：") + heard),
+                          for: 4) { [weak self] in self?.sessionCard }
         case .transcript(let text, let raw, _):
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { clearLiveText(); break }
             let pasted = injector.paste(text)
-            // In Translate, what was heard goes first and the pasted translation under it.
-            let heard = mode == .translate ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text
-            let translation = mode == .translate ? text : nil
-            History.shared.add(heard, mode: mode, translation: translation)
+            // In Translate and Summary, what was heard goes first and what was pasted under it.
+            let rewritten = mode == .translate || mode == .summarize
+            let heard = rewritten ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text
+            let translation = rewritten ? text : nil
+            History.shared.add(heard, mode: mode, translation: mode == .translate ? text : nil,
+                               summary: mode == .summarize ? text : nil)
             guard pasted else {
                 overlay.flash(.error(tr("No text field to paste into, so it was copied: ", "没有可粘贴的输入框，已复制：") + text),
                               for: 4) { [weak self] in self?.sessionCard }
@@ -310,6 +335,8 @@ final class DictationController: ObservableObject {
         HostSupervisor.shared.sessionEnded()
         timer?.cancel()
         timer = nil
+        summaryTimer?.cancel()
+        summaryTimer = nil
         streamer?.stop()
         streamer = nil
         session?.cancel()

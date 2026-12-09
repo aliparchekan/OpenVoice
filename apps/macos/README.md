@@ -56,6 +56,14 @@ the same field still has the same text selected. Otherwise the answer is
 copied and the selection is left alone. Settings → Agent turns this off;
 the selection only ever goes to the host on this Mac.
 
+Tap Right Option for a summary: OpenVoice listens through pauses until you
+tap Right Option again (or press Esc), then pastes a summary of everything
+you said, as a paragraph or bullet points (Settings → Summary). Under about
+40 words there is nothing to shorten, so what you said is pasted as it is.
+If the summary fails, nothing is pasted: what you said is put on the
+clipboard, and the card says so. It doesn't stop by itself after a silence,
+only after 10 minutes, the most one summary takes.
+
 While one mode is listening, the other keys do nothing.
 
 The OpenVoice window (menu bar → Settings…) has a tab for each area:
@@ -66,8 +74,9 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
   what to write instead ("btw" → "by the way"), sent as
   `options.replacements` in every mode but Agent.
 - **History**: off until **Keep history** is turned on. Then what was
-  pasted, and Agent's exchanges, newest first; click an entry to expand
-  it; search it, copy an entry to paste it again, or delete it. It stays on this Mac, in
+  pasted (with a summary, what was said above it), and Agent's
+  exchanges, newest first; click an entry to expand it; search it, copy
+  an entry to paste it again, or delete it. It stays on this Mac, in
   `~/Library/Application Support/OpenVoice/history.json` (the latest 200),
   left out of Time Machine backups; Clear, or turning it off, deletes it.
   The menu shows the latest five under Recent. With Agent's editing on
@@ -95,9 +104,10 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
   speech model; the speech model's speed, sent as `options.speed` (Fast,
   the host's smaller model, only while it answers); and whether each of
   the host's models answers.
-- **Settings**: the three hotkeys, whether Transcribe cleans up, the
-  target language, how long a pause ends a sentence, whether the host is
-  running (with its log), the permissions walkthrough and the app's
+- **Settings**: the four hotkeys, whether Transcribe cleans up, the
+  target language, paragraph or bullets for Summary, how long a pause ends
+  a sentence, whether the host is running (with its log), the permissions
+  walkthrough and the app's
   language.
 
 Each session tells the host which app was in front when it started (its

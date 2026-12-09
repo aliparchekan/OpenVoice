@@ -10,23 +10,12 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section(tr("Hotkeys", "热键")) {
-                Picker(tr("Transcribe", "转写"), selection: $settings.transcribeHotkey) {
-                    ForEach(HotkeyOption.allCases.filter { $0 != settings.translateHotkey && $0 != settings.respondHotkey }) { option in
-                        Text(option.displayName).tag(option)
-                    }
-                }
-                Picker(tr("Translate", "翻译"), selection: $settings.translateHotkey) {
-                    ForEach(HotkeyOption.allCases.filter { $0 != settings.transcribeHotkey && $0 != settings.respondHotkey }) { option in
-                        Text(option.displayName).tag(option)
-                    }
-                }
-                Picker(tr("Agent", "Agent"), selection: $settings.respondHotkey) {
-                    ForEach(HotkeyOption.allCases.filter { $0 != settings.transcribeHotkey && $0 != settings.translateHotkey }) { option in
-                        Text(option.displayName).tag(option)
-                    }
-                }
-                Text(tr("Tap a key to start listening hands-free — no need to hold it. It keeps transcribing sentence by sentence as you pause between them, until you tap the same key again (or press Esc) to stop. Transcribe pastes what you said, cleaned up unless you turn that off below. Translate always translates it (see below) before pasting. Agent answers what you said instead, in the Agent window, without pasting. No two can be set to the same key.",
-                        "按一下即可开始免提聆听，不需要按住。只要你停顿换气，它就会自动把刚说的那句识别并粘贴，然后继续听下一句，直到再按一次同一个键（或按 Esc）才停止。转写会粘贴你说的话（默认先做口语清理，可在下方关闭）；翻译会先翻译（见下方目标语言）再粘贴；Agent 会回答你说的内容，显示在 Agent 窗口里，不粘贴。三个热键不能设成同一个键。"))
+                hotkeyPicker(tr("Transcribe", "转写"), $settings.transcribeHotkey)
+                hotkeyPicker(tr("Translate", "翻译"), $settings.translateHotkey)
+                hotkeyPicker(tr("Agent", "Agent"), $settings.respondHotkey)
+                hotkeyPicker(tr("Summary", "摘要"), $settings.summaryHotkey)
+                Text(tr("Tap a key to start listening hands-free — no need to hold it. It keeps transcribing sentence by sentence as you pause between them, until you tap the same key again (or press Esc) to stop. Transcribe pastes what you said, cleaned up unless you turn that off below. Translate always translates it (see below) before pasting. Agent answers what you said instead, in the Agent window, without pasting. Summary listens through pauses until you tap again, then pastes a summary of everything you said (see below). No two can be set to the same key.",
+                        "按一下即可开始免提聆听，不需要按住。只要你停顿换气，它就会自动把刚说的那句识别并粘贴，然后继续听下一句，直到再按一次同一个键（或按 Esc）才停止。转写会粘贴你说的话（默认先做口语清理，可在下方关闭）；翻译会先翻译（见下方目标语言）再粘贴；Agent 会回答你说的内容，显示在 Agent 窗口里，不粘贴。摘要会一直听到你再按一次（停顿不会打断），然后粘贴你所说全部内容的摘要（见下方）。热键不能设成同一个键。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -55,6 +44,18 @@ struct SettingsView: View {
                 }
                 Text(tr("The language the Translate hotkey above translates into.",
                         "上方「翻译」热键会把语音翻译成这个语言。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section(tr("Summary", "摘要")) {
+                Picker(tr("Summary as", "摘要形式"), selection: $settings.summaryForm) {
+                    ForEach(SummaryForm.allCases) { form in
+                        Text(form.label).tag(form)
+                    }
+                }
+                Text(tr("Under about 40 words there is nothing to shorten, so what you said is pasted as it is.",
+                        "不到约 40 个词（或 80 个汉字）时没有可缩短的内容，会按原样粘贴。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -112,6 +113,17 @@ struct SettingsView: View {
     }
 
     /// The host's and its model servers' states, and where their logs are.
+    /// A hotkey's picker, without the keys the other modes have.
+    private func hotkeyPicker(_ title: String, _ selection: Binding<HotkeyOption>) -> some View {
+        let taken = [settings.transcribeHotkey, settings.translateHotkey, settings.respondHotkey, settings.summaryHotkey]
+            .filter { $0 != selection.wrappedValue }
+        return Picker(title, selection: selection) {
+            ForEach(HotkeyOption.allCases.filter { !taken.contains($0) }) { option in
+                Text(option.displayName).tag(option)
+            }
+        }
+    }
+
     @ViewBuilder private var host: some View {
         if HostSupervisor.bundledHost == nil && supervisor.state == .off {
             Text(tr("This build has no host inside: start one at \(AppSettings.hostURL.absoluteString)",
