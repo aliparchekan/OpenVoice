@@ -107,6 +107,8 @@ struct MenuBarContentView: View {
                           key: settings.translateHotkey.displayName)
                 hotkeyRow(icon: DictationMode.respond.iconName, mode: DictationMode.respond.label,
                           key: settings.respondHotkey.displayName)
+                hotkeyRow(icon: DictationMode.summarize.iconName, mode: DictationMode.summarize.label,
+                          key: settings.summaryHotkey.displayName)
             }
         case .listening:
             Text(tr("Listening… (tap the hotkey again to stop)", "正在聆听…（再按一次热键可停止）"))
