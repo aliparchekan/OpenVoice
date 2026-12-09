@@ -81,14 +81,15 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
 
     /// Connects at once; `ready` follows when the host accepted the session.
     /// `endSilenceMs`: how long a pause ends a sentence (200–2000).
-    /// `dictionary`: words the speech model should expect (at most 500).
+    /// `dictionary`: words the speech model should expect, with their aliases
+    /// (at most 500). `replacements`: the user's shortcuts (not sent in Agent).
     /// `speed`: accurate or fast. `outputLanguage`: what translate mode
     /// translates into. `history`: Agent's earlier exchanges, as
     /// `{role, content}` (at most 20), so a question can follow up on them.
     /// `cleanUp`: Transcribe asks for the host's clean-up (see hostMode).
     /// `context`: where the text goes (AppContext).
     init(hostBaseURL: URL, mode: DictationMode, outputLanguage: String?, endSilenceMs: Int,
-         dictionary: [String], speed: String, cleanUp: Bool, history: [[String: String]] = [],
+         dictionary: [Vocabulary.Term], replacements: [Vocabulary.Replacement] = [], speed: String, cleanUp: Bool, history: [[String: String]] = [],
          context: [String: String] = [:], onEvent: @escaping @MainActor @Sendable (Event) -> Void) {
         self.onEvent = onEvent
         var options: [String: Any] = ["mode": Self.hostMode(mode, cleanUp: cleanUp), "language": "auto", "speed": speed]
@@ -96,7 +97,13 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
             options["output_language"] = outputLanguage
         }
         if !dictionary.isEmpty {
-            options["dictionary"] = dictionary.map { ["term": $0] }
+            options["dictionary"] = dictionary.map { term -> [String: Any] in
+                term.aliases.isEmpty ? ["term": term.term] : ["term": term.term, "aliases": term.aliases]
+            }
+        }
+        // The host doesn't use them in respond mode.
+        if !replacements.isEmpty && mode != .respond {
+            options["replacements"] = replacements.map { ["say": $0.say, "write": $0.write] }
         }
         if !history.isEmpty {
             options["history"] = history
