@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import os
@@ -38,12 +39,25 @@ final class DictationController: ObservableObject {
     /// session had already queued can't act on the next one.
     private var sessionID = 0
     private var streamer: PCMStreamer?
+    /// Agent with text selected: the selection. Its answer can replace it
+    /// (Replace in the Agent window), and the session ends.
+    private var editTarget: SelectionTarget?
+    /// The latest edit's selection, until Replace or the next session.
+    private var replaceTarget: SelectionTarget?
     private var timer: Task<Void, Never>?
     private var hotkeyChange: AnyCancellable?
     private var inputMonitoringChange: AnyCancellable?
 
     init() {
         chat.onConfirm = { [weak self] id, approve in self?.session?.confirm(id: id, approve: approve) }
+        chat.onReplace = { [weak self] answer in
+            guard let self, let target = self.replaceTarget else { return "" }
+            self.replaceTarget = nil
+            switch await target.replace(with: answer, injector: self.injector) {
+            case .replaced: return tr("Replaced.", "已替换。")
+            case .copied(let why): return why
+            }
+        }
         chat.onClear = { [weak self] in
             guard let self, self.mode == .respond else { return }
             self.session?.reset()
@@ -99,13 +113,20 @@ final class DictationController: ObservableObject {
         self.mode = mode
         // A host without the fast model would refuse every sentence.
         let speed: SpeechSpeed = HostStatus.shared.fastAvailable ? settings.speechSpeed : .accurate
+        var context = AppContext.current()
+        editTarget = nil
+        replaceTarget = nil
+        if mode == .respond, settings.editSelection, let target = SelectionTarget.current() {
+            context["selected_text"] = target.text
+            editTarget = target
+        }
         let session = HostListenSession(hostBaseURL: AppSettings.hostURL, mode: mode,
                                         outputLanguage: mode == .translate ? settings.targetLanguage : nil,
                                         endSilenceMs: settings.endSilenceMs,
                                         dictionary: Vocabulary.shared.words, speed: speed.rawValue,
                                         cleanUp: settings.cleanUp,
                                         history: mode == .respond ? chat.history : [],
-                                        context: AppContext.current()) { [weak self] event in
+                                        context: context) { [weak self] event in
             guard let self, self.sessionID == id else { return }
             self.handle(event)
         }
@@ -180,8 +201,16 @@ final class DictationController: ObservableObject {
             guard !question.isEmpty else { chat.dropDraft(); break }
             let answer = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let shown = answer.isEmpty ? tr("(No answer.)", "（没有回答。）") : answer
-            chat.add(question: question, answer: shown, failed: answer.isEmpty)
+            chat.add(question: question, answer: shown, failed: answer.isEmpty, replaceable: editTarget != nil)
             History.shared.add(question, mode: .respond, answer: shown)
+            // An edit is one request, then the session ends. The answer may
+            // not be a rewrite ("explain this"), so it replaces the selection
+            // only when the user clicks Replace.
+            if let target = editTarget {
+                editTarget = nil
+                replaceTarget = target
+                stop()
+            }
         case .translationFailed(let raw):
             // Nothing is pasted or kept: the user sees what was lost.
             let heard = raw.trimmingCharacters(in: .whitespacesAndNewlines)

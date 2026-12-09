@@ -106,6 +106,11 @@ final class TextInjector {
     /// An Accessibility attribute (its role, its subrole) of the focused
     /// element in the app, if it says.
     static func focused(_ attribute: String, of pid: pid_t) -> String? {
+        focusedElement(of: pid).flatMap { string(attribute, of: $0) }
+    }
+
+    /// The app's focused element, if it says.
+    static func focusedElement(of pid: pid_t) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         // On the main thread: a hung app would otherwise block us for the default timeout, several seconds.
         AXUIElementSetMessagingTimeout(app, 0.25)
@@ -114,6 +119,10 @@ final class TextInjector {
               let focused else { return nil }
         let element = focused as! AXUIElement
         AXUIElementSetMessagingTimeout(element, 0.25)
+        return element
+    }
+
+    static func string(_ attribute: String, of element: AXUIElement) -> String? {
         var value: CFTypeRef?
         AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
         return value as? String
