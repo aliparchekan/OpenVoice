@@ -10,6 +10,11 @@ struct HostSupervisorTests {
         #expect(HostSupervisor.needed(for: .transcribe, fast: true) == [.asrFast])
         #expect(HostSupervisor.needed(for: .translate, fast: false) == [.asr, .llm])
         #expect(HostSupervisor.needed(for: .respond, fast: true) == [.asrFast, .llm])
+        // A stage sent to another server (Model tab) waits for no model on this Mac.
+        #expect(HostSupervisor.needed(for: .transcribe, fast: false, elsewhere: [.asr]) == [])
+        #expect(HostSupervisor.needed(for: .respond, fast: false, elsewhere: [.llm]) == [.asr])
+        #expect(HostSupervisor.needed(for: .translate, fast: false, elsewhere: [.llm]) == [.asr, .llm])  // translation stays here
+        #expect(HostSupervisor.needed(for: .translate, fast: false, elsewhere: [.asr, .mt]) == [])
     }
 
     @Test func aSessionWaitsUntilItsModelsAnswer() {

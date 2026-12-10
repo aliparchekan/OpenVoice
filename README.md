@@ -113,7 +113,7 @@ Listen is in progress on macOS (Apple Silicon). On `main` today:
 
 - **Personal Host** (`host/`): streaming `/v1/listen`, clean-up, translation, voice answers with follow-ups, a local
   knowledge base and MCP tools that ask first.
-- **macOS app** (`apps/macos`): tap-to-dictate, hands-free listening, history, and model downloads from the Model tab.
+- **macOS app** (`apps/macos`): tap-to-dictate, hands-free listening, history, and the Model tab: download or remove models, and choose where each stage runs. A stage can go to your own server or a paid cloud model (any OpenAI-compatible server), only after you agree to what it sends there; its API key stays in the keychain ([cloud-provider](docs/subsystems/cloud-provider.md)).
 - **Release build**: GitHub Actions builds the disk image; tagged builds become draft pre-releases. The first,
   0.1.158, is published.
 
