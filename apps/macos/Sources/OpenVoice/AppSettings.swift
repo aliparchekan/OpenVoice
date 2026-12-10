@@ -23,6 +23,14 @@ enum SpeechSpeed: String {
     case fast
 }
 
+/// When Transcribe and Translate put text at the cursor.
+enum InsertMode: String {
+    /// Each sentence as it ends.
+    case asYouSpeak
+    /// The whole session once, after a second tap of the hotkey.
+    case afterConfirm
+}
+
 /// User settings, persisted in UserDefaults. One shared instance, observed
 /// by the views that show them, and used only on the main actor.
 @MainActor
@@ -88,6 +96,16 @@ final class AppSettings: ObservableObject {
     /// Whether Transcribe pastes what was said cleaned up (fillers,
     /// stutters and self-corrections removed) or word for word. On by
     /// default: clean-up is what Listen promises.
+    /// Holding a hotkey talks while it is held (push-to-talk). Off by
+    /// default: ⌘, a default hotkey, is often held before a shortcut.
+    @Published var holdToTalk: Bool {
+        didSet { UserDefaults.standard.set(holdToTalk, forKey: Keys.holdToTalk) }
+    }
+
+    @Published var insertMode: InsertMode {
+        didSet { UserDefaults.standard.set(insertMode.rawValue, forKey: Keys.insertMode) }
+    }
+
     @Published var cleanUp: Bool {
         didSet { UserDefaults.standard.set(cleanUp, forKey: Keys.cleanUp) }
     }
@@ -113,6 +131,8 @@ final class AppSettings: ObservableObject {
         static let keepHistory = "keepHistory"
         static let speechSpeed = "speechSpeed"
         static let cleanUp = "cleanUp"
+        static let holdToTalk = "holdToTalk"
+        static let insertMode = "insertMode"
     }
 
     private init() {
@@ -132,6 +152,8 @@ final class AppSettings: ObservableObject {
         hasCompletedOnboarding = defaults.bool(forKey: Keys.hasCompletedOnboarding)
         keepHistory = defaults.bool(forKey: Keys.keepHistory)
         cleanUp = defaults.object(forKey: Keys.cleanUp) as? Bool ?? true
+        holdToTalk = defaults.bool(forKey: Keys.holdToTalk)
+        insertMode = InsertMode(rawValue: defaults.string(forKey: Keys.insertMode) ?? "") ?? .asYouSpeak
         speechSpeed = SpeechSpeed(rawValue: defaults.string(forKey: Keys.speechSpeed) ?? "") ?? .accurate
     }
 

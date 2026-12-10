@@ -138,3 +138,25 @@ final class TextInjector {
         }
     }
 }
+
+/// Where the user was typing when dictation started: the app and its
+/// focused element, so a draft confirmed later goes there or nowhere.
+struct InsertTarget {
+    let pid: pid_t
+    let element: AXUIElement?
+
+    @MainActor static func current() -> InsertTarget? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        return InsertTarget(pid: app.processIdentifier, element: TextInjector.focusedElement(of: app.processIdentifier))
+    }
+
+    /// Whether the same app and the same element have focus now.
+    @MainActor var hasFocus: Bool {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+        switch (element, TextInjector.focusedElement(of: pid)) {
+        case (nil, nil): return true
+        case let (start?, now?): return CFEqual(start, now)
+        default: return false
+        }
+    }
+}
