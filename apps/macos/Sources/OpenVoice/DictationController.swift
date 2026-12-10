@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import os
@@ -31,6 +32,15 @@ final class DictationController: ObservableObject {
     private let injector = TextInjector()
     private let overlay = OverlayWindowController.shared
     private let chat = AgentChat.shared
+    /// Insert after I confirm: this session collects `draft` instead of
+    /// pasting each sentence, for `target`, where the user started.
+    private var confirming = false
+    private var draft = ""
+    private var target: InsertTarget?
+    /// A finished draft waiting for a second tap of its hotkey (insert) or Esc (discard).
+    private var pending: (mode: DictationMode, text: String, target: InsertTarget?)?
+    /// The session was started by holding the hotkey: letting go stops it.
+    private var holding = false
     private var hotkeys: [HotkeyMonitor] = []
     private var escape: EscapeKeyMonitor?
     private var session: HostListenSession?
@@ -67,17 +77,24 @@ final class DictationController: ObservableObject {
         let settings = AppSettings.shared
         hotkeys = [(settings.transcribeHotkey, DictationMode.transcribe), (settings.translateHotkey, .translate),
                    (settings.respondHotkey, .respond)].map { key, mode in
-            HotkeyMonitor(option: key) { [weak self] in self?.toggle(mode) }
+            HotkeyMonitor(option: key, onTap: { [weak self] in self?.toggle(mode) },
+                          onHold: { [weak self] hold in self?.hold(mode, hold) })
         }
         escape?.invalidate()
         escape = EscapeKeyMonitor { [weak self] in
-            if self?.status == .listening { self?.stop() }
+            guard let self else { return }
+            if self.pending != nil { self.discardDraft() } else if self.status == .listening { self.stop() }
         }
     }
 
     /// Starts a session in `mode`, or stops the one listening in it. A tap
     /// while the last sentence is still finishing is ignored.
     func toggle(_ mode: DictationMode) {
+        // A draft waits: its own key inserts it, the others do nothing until it's settled.
+        if let pending {
+            if pending.mode == mode { insertDraft() }
+            return
+        }
         switch status {
         case .idle, .error: start(mode)
         case .listening where mode == self.mode: stop()
@@ -85,7 +102,28 @@ final class DictationController: ObservableObject {
         }
     }
 
-    private func start(_ mode: DictationMode) {
+    /// Hold to talk: listens while the key is held, as one utterance.
+    private func hold(_ mode: DictationMode, _ hold: HotkeyMonitor.Hold) {
+        switch hold {
+        case .start:
+            guard AppSettings.shared.holdToTalk, pending == nil, status == .idle || isError else { return }
+            start(mode, pushToTalk: true)
+        case .end:
+            if holding, mode == self.mode, status == .listening { stop() }
+        case .cancel:
+            // Another key or click while held: a shortcut, not dictation.
+            guard holding, mode == self.mode, status == .listening else { return }
+            if mode == .respond { chat.sessionDidEnd() }
+            confirming = false
+            end()
+            status = .idle
+            overlay.hide()
+        }
+    }
+
+    private var isError: Bool { if case .error = status { true } else { false } }
+
+    private func start(_ mode: DictationMode, pushToTalk: Bool = false) {
         // Audio goes only to an OpenVoice host, never to another program on its port.
         guard HostSupervisor.shared.hostIsUsable else {
             fail(HostSupervisor.shared.state == .starting
@@ -112,7 +150,8 @@ final class DictationController: ObservableObject {
                                         dictionary: Vocabulary.shared.words, speed: speed.rawValue,
                                         cleanUp: settings.cleanUp,
                                         history: mode == .respond ? chat.history : [],
-                                        context: AppContext.current()) { [weak self] event in
+                                        context: AppContext.current(),
+                                        pushToTalk: pushToTalk) { [weak self] event in
             guard let self, self.sessionID == id else { return }
             self.handle(event)
         }
@@ -127,13 +166,18 @@ final class DictationController: ObservableObject {
         self.session = session
         self.streamer = streamer
         status = .listening
+        holding = pushToTalk
+        confirming = mode != .respond && settings.insertMode == .afterConfirm
+        draft = ""
+        target = confirming ? InsertTarget.current() : nil
         if mode == .respond {
             chat.sessionDidStart()
         } else {
             overlay.mode = mode
             overlay.show(.listening)
         }
-        expire(after: Self.silenceTimeout) { $0.stop() }
+        // Held: it stops when the key is let go, however long the silence.
+        if !pushToTalk { expire(after: Self.silenceTimeout) { $0.stop() } }
     }
 
     private func stop() {
@@ -159,7 +203,7 @@ final class DictationController: ObservableObject {
             break
         case .partial(let text):
             guard status == .listening, !text.isEmpty else { break }
-            if mode == .respond { chat.hear(text) } else { overlay.show(.live(text)) }
+            if mode == .respond { chat.hear(text) } else { overlay.show(.live(Self.joined(draft, text))) }
         case .speechStart:
             timer?.cancel()
         case .speechEnd:
@@ -196,6 +240,13 @@ final class DictationController: ObservableObject {
         case .transcript(let text, let raw):
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { clearLiveText(); break }
+            if confirming {
+                draft = Self.joined(draft, text)
+                let heard = mode == .translate ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text
+                History.shared.add(heard, mode: mode, translation: mode == .translate ? text : nil)
+                if !overlay.isFlashing, let card = sessionCard { overlay.show(card) }
+                break
+            }
             let pasted = injector.paste(text)
             // In Translate, what was heard goes first and the pasted translation under it.
             let heard = mode == .translate ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text
@@ -226,16 +277,21 @@ final class DictationController: ObservableObject {
             fail(message)
         case .done:
             if mode == .respond { chat.sessionDidEnd() }
+            let finished = confirming ? draft : ""
             end()
             status = .idle
-            if !overlay.isFlashing { overlay.hide() }
+            if !finished.isEmpty {
+                waitForConfirm(finished)
+            } else if !overlay.isFlashing {
+                overlay.hide()
+            }
         }
     }
 
     /// The card for what the session is doing now, or nil once it is over.
     private var sessionCard: OverlayContent? {
         switch status {
-        case .listening: .listening
+        case .listening: confirming && !draft.isEmpty ? .live(draft) : .listening
         case .finishing: .finishing
         default: nil
         }
@@ -265,13 +321,71 @@ final class DictationController: ObservableObject {
     private func fail(_ message: String) {
         log.error("Dictation failed: \(message, privacy: .public)")
         if mode == .respond { chat.sessionDidEnd() }
+        let finished = confirming ? draft : ""
         end()
         status = .error(message)
-        overlay.flash(.error(message), for: 4) { nil }
+        // What was said before the failure is kept, to insert or copy.
+        if !finished.isEmpty { pending = (mode, finished, target) }
+        overlay.flash(.error(message), for: 4) { [weak self] in self?.draftCard }
+    }
+
+    /// After I confirm: the finished draft waits for its hotkey or Esc.
+    private func waitForConfirm(_ text: String) {
+        pending = (mode, text, target)
+        if let draftCard { overlay.show(draftCard) }
+    }
+
+    private var draftCard: OverlayContent? {
+        guard let pending else { return nil }
+        let settings = AppSettings.shared
+        let key = switch pending.mode {
+        case .translate: settings.translateHotkey
+        case .respond: settings.respondHotkey
+        default: settings.transcribeHotkey
+        }
+        return .draft(pending.text, hint: tr("Tap \(key.displayName) to insert it where you started · Esc to discard",
+                                             "按一下 \(key.displayName) 插入到开始的位置 · 按 Esc 丢弃"))
+    }
+
+    /// Pastes the draft where the user started, if that still has focus;
+    /// otherwise copies it, so it doesn't land in the wrong place.
+    private func insertDraft() {
+        guard let pending else { return }
+        self.pending = nil
+        if pending.target?.hasFocus == true {
+            if injector.paste(pending.text) {
+                overlay.flash(.result(pending.text), for: 2) { nil }
+            } else {
+                overlay.flash(.error(tr("No text field to paste into, so it was copied: ", "没有可粘贴的输入框，已复制：") + pending.text),
+                              for: 4) { nil }
+            }
+        } else {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(pending.text, forType: .string)
+            overlay.flash(.error(tr("Focus moved, so it was copied instead of inserted: ", "焦点已移开，所以改为复制，未插入：")
+                                 + pending.text), for: 4) { nil }
+        }
+    }
+
+    private func discardDraft() {
+        pending = nil
+        overlay.hide()
+    }
+
+    /// Sentences of a draft, joined: with a space, except next to Chinese
+    /// or Japanese text, which has none between sentences.
+    nonisolated static func joined(_ draft: String, _ sentence: String) -> String {
+        guard let last = draft.unicodeScalars.last, let first = sentence.unicodeScalars.first else { return draft + sentence }
+        let unspaced = { (c: Unicode.Scalar) in (0x3000...0x30FF).contains(c.value) || (0x3400...0x9FFF).contains(c.value)
+            || (0xFF00...0xFFEF).contains(c.value) }
+        return unspaced(last) || unspaced(first) ? draft + sentence : draft + " " + sentence
     }
 
     /// Releases the microphone and the session.
     private func end() {
+        holding = false
+        confirming = false
+        draft = ""
         timer?.cancel()
         timer = nil
         streamer?.stop()
