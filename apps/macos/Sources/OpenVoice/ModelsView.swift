@@ -1,14 +1,17 @@
 import SwiftUI
 
-/// The Model tab: which models the local host runs behind each stage, and
-/// the one model choice that is a per-request toggle, `options.speed`.
-/// Which models run is otherwise fixed when the host starts
-/// (host/router/__init__.py reads OPENVOICE_ASR_MODEL etc. from the
-/// environment); there is no API to swap them, only a host restart.
+/// The Model tab: the models on this Mac (download, remove), where each
+/// stage runs (this Mac, or a server the user sets: StageEndpoints), and the
+/// one model choice that is a per-request toggle, `options.speed`.
 struct ModelsView: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var host = HostStatus.shared
     @ObservedObject private var supervisor = HostSupervisor.shared
+    @ObservedObject private var endpoints = StageEndpoints.shared
+    /// The model the user asked to remove, while they confirm.
+    @State private var removing: HostSupervisor.Service?
+    @State private var freed: String?
+    @State private var editing: Stage?
 
     var body: some View {
         Form {
@@ -20,6 +23,23 @@ struct ModelsView: View {
                             "从 Hugging Face 下载一次，之后全部在本机运行。听写需要 ASR 模型；整理、翻译和回答需要 LLM 模型。"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if let freed {
+                        Text(freed).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .confirmationDialog(removing.map { tr("Remove the \($0.label.lowercased())?", "删除\($0.label)？") } ?? "",
+                                    isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                                    presenting: removing) { service in
+                    Button(tr("Remove", "删除"), role: .destructive) {
+                        Task {
+                            let bytes = await supervisor.remove(service)
+                            freed = bytes > 0 ? tr("Removed; \(gigabytes(bytes)) freed.", "已删除，释放了 \(gigabytes(bytes))。") : nil
+                        }
+                    }
+                } message: { service in
+                    let folder = HostSupervisor.modelFolder(service)
+                    Text(tr("Its server stops, and \(folder.map { gigabytes(HostSupervisor.size(of: $0)) } ?? "") in \(folder?.path ?? "") is deleted. You can download it again later. Other programs that use this model folder lose it too.",
+                            "它的服务器会停止，\(folder?.path ?? "") 中的 \(folder.map { gigabytes(HostSupervisor.size(of: $0)) } ?? "") 会被删除。之后可以重新下载。使用这个模型文件夹的其他程序也将无法使用它。"))
                 }
             }
 
@@ -59,7 +79,7 @@ struct ModelsView: View {
                             }
                             Text(label(for: key) + (!backend.ok && isLoading(key) ? tr(" — loading…", " — 加载中…") : ""))
                             Spacer()
-                            Text(backend.model ?? "—")
+                            Text((backend.model ?? "—") + (backend.local == false ? " · " + (backend.host ?? "") : ""))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -76,16 +96,33 @@ struct ModelsView: View {
                 Button(tr("Refresh", "刷新")) { Task { await host.refresh() } }
             }
 
-            Section(tr("Changing models", "更换模型")) {
-                Text(tr("Which model runs each stage (ASR/LLM/translation) is fixed when the host starts, via host/workers/start_local.sh and the OPENVOICE_ASR_MODEL / OPENVOICE_LLM_MODEL / OPENVOICE_MT_MODEL environment variables (see host/router/__init__.py). To switch to a different model, stop the host, change the variable, and restart it — there's no in-app switch for that.",
-                        "每个阶段（ASR/LLM/翻译）使用的模型在 Host 启动时就已固定，由 host/workers/start_local.sh 以及 OPENVOICE_ASR_MODEL / OPENVOICE_LLM_MODEL / OPENVOICE_MT_MODEL 环境变量决定（见 host/router/__init__.py）。要换成别的模型，需要先停止 Host、修改环境变量后再重启——应用内没有切换入口。"))
+            Section(tr("Where each stage runs", "各阶段在哪里运行")) {
+                ForEach(Stage.allCases) { stage in
+                    HStack {
+                        Text(stage.label)
+                        Spacer()
+                        Text(endpoints.endpoints[stage].map { URLComponents(string: $0.url)?.host ?? $0.url } ?? tr("This Mac", "本机"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button(tr("Change…", "更改…")) { editing = stage }
+                    }
+                }
+                Text(tr("Every stage runs on this Mac unless you send it to another server: your own, or a paid cloud model (any OpenAI-compatible server). Only that stage's input leaves this Mac.",
+                        "除非你把某个阶段发送到其他服务器（你自己的，或付费云端模型：任何兼容 OpenAI 的服务器），所有阶段都在本机运行。只有该阶段的输入会离开本机。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if supervisor.state == .external {
+                    Text(tr("The host on port \(HostSupervisor.Service.host.port) wasn't started by this app, so it keeps the settings it was started with.",
+                            "\(HostSupervisor.Service.host.port) 端口上的 Host 不是本应用启动的，所以它保留自己启动时的设置。"))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
         }
         .formStyle(.grouped)
         .frame(minWidth: 480, minHeight: 360)
         .task { await host.refresh() }
+        .sheet(item: $editing) { EndpointSheet(stage: $0) }
     }
 
     /// A model the user downloads: its state, and Download, its progress or Try Again.
@@ -112,6 +149,9 @@ struct ModelsView: View {
                         .foregroundStyle(.green)
                 default:
                     EmptyView()
+                }
+                if supervisor.canRemove(service) {
+                    Button(tr("Remove…", "删除…")) { removing = service }
                 }
             }
             if supervisor.states[service] == .downloading {
@@ -159,6 +199,15 @@ struct ModelsView: View {
                 .font(.caption)
                 .foregroundStyle(.red)
         }
+        if supervisor.canRemove(.asrFast) {
+            HStack {
+                Text(tr("The fast speech model is installed on this Mac.", "快速语音模型已安装在本机。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(tr("Remove…", "删除…")) { removing = .asrFast }
+            }
+        }
     }
 
     /// Whether the app is still loading the model behind a /v1/health
@@ -181,5 +230,82 @@ struct ModelsView: View {
         case "mt": return tr("Translation model (MT)", "翻译模型（MT）")
         default: return key
         }
+    }
+}
+
+/// Where one stage runs: this Mac, or a server the user names, with its
+/// model, an API key if it needs one, and the user's consent to send there.
+private struct EndpointSheet: View {
+    let stage: Stage
+    @Environment(\.dismiss) private var dismiss
+    @State private var elsewhere: Bool
+    @State private var url: String
+    @State private var model: String
+    @State private var key: String
+    /// The server's host name the user agreed to send to; another server asks again.
+    @State private var agreed: String?
+    @State private var error: String?
+
+    init(stage: Stage) {
+        self.stage = stage
+        let saved = StageEndpoints.shared.endpoints[stage]
+        _elsewhere = State(initialValue: saved != nil)
+        _url = State(initialValue: saved?.url ?? "")
+        _model = State(initialValue: saved?.model ?? "")
+        _key = State(initialValue: saved != nil ? Keychain.get(for: stage) ?? "" : "")
+        _agreed = State(initialValue: saved?.consentedHost)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(stage.label).font(.headline)
+            Picker(tr("Runs on", "运行于"), selection: $elsewhere) {
+                Text(tr("This Mac", "本机")).tag(false)
+                Text(tr("Another server", "其他服务器")).tag(true)
+            }
+            .pickerStyle(.radioGroup)
+            if elsewhere {
+                Form {
+                    TextField(tr("Server", "服务器"), text: $url, prompt: Text("https://api.example.com"))
+                    TextField(tr("Model", "模型"), text: $model)
+                    SecureField(tr("API key (if it needs one)", "API 密钥（如需要）"), text: $key)
+                }
+                Text(tr("Any OpenAI-compatible server: one you run, or a paid cloud model. The key stays in your keychain.",
+                        "任何兼容 OpenAI 的服务器：你自己运行的，或付费云端模型。密钥保存在你的钥匙串中。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if let server = StageEndpoints.check(url: url, hasKey: !key.isEmpty), !server.local {
+                    Toggle(isOn: Binding(get: { agreed == server.host }, set: { agreed = $0 ? server.host : nil })) {
+                        Text(tr("Send \(stage.sends) to \(server.host). It leaves this Mac, and that server's own terms apply.",
+                                "把\(stage.sends)发送到 \(server.host)。这些内容会离开本机，并适用该服务器自己的条款。"))
+                    }
+                    .toggleStyle(.checkbox)
+                }
+            }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+            Text(tr("The host restarts to use it.", "Host 会重启以使用新设置。"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button(tr("Cancel", "取消"), role: .cancel) { dismiss() }
+                Button(tr("Save", "保存")) {
+                    let endpoints = StageEndpoints.shared
+                    if !elsewhere {
+                        if endpoints.endpoints[stage] != nil { endpoints.clear(stage) }
+                        dismiss()
+                        return
+                    }
+                    let host = StageEndpoints.check(url: url, hasKey: !key.isEmpty)?.host
+                    error = endpoints.set(stage, url: url, model: model, key: key, consent: host != nil && agreed == host)
+                    if error == nil { dismiss() }
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
     }
 }

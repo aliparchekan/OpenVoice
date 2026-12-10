@@ -138,6 +138,8 @@ final class HostSupervisor: ObservableObject {
         if service == .host {
             environment["PYTHONPATH"] = host.appending(path: "site-packages").path + ":" + host.appending(path: "src").path
             environment["OPENVOICE_PORT"] = String(service.port)
+            // The stages the user sent to another server (Model tab), with their keys from the keychain.
+            environment.merge(StageEndpoints.shared.environment()) { $1 }
             return .run(arguments: ["-s", "-m", "host.sessions"], environment: environment)
         }
         guard let runtime = Self.bundledRuntime else { return .notBundled }
@@ -240,6 +242,70 @@ final class HostSupervisor: ObservableObject {
             try? await Task.sleep(for: .seconds(1))
             await start(service)
         }
+    }
+
+    /// Starts the host again with the stages' servers as the Model tab sets
+    /// them. A host the app didn't start keeps its own settings.
+    func applyEndpoints() {
+        Task { await restart(.host) }
+    }
+
+    /// Stops `service` and starts it again, with its settings read anew.
+    private func restart(_ service: Service) async {
+        guard let process = processes.removeValue(forKey: service) else { return }
+        states[service] = .starting
+        process.terminate()
+        // shortcut: waits at most 5 s for a clean stop, then kills; vLLM's engine processes could outlive a kill.
+        for _ in 0..<50 where process.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        exits[service] = []
+        await start(service)
+    }
+
+    /// The folder of `service`'s model on this Mac, if it is there.
+    nonisolated static func modelFolder(_ service: Service) -> URL? {
+        let folder = service == .asrFast ? fastModel : downloadable(service).map {
+            FileManager.default.homeDirectoryForCurrentUser.appending(path: ".cache/huggingface/hub")
+                .appending(path: "models--" + $0.replacingOccurrences(of: "/", with: "--"))
+        }
+        return folder.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+    }
+
+    /// The disk space the files under `folder` take; links count as links, so
+    /// a Hugging Face snapshot's files count once, in its blobs.
+    nonisolated static func size(of folder: URL) -> Int64 {
+        let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.totalFileAllocatedSizeKey])
+        var total: Int64 = 0
+        while let file = files?.nextObject() as? URL {
+            total += Int64((try? file.resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?.totalFileAllocatedSize ?? 0)
+        }
+        return total
+    }
+
+    /// Whether `service`'s model can be removed: it is here, the app runs its
+    /// server or none, and nothing is being downloaded or installed.
+    func canRemove(_ service: Service) -> Bool {
+        guard Self.bundledRuntime != nil, Self.modelFolder(service) != nil else { return false }
+        switch states[service] {
+        case .external, .downloading, .installing: return false
+        default: return installer == nil || service != .asr
+        }
+    }
+
+    /// Stops `service`'s server and deletes its model; it can be downloaded
+    /// (or, the fast model, installed) again. Returns the bytes freed.
+    func remove(_ service: Service) async -> Int64 {
+        guard canRemove(service), let folder = Self.modelFolder(service) else { return 0 }
+        if let process = processes.removeValue(forKey: service) {
+            process.terminate()
+            for _ in 0..<50 where process.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
+        let freed = Self.size(of: folder)
+        let removed = (try? FileManager.default.removeItem(at: folder)) != nil
+        states[service] = removed ? .notDownloaded : .failed(tr("Couldn't delete \(folder.path).", "无法删除 \(folder.path)。"))
+        await HostStatus.shared.refresh()
+        return removed ? freed : 0
     }
 
     /// Whether the fast speech model can be installed here: the bundled runtime
@@ -397,8 +463,8 @@ final class HostSupervisor: ObservableObject {
     }
 
     nonisolated private static let speechModel = "Qwen/Qwen3-ASR-1.7B"
-    nonisolated private static let textModel = "mlx-community/Qwen3-4B-Instruct-2507-4bit"
-    private static let fastModel = modelDirectory.appending(path: "qwen3-asr-1.7b-q4")
+    nonisolated static let textModel = "mlx-community/Qwen3-4B-Instruct-2507-4bit"
+    nonisolated private static let fastModel = modelDirectory.appending(path: "qwen3-asr-1.7b-q4")
 
     /// Whether a Hugging Face model is in the local cache, where
     /// start_local.sh's servers put it too.

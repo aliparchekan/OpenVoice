@@ -16,6 +16,9 @@ final class HostStatus: ObservableObject {
     struct Backend: Decodable, Sendable {
         let ok: Bool
         let model: String?
+        /// Whether it runs on this Mac, and its server's host name; older hosts send neither.
+        let local: Bool?
+        let host: String?
     }
 
     /// `backends`: asr, asr_fast and mt (when the host has them), llm.

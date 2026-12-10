@@ -1,6 +1,6 @@
 # Cloud Provider
 
-Status: Listen milestone. Code: `host/router/__init__.py`.
+Status: Listen milestone. Code: `host/router/__init__.py`; the macOS app sets it up in its Model tab (`apps/macos/Sources/OpenVoice/StageEndpoints.swift`).
 
 **Owns:** sending one stage to a server the user chose, their own or a paid cloud model, with that server's API key. **Used by:** [provider-router](provider-router.md), whose routes it extends.
 
@@ -39,6 +39,8 @@ The host trusts its settings: whoever starts it decides where each stage goes. C
 - sets an off-device server only for a stage the user chose, after showing them what that stage sends (the table above) and to which server;
 - asks again when the server changes;
 - keeps the key in the system keychain, never in a settings file.
+
+The macOS app does this in its Model tab: each stage runs on this Mac or on a server the user names, and a server off this Mac is used only after the user ticks what that stage sends and where. A different server asks again.
 
 ## Not covered
 
