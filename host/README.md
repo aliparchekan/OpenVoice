@@ -10,7 +10,7 @@ Local Personal Host: the core of OpenVoice.
 - `storage/` — host-owned storage: SQLite memory / job state / audio files
 - `cloud/` — optional cloud provider, per-stage opt-in
 
-`jobs/`, `devices/`, `storage/` and `cloud/` are reserved for subsystems not built yet and hold no code.
+`devices/`, `storage/` and `cloud/` are reserved for subsystems not built yet and hold no code. `jobs/` holds the durable jobs' store ([durable-jobs](../docs/subsystems/durable-jobs.md)).
 
 ## Labs: speaker labels (optional download)
 

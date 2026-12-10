@@ -209,6 +209,82 @@ paths:
         "500": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /v1/jobs:
+    post:
+      summary: Work through a long recording in the background (durable job; OPENVOICE_JOBS=1)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [audio]
+              properties:
+                audio:
+                  type: string
+                  format: binary
+                  description: Up to `jobs.max_seconds` (capabilities); any format /v1/dictate takes.
+                options:
+                  type: string
+                  description: DictateOptions as a JSON string; mode transcribe, polish or translate.
+                  contentMediaType: application/json
+                  contentSchema: { $ref: "#/components/schemas/DictateOptions" }
+            encoding:
+              options: { contentType: application/json }
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "408": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+    get:
+      summary: All jobs, oldest first
+      responses:
+        "200":
+          description: Jobs
+          content:
+            application/json:
+              schema: { type: object, properties: { jobs: { type: array, items: { $ref: "#/components/schemas/Job" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/jobs/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: A job's status, progress and text so far
+      responses:
+        "200":
+          description: Job
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Stop the job if it runs, and delete its audio and text
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/jobs/{id}/cancel:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Stop the job where it is; the text of the pieces done is kept
+      responses:
+        "200":
+          description: Job, cancelled (or as it was, if it had already ended)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer }
@@ -368,9 +444,32 @@ components:
             passages: { type: integer }
             skipped: { type: integer, description: Notes left out for size or count }
             indexing: { type: string, enum: [indexing, ready, failed] }
+        jobs:
+          type: object
+          description: Durable jobs for long recordings (OPENVOICE_JOBS)
+          properties:
+            enabled: { type: boolean }
+            modes: { type: array, items: { type: string } }
+            max_seconds: { type: integer }
         max_audio_seconds: { type: integer }
         max_dictionary_terms: { type: integer }
         audio_formats: { type: array, items: { type: string } }
+    Job:
+      type: object
+      required: [id, status, created, mode, progress, raw, text]
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [queued, running, done, failed, cancelled] }
+        created: { type: number, description: Unix time }
+        mode: { type: string, enum: [transcribe, polish, translate] }
+        progress:
+          type: object
+          properties:
+            done_ms: { type: integer }
+            total_ms: { type: integer }
+        raw: { type: string, description: The transcript of the pieces done so far }
+        text: { type: string, description: The result of the pieces done so far }
+        error: { type: [string, "null"] }
     Speaker:
       description: Speaker label on listen transcript and final events (Labs)
       type: object

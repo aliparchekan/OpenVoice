@@ -141,6 +141,7 @@ The LLM never causes an error response; its failures become `warnings: ["polish_
                        "zh", "zh-Hans", "zh-Hant"],
   "tools": {"enabled": false, "mcp": ["create_reminder", "list_shortcuts", "now", "open_url", "run_shortcut"]},
   "notes": {"enabled": true, "files": 212, "passages": 1840, "skipped": 0, "indexing": "ready"},
+  "jobs": {"enabled": false, "modes": ["transcribe", "polish", "translate"], "max_seconds": 14400},
   "languages": ["auto", "en", "zh"],
   "max_audio_seconds": 600,
   "max_dictionary_terms": 500,
@@ -221,6 +222,16 @@ The user can point the host at folders of their own notes (Markdown and plain te
 - **`GET /v1/notes/terms`:** `{"terms": [{"term", "alias", "files"}], "excluded", "extra"}`: names and jargon found in the notes (at most 2,000, by how many files use them), with the spoken form the recognizer may write (`openJiuwen` → `open jiuwen`). The user removes wrong ones with `exclude_terms`.
 - **`POST /v1/notes/reindex`:** checks the folders now. `202 {"started": true}`.
 - Both routes return `409 notes_off` when notes are off.
+
+### Long recordings: `/v1/jobs`
+
+For recordings longer than `max_audio_seconds`, when the host runs with `OPENVOICE_JOBS=1` (`capabilities.jobs.enabled`). Otherwise every route answers `409 jobs_off`. How they run, resume and stop: [durable-jobs](subsystems/durable-jobs.md).
+
+- **`POST /v1/jobs`:** multipart, as `/v1/dictate`: `audio` (up to `capabilities.jobs.max_seconds`) and `options` with `mode` `transcribe`, `polish` or `translate` (`400 unsupported_option` otherwise). Returns `202` and the job.
+- **`GET /v1/jobs`:** `{"jobs": [Job]}`, oldest first. **`GET /v1/jobs/{id}`:** the job.
+- **`POST /v1/jobs/{id}/cancel`:** stops it where it is; the text so far is kept. **`DELETE /v1/jobs/{id}`:** stops it and deletes it, `204`.
+
+A job: `{"id", "status": "queued" | "running" | "done" | "failed" | "cancelled", "created", "mode", "progress": {"done_ms", "total_ms"}, "raw", "text", "error"}`. `raw` and `text` hold the pieces done so far, joined; `error` says why a job failed.
 
 ### `POST /v1/summarize`
 
@@ -333,6 +344,8 @@ The host reads these environment variables at start-up. The others are described
 | `OPENVOICE_LLM_URL`, `OPENVOICE_LLM_MODEL` | `http://127.0.0.1:8101`, `mlx-community/Qwen3-4B-Instruct-2507-4bit` | The text model: clean-up, summaries and answers. |
 | `OPENVOICE_MT_URL`, `OPENVOICE_MT_MODEL` | the text model | The translation model. |
 | `OPENVOICE_MAX_AUDIO_SECONDS` | `600` | `max_audio_seconds`: the longest recording accepted (see [Audio](#audio)). |
+| `OPENVOICE_JOBS` | unset | `1` turns on [long recordings](#long-recordings-v1jobs), stored in `OPENVOICE_DATA_DIR/jobs`; unset, that folder is deleted at start-up. |
+| `OPENVOICE_MAX_JOB_SECONDS` | `14400` | `jobs.max_seconds`: the longest recording a job accepts. |
 | `OPENVOICE_WARM_UP` | `1` | `0` stops the host warming the models at start-up and when a listening session opens ([model-workers](subsystems/model-workers.md)). |
 
 For the model servers that `host/workers/start_local.sh` starts:

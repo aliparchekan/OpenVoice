@@ -3,6 +3,7 @@ import hmac
 import io
 import json
 import os
+import shutil
 import time
 import uuid
 import wave
@@ -15,7 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 
-from .. import router
+from .. import jobs as jobs_module, router
 from . import diarizer, notes as notes_module, prompts, tools, vad as vad_module
 from .mcp_tools import MCPTools
 from .noise import without_noise
@@ -43,16 +44,19 @@ class BodyLimit:
     """Stops a request body at `limit` bytes or UPLOAD_SECONDS while it arrives. Multipart parsing would
     otherwise write the whole upload to temporary files before any check on the audio runs."""
 
-    def __init__(self, app, limit):
-        self.app, self.limit = app, limit
+    def __init__(self, app, limit, jobs):
+        self.app, self.limit, self.jobs = app, limit, jobs
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
+        # A job's recording may be hours long: a larger limit, and ten times as long to arrive.
+        job = scope["path"] == "/v1/jobs"
+        limit = self.jobs if job else self.limit
         length = dict(scope["headers"]).get(b"content-length", b"0")
-        if length.isdigit() and int(length) > self.limit:
+        if length.isdigit() and int(length) > limit:
             return await JSONResponse({"error": too_long().detail}, status_code=413)(scope, receive, send)
-        size, done, deadline = 0, False, time.monotonic() + UPLOAD_SECONDS
+        size, done, deadline = 0, False, time.monotonic() + UPLOAD_SECONDS * (10 if job else 1)
 
         async def limited():
             nonlocal size, done
@@ -65,7 +69,7 @@ class BodyLimit:
                 raise Fault(408, "upload_timeout", "The upload took too long.") from None
             if message["type"] == "http.request":
                 size += len(message.get("body", b""))
-                if size > self.limit:
+                if size > limit:
                     raise too_long()
                 done = not message.get("more_body", False)
             return message
@@ -211,6 +215,13 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
     notes_file = notes_module.SettingsFile(os.environ["OPENVOICE_NOTES"]) if os.getenv("OPENVOICE_NOTES") else None
     if notes_file is None:
         notes_db.unlink(missing_ok=True)  # turned off: the index goes; the notes themselves are never touched
+    # Durable jobs, for long recordings: off, and nothing stored, unless OPENVOICE_JOBS=1. Turned off, they go.
+    jobs_on = os.getenv("OPENVOICE_JOBS") == "1"
+    job_limit = int(os.getenv("OPENVOICE_MAX_JOB_SECONDS", "14400"))
+    jobs = jobs_module.Jobs(notes_db.parent / "jobs")
+    if not jobs_on:
+        shutil.rmtree(jobs.folder, ignore_errors=True)
+    job_queue, job_tasks = asyncio.Queue(), {}  # ids waiting to run; id -> the task working on it
 
     async def embed(texts):
         r = await app.state.client.post(urls["embed"] + "/v1/embeddings", json={"model": models["embed"], "input": texts})
@@ -322,9 +333,17 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             names = [k for k in ("asr", "asr_fast", "llm") if k in urls] + (["embed"] if index else [])
             names += ["mt"] if (urls["mt"], models["mt"]) != (urls["llm"], models["llm"]) else []
             warmers = [asyncio.create_task(warm(n, WARM_TRIES)) for n in names]
+            worker = asyncio.create_task(work_jobs()) if jobs_on else None
+            for job in jobs.all():  # what a restart interrupted resumes, oldest first
+                if job["status"] in ("queued", "running"):
+                    job_queue.put_nowait(job["id"])
             try:
                 yield
             finally:
+                if worker:
+                    worker.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await worker
                 for w in warmers:
                     w.cancel()
                 if keeper:
@@ -334,7 +353,8 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         cache.clear()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_middleware(BodyLimit, limit=limit * 32000 + 1024 * 1024)  # PCM at the duration limit, plus room for the form
+    # PCM at the duration limit, plus room for the form
+    app.add_middleware(BodyLimit, limit=limit * 32000 + 1024 * 1024, jobs=job_limit * 32000 + 1024 * 1024)
 
     def auth(conn, query=False):
         header = conn.headers.get("authorization", "")
@@ -399,6 +419,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             notes = dict(enabled=True, files=index.files, passages=index.passages, skipped=index.skipped,
                          indexing=index.state)
         return dict(contract="0.9", modes=list(MODES), notes=notes,
+                    jobs=dict(enabled=jobs_on, modes=list(JOB_MODES), max_seconds=job_limit),
                     listen=dict(available=vad_module.MODEL.is_file(), vad="silero", vad_models=["silero", "level", "off"],
                                 speakers=labels_on, speaker_model=diarizer.MODEL_ID if labels_on else None),
                     speeds=["accurate", "fast"] if "asr_fast" in urls else ["accurate"], languages=["auto", "en", "zh"],
@@ -873,6 +894,118 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                     return await finish(opts, audio, start)
             except (ValueError, TypeError, HTTPException):
                 raise invalid() from None
+
+    JOB_MODES = ("transcribe", "polish", "translate")
+
+    async def run_job(job):
+        """Each piece not done yet, as /v1/dictate would do it; saved after each, so a restart loses at most one."""
+        opts = options(job["options"])
+        for i in range(len(job["pieces"]), len(job["bounds"]) - 1):
+            pcm = jobs.audio(job, i)
+            for attempt in range(WARM_TRIES):
+                try:
+                    result = await process(opts, pcm, time.monotonic(), 0)
+                    break
+                except Fault as fault:  # a model server still starting, after a restart say: wait, up to 10 minutes
+                    if fault.status != 503 or attempt + 1 == WARM_TRIES:
+                        raise
+                    await asyncio.sleep(WARM_RETRY)
+            job["pieces"].append(dict(raw=result["raw"], text=result["text"]))
+            jobs.save(job)
+        jobs.end(job, "done")
+
+    async def work_jobs():
+        """The jobs, one at a time, oldest first. They share the model servers with live dictation."""
+        while True:
+            job = jobs.load(await job_queue.get())
+            if not job or job["status"] not in ("queued", "running"):
+                continue  # cancelled or deleted while it waited
+            job["status"] = "running"
+            jobs.save(job)
+            task = job_tasks[job["id"]] = asyncio.create_task(run_job(job))
+            try:
+                await task
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise  # the host is stopping: the job stays "running" and resumes at the next start
+                # else cancelled by the user: the cancel route ends it
+            except Fault as fault:
+                jobs.end(job, "failed", fault.detail["message"])
+            except Exception:
+                jobs.end(job, "failed", "Host error.")
+            finally:
+                job_tasks.pop(job["id"], None)
+
+    def find_job(jid):
+        if not jobs_on:
+            raise Fault(409, "jobs_off", "Jobs are off: set OPENVOICE_JOBS=1.")
+        job = jobs.load(jid)
+        if job is None:
+            raise Fault(404, "not_found", "No job with that id.")
+        return job
+
+    async def stop_job(jid):
+        """Stops the job's model request where it is (the request is cancelled, not left to finish)."""
+        if task := job_tasks.get(jid):
+            task.cancel()
+            await asyncio.wait([task])
+
+    @app.post("/v1/jobs")
+    async def create_job(request: Request):
+        """A long recording, worked through in the background: 202 at once, then GET /v1/jobs/{id}."""
+        auth(request)
+        if not jobs_on:
+            raise Fault(409, "jobs_off", "Jobs are off: set OPENVOICE_JOBS=1.")
+        with slot():  # the decode (ffmpeg) counts against the session limit
+            try:
+                async with request.form(max_files=1, max_fields=1) as form:
+                    audio = form.get("audio")
+                    if not isinstance(audio, UploadFile):
+                        raise invalid()
+                    sent = json.loads(form.get("options", "{}"))
+                    opts = options(sent)
+                    if opts.mode not in JOB_MODES:
+                        raise Fault(400, "unsupported_option", "A job transcribes, cleans up or translates.")
+                    pcm = await decode(audio, job_limit) if audio.size else b""
+            except (ValueError, TypeError, HTTPException):
+                raise invalid() from None
+        if not pcm:
+            raise Fault(400, "bad_audio", "The audio is empty.")
+        job = jobs.create(pcm, sent)
+        job_queue.put_nowait(job["id"])
+        return JSONResponse(jobs.view(job), status_code=202)
+
+    @app.get("/v1/jobs")
+    async def list_jobs(request: Request):
+        auth(request)
+        if not jobs_on:
+            raise Fault(409, "jobs_off", "Jobs are off: set OPENVOICE_JOBS=1.")
+        return dict(jobs=[jobs.view(j) for j in jobs.all()])
+
+    @app.get("/v1/jobs/{id}")
+    async def get_job(request: Request, id: str):
+        auth(request)
+        return jobs.view(find_job(id))
+
+    @app.post("/v1/jobs/{id}/cancel")
+    async def cancel_job(request: Request, id: str):
+        """Stops the job; the text of the pieces done so far is kept."""
+        auth(request)
+        job = find_job(id)
+        if job["status"] in ("queued", "running"):
+            await stop_job(id)
+            job = jobs.load(id)
+            jobs.end(job, "cancelled")
+        return jobs.view(job)
+
+    @app.delete("/v1/jobs/{id}")
+    async def delete_job(request: Request, id: str):
+        """Stops the job if it runs, and deletes its audio and text."""
+        auth(request)
+        find_job(id)
+        await stop_job(id)
+        jobs.delete(id)
+        return JSONResponse(None, status_code=204)
 
     @app.post("/v1/confirm")
     async def confirm(request: Request):
