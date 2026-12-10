@@ -36,6 +36,22 @@ target language (Settings → Translation, English by default) and the
 translation is pasted. If the host can't translate a sentence, nothing
 is pasted: the card shows what was heard.
 
+Two settings change this flow (Settings → Dictation); both are off by
+default:
+
+- **Hold a hotkey to talk.** Held longer than half a second, a hotkey
+  listens until you let go, as one utterance however long you pause
+  (push-to-talk, `vad.model: "off"`). Any other key or click while it is
+  held cancels it, so holding ⌘ before a shortcut doesn't start
+  dictation. A tap still works as above.
+- **Insert: After I confirm.** Transcribe and Translate collect what you
+  say as a draft in the card instead of pasting each sentence. When
+  listening stops, tap the same hotkey once more to insert the draft, or
+  press Esc to discard it. It goes in only if the app and field you
+  started in still have focus; otherwise it is copied, and the card says
+  so. If the session fails, what was said before the failure waits the
+  same way.
+
 Tap Left Control to ask Agent (the host's respond mode): it answers each
 question in the Agent window, streaming the answer as it is written, and
 pastes nothing. The window keeps this run's exchanges until Clear, and each
@@ -78,7 +94,8 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
   speech model; the speech model's speed, sent as `options.speed` (Fast,
   the host's smaller model, only while it answers); and whether each of
   the host's models answers.
-- **Settings**: the three hotkeys, whether Transcribe cleans up, the
+- **Settings**: the three hotkeys, hold to talk and when to insert,
+  whether Transcribe cleans up, the
   target language, how long a pause ends a sentence, whether the host is
   running (with its log), the permissions walkthrough and the app's
   language.
