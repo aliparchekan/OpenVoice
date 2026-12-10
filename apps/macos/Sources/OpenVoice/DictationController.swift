@@ -208,7 +208,7 @@ final class DictationController: ObservableObject {
             }
             // Then back to what the session is doing; `done` hides the card.
             overlay.flash(.result(heard, translation: translation), for: 2) { [weak self] in self?.sessionCard }
-        case .sentenceFailed(let message):
+        case .sentenceFailed(let message, let retry):
             log.error("A sentence failed: \(message, privacy: .public)")
             if mode == .respond {
                 if chat.liveQuestion.isEmpty {
@@ -216,6 +216,11 @@ final class DictationController: ObservableObject {
                 } else {
                     chat.add(question: chat.liveQuestion, answer: tr("Failed: ", "失败：") + message, failed: true)
                 }
+            } else if let retry {
+                overlay.flash(.error(tr("That sentence failed; trying it again…", "这句话失败了，正在重试…")), for: 2) { [weak self] in
+                    self?.sessionCard
+                }
+                Task { [mode] in self.retried(await FailedSentences.shared.retryOnce(retry, mode: mode)) }
             } else {
                 // Only this sentence is lost: say so, then keep listening.
                 overlay.flash(.error(tr("That sentence failed: ", "这句话失败了：") + message), for: 4) { [weak self] in
@@ -229,6 +234,21 @@ final class DictationController: ObservableObject {
             end()
             status = .idle
             if !overlay.isFlashing { overlay.hide() }
+        }
+    }
+
+    /// Shows how the immediate retry of a failed sentence went. It may end
+    /// after the session did; the card then goes once the flash is over.
+    private func retried(_ outcome: FailedSentences.Outcome) {
+        switch outcome {
+        case .recovered(let text):
+            overlay.flash(.recovered(text), for: 4) { [weak self] in self?.sessionCard }
+        case .empty:
+            clearLiveText()
+        case .failed(let message):
+            log.error("The retry failed: \(message, privacy: .public)")
+            overlay.flash(.error(tr("That sentence failed again. It's under History, to retry: ", "这句话再次失败，可在「历史记录」中重试：")
+                                 + message), for: 4) { [weak self] in self?.sessionCard }
         }
     }
 

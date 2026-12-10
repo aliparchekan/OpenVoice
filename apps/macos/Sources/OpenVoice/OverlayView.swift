@@ -9,6 +9,8 @@ enum OverlayContent: Equatable {
     /// translation that was pasted.
     case result(String, translation: String? = nil)
     case error(String)
+    /// A failed sentence, recognized when sent again: copied, not pasted.
+    case recovered(String)
 }
 
 @MainActor
@@ -72,6 +74,8 @@ struct OverlayView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         case .error(let message):
             row("exclamationmark.triangle.fill", message, .red, lines: 4)
+        case .recovered(let text):
+            row("doc.on.clipboard", tr("Recovered and copied, not pasted: ", "已找回并复制（未粘贴）：") + text, .green, lines: 4)
         }
     }
 

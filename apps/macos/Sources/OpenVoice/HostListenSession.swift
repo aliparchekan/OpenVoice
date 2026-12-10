@@ -34,8 +34,9 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         case confirmRequest(id: String, label: String, timeoutSeconds: Int)
         /// Agent: the user's spoken yes or no to a `confirmRequest`.
         case confirmAnswered
-        /// One sentence failed; the session goes on.
-        case sentenceFailed(String)
+        /// One sentence failed; the session goes on. `retry`: its audio, to
+        /// send again, when the host says trying again may help.
+        case sentenceFailed(String, retry: SentenceAudio?)
         /// The session is over: the host rejected or ended it, or the
         /// connection failed. No more events follow.
         case failed(String)
@@ -61,6 +62,13 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
     private let flags = OSAllocatedUnfairLock(initialState: Flags())
     private let onEvent: @MainActor @Sendable (Event) -> Void
     let startMessage: String
+    /// What was sent, to cut a failed sentence out of.
+    private let audio = SessionAudio()
+    /// The session's options, for sending a failed sentence to /v1/dictate.
+    private let options: Data
+    /// Each ended sentence's span (`start_ms`, `end_ms`), until its final or
+    /// error. Only touched on `queue`.
+    private var spans: [Int: (start: Int, end: Int)] = [:]
     private let queue: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -112,6 +120,7 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         ]
         let data = try! JSONSerialization.data(withJSONObject: start)
         startMessage = String(decoding: data, as: UTF8.self)
+        self.options = try! JSONSerialization.data(withJSONObject: options)
         super.init()
 
         let session = URLSession(configuration: .default, delegate: self, delegateQueue: queue)
@@ -125,15 +134,16 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
     /// Audio from before the handshake finishes is kept and sent right
     /// after `start`, so a word spoken as soon as dictation starts isn't lost.
     func sendAudio(_ data: Data) {
-        let sendNow = flags.withLock { flags in
-            if flags.isOver { return false }
-            if flags.isOpen { return true }
-            if flags.pendingBytes + data.count <= Self.maxPendingBytes {
-                flags.pending.append(data)
-                flags.pendingBytes += data.count
-            }
-            return false
+        let (sendNow, kept) = flags.withLock { flags in
+            if flags.isOver { return (false, false) }
+            if flags.isOpen { return (true, true) }
+            guard flags.pendingBytes + data.count <= Self.maxPendingBytes else { return (false, false) }
+            flags.pending.append(data)
+            flags.pendingBytes += data.count
+            return (false, true)
         }
+        // Exactly what the host gets, so its times point at the same audio.
+        if kept { audio.append(data) }
         guard sendNow else { return }
         task?.send(.data(data)) { _ in }  // a failed send also fails receive(), which reports it
     }
@@ -211,6 +221,9 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         case "partial":
             deliver(.partial(object["text"] as? String ?? ""))
         case "speech_end":
+            if let n = object["utterance"] as? Int, let start = object["start_ms"] as? Int, let end = object["end_ms"] as? Int {
+                spans[n] = (start, end)
+            }
             deliver(.speechEnd)
         case "speech_dropped":
             deliver(.speechDropped)
@@ -223,6 +236,7 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         case "transcript" where object["answer"] != nil:
             deliver(.confirmAnswered)
         case "final":
+            if let n = object["utterance"] as? Int { spans[n] = nil }
             let result = object["result"] as? [String: Any]
             let raw = result?["raw"] as? String ?? ""
             if (result?["warnings"] as? [String] ?? []).contains("translate_failed") {
@@ -231,11 +245,14 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
                 deliver(.transcript(result?["text"] as? String ?? "", raw: raw))
             }
         case "error":
-            let message = (object["error"] as? [String: Any])?["message"] as? String ?? "The host reported an error."
+            let error = object["error"] as? [String: Any]
+            let message = error?["message"] as? String ?? "The host reported an error."
             // With an utterance number, one sentence failed; without one, the
             // whole session did, and the host closes the socket next.
-            if object["utterance"] != nil {
-                deliver(.sentenceFailed(message))
+            if let n = object["utterance"] as? Int {
+                let span = spans.removeValue(forKey: n)
+                let pcm = error?["retryable"] as? Bool == true ? span.flatMap { audio.slice(startMs: $0.start, endMs: $0.end) } : nil
+                deliver(.sentenceFailed(message, retry: pcm.map { SentenceAudio(wav: SessionAudio.wav($0), options: options) }))
             } else {
                 finish(.failed(message))
             }

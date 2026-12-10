@@ -40,6 +40,8 @@ struct HistoryView: View {
             .padding([.horizontal, .top], 20)
             .padding(.bottom, 12)
 
+            FailedSentencesSection()
+
             if !history.entries.isEmpty {
                 HStack {
                     Image(systemName: "magnifyingglass")
@@ -163,6 +165,57 @@ private struct HistoryRow: View {
             withAnimation(.easeInOut(duration: 0.2)) {
                 justCopied = false
             }
+        }
+    }
+}
+
+/// Sentences that failed, then failed again when retried at once: Retry sends
+/// one again, and a result is copied and added to History. Shown even with
+/// history off: their audio is in memory only, until the app quits.
+private struct FailedSentencesSection: View {
+    @ObservedObject private var failed = FailedSentences.shared
+
+    var body: some View {
+        if !failed.items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(tr("Failed sentences, kept until you quit. Retry copies the result and adds it here.",
+                        "失败的句子，保留到退出应用为止。重试成功后会复制结果并加入这里。"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                ForEach(failed.items) { item in
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            (Text(item.mode.label) + Text(" · ") + Text(item.date, style: .time))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Text(item.message)
+                                .font(.callout)
+                                .lineLimit(2)
+                        }
+                        Spacer()
+                        if item.retrying {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Button(tr("Retry", "重试")) { Task { await failed.retry(item.id) } }
+                        }
+                        Button {
+                            failed.discard(item.id)
+                        } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help(tr("Discard this sentence", "丢弃这句话"))
+                        .disabled(item.retrying)
+                    }
+                }
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.orange.opacity(0.08)))
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
         }
     }
 }
