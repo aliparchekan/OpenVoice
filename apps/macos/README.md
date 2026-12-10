@@ -58,6 +58,13 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
   `~/Library/Application Support/OpenVoice/history.json` (the latest 200),
   left out of Time Machine backups; Clear, or turning it off, deletes it.
   The menu shows the latest five under Recent.
+
+  A Transcribe or Translate sentence the host fails to recognize is sent
+  again once, at once, to `POST /v1/dictate`, cut from the session's audio
+  by the sentence's `start_ms` and `end_ms`. What comes back is copied and
+  added to History, not pasted: the cursor may have moved on. If it fails
+  again, it waits at the top of History with **Retry**. Its audio stays in
+  memory only, until the app quits.
 - **Notes & Tools**: all off until turned on. **Answer from my notes**
   takes up to 20 folders of Markdown and text notes: Agent answers from
   them, naming the notes it used under the answer, and dictation keeps the names in them spelled right. They are read
