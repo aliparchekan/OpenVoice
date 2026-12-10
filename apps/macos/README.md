@@ -52,6 +52,13 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
   `~/Library/Application Support/OpenVoice/history.json` (the latest 200),
   left out of Time Machine backups; Clear, or turning it off, deletes it.
   The menu shows the latest five under Recent.
+
+  A Transcribe or Translate sentence the host fails to recognize is sent
+  again once, at once, to `POST /v1/dictate`, cut from the session's audio
+  by the sentence's `start_ms` and `end_ms`. What comes back is copied and
+  added to History, not pasted: the cursor may have moved on. If it fails
+  again, it waits at the top of History with **Retry**. Its audio stays in
+  memory only, until the app quits.
 - **Model**: downloads the ASR and LLM models and installs the fast
   speech model; the speech model's speed, sent as `options.speed` (Fast,
   the host's smaller model, only while it answers); and whether each of
