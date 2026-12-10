@@ -31,6 +31,9 @@ final class DictationController: ObservableObject {
     private let injector = TextInjector()
     private let overlay = OverlayWindowController.shared
     private let chat = AgentChat.shared
+    private let translations = TranslateLog.shared
+    /// The language this Translate session translates into.
+    private var targetLanguage = ""
     private var hotkeys: [HotkeyMonitor] = []
     private var escape: EscapeKeyMonitor?
     private var session: HostListenSession?
@@ -131,6 +134,10 @@ final class DictationController: ObservableObject {
         if mode == .respond {
             chat.sessionDidStart()
         } else {
+            if mode == .translate {
+                targetLanguage = settings.targetLanguage
+                translations.sessionDidStart()
+            }
             overlay.mode = mode
             overlay.show(.listening)
         }
@@ -193,6 +200,7 @@ final class DictationController: ObservableObject {
         case .translationFailed(let raw):
             // Nothing is pasted or kept: the user sees what was lost.
             let heard = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !heard.isEmpty { translations.add(source: heard, translation: nil, language: targetLanguage) }
             overlay.flash(.error(tr("Couldn't translate, so nothing was pasted: ", "翻译失败，未粘贴：") + heard), for: 4) { [weak self] in self?.sessionCard }
         case .transcript(let text, let raw, _):
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -202,6 +210,7 @@ final class DictationController: ObservableObject {
             let heard = mode == .translate ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text
             let translation = mode == .translate ? text : nil
             History.shared.add(heard, mode: mode, translation: translation)
+            if let translation { translations.add(source: heard, translation: translation, language: targetLanguage) }
             guard pasted else {
                 overlay.flash(.error(tr("No text field to paste into, so it was copied: ", "没有可粘贴的输入框，已复制：") + text),
                               for: 4) { [weak self] in self?.sessionCard }
@@ -274,6 +283,7 @@ final class DictationController: ObservableObject {
     /// Releases the microphone and the session.
     private func end() {
         HostSupervisor.shared.sessionEnded()
+        translations.sessionDidEnd()
         timer?.cancel()
         timer = nil
         streamer?.stop()
