@@ -9,6 +9,8 @@ enum OverlayContent: Equatable {
     /// translation that was pasted.
     case result(String, translation: String? = nil)
     case error(String)
+    /// After I confirm: the session's text, waiting to be inserted, and how.
+    case draft(String, hint: String)
 }
 
 @MainActor
@@ -72,6 +74,15 @@ struct OverlayView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         case .error(let message):
             row("exclamationmark.triangle.fill", message, .red, lines: 4)
+        case .draft(let text, let hint):
+            VStack(alignment: .leading, spacing: 6) {
+                Text(text)
+                    .lineLimit(10)
+                Text(hint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

@@ -91,4 +91,21 @@ struct HostListenSessionTests {
         #expect(start.contains("\"mode\":\"polish\""))
         #expect(Array(received.dropFirst()) == chunks.map { .data($0) })
     }
+
+    @Test func holdingStartsAPushToTalkSessionWithoutVoiceDetection() async throws {
+        let host = try SlowHost(delay: 0)
+        let port = try await host.start()
+        let session = HostListenSession(hostBaseURL: URL(string: "http://127.0.0.1:\(port)")!, mode: .transcribe, outputLanguage: nil,
+                                        endSilenceMs: 512, dictionary: [], speed: "accurate", cleanUp: true,
+                                        pushToTalk: true) { _ in }
+        for _ in 0..<100 where host.received.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        let received = host.received
+        session.cancel()
+        host.listener.cancel()
+        guard case .text(let start)? = received.first,
+              let vad = (try JSONSerialization.jsonObject(with: Data(start.utf8)) as? [String: Any])?["vad"] as? [String: Any]
+        else { Issue.record("no start message"); return }
+        #expect(vad["model"] as? String == "off")
+        #expect(vad["end_silence_ms"] == nil)
+    }
 }

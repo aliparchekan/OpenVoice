@@ -31,6 +31,22 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section(tr("Dictation", "听写")) {
+                Toggle(tr("Hold a hotkey to talk", "按住热键说话"), isOn: $settings.holdToTalk)
+                Text(tr("Held longer than half a second, a hotkey listens until you let go, pauses and all, as one sentence. Any other key or click while it's held cancels it, so a slow ⌘ shortcut doesn't start dictation. A tap still starts and stops hands-free listening.",
+                        "按住热键超过半秒，会一直听到你松开为止，中间停顿也算同一句。按住时按下其他键或点按鼠标会取消，所以慢慢按的 ⌘ 快捷键不会开始听写。轻按一下仍是开始和停止免提聆听。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker(tr("Insert", "插入"), selection: $settings.insertMode) {
+                    Text(tr("As I speak", "边说边插入")).tag(InsertMode.asYouSpeak)
+                    Text(tr("After I confirm", "确认后插入")).tag(InsertMode.afterConfirm)
+                }
+                Text(tr("After I confirm: Transcribe and Translate collect what you say as a draft in the card. When you stop, tap the same hotkey once more to insert it where you started, or press Esc to discard it. If another app or field has focus by then, it is copied instead. Agent never pastes either way.",
+                        "确认后插入：转写和翻译会把你说的内容收集成卡片里的草稿。停止后，再按一次同一个热键，把它插入到开始时的位置；按 Esc 则丢弃。如果那时焦点已在别的应用或输入框，则改为复制。Agent 在两种方式下都不粘贴。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section(tr("Transcribe", "转写")) {
                 Toggle(tr("Clean up speech", "口语清理"), isOn: $settings.cleanUp)
                 Text(tr("Removes fillers (\"um\", \"uh\", \"嗯\"), stutters and repeats, and keeps only what you meant when you correct yourself (\"Tuesday, no, Wednesday\" → \"Wednesday\"). Only a sentence that needs it goes to the text model, about 0.2 s more; the others paste as fast as before. If clean-up fails, the words as recognized are pasted. Off: every word as recognized.",

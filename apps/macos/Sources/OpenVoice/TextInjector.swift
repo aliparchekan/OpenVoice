@@ -123,3 +123,34 @@ final class TextInjector {
         }
     }
 }
+
+/// Where the user was typing when dictation started: the app and its
+/// focused element, so a draft confirmed later goes there or nowhere.
+struct InsertTarget {
+    let pid: pid_t
+    let element: AXUIElement?
+
+    @MainActor static func current() -> InsertTarget? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        return InsertTarget(pid: app.processIdentifier, element: focusedElement(of: app.processIdentifier))
+    }
+
+    /// Whether the same app and the same element have focus now.
+    @MainActor var hasFocus: Bool {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+        switch (element, Self.focusedElement(of: pid)) {
+        case (nil, nil): return true
+        case let (start?, now?): return CFEqual(start, now)
+        default: return false
+        }
+    }
+
+    private static func focusedElement(of pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)  // a hung app must not stall the main thread
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let focused else { return nil }
+        return (focused as! AXUIElement)
+    }
+}
