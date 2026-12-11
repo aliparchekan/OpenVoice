@@ -8,6 +8,7 @@ Local model servers with OpenAI-compatible APIs. On a Mac they are vLLM with the
 |---|---|---|---:|
 | 8100 | Qwen/Qwen3-ASR-1.7B | speech, accurate | 4.7 GB |
 | 8103 | the same with a 4-bit decoder (`quantize_asr.py`) | speech, fast | 2.4 GB |
+| 8100 | instead of Qwen3-ASR: Cohere Transcribe 2 or Nano (`cohere_asr.py`, MLX through mlx-audio, not vLLM) | speech; the fast model is then off | 2.9 GB / 0.85 GB |
 | 8101 | mlx-community/Qwen3-4B-Instruct-2507-4bit | clean-up, translation, respond (tool calling: `--enable-auto-tool-choice --tool-call-parser hermes`) | 3.7 GB |
 | 8102 | optional, e.g. mlx-community/Hy-MT2-7B-4bit (`MT_MODEL=...`) | translation | 5.4 GB |
 | 8106 | Qwen/Qwen3-Embedding-0.6B (`--runner pooling`), only when `OPENVOICE_NOTES` is set | [notes](knowledge-base.md#notes-folders) embeddings | weights 1.2 GB |

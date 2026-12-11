@@ -90,8 +90,11 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
   in the common `mcpServers` format); Reload applies an edit. A change
   restarts the built-in host, which takes a few seconds; the models keep
   running. A host the app didn't start keeps its own settings.
-- **Model**: downloads the ASR and LLM models (and the notes model while
-  notes are on) and installs the fast
+- **Model**: the speech model to use, Qwen3-ASR 1.7B (the default),
+  Cohere Transcribe 2 or its Nano, with a table of their download size,
+  errors and speed; switching restarts speech recognition, and with a
+  Cohere model there is no fast model. Downloads the ASR and LLM models
+  (and the notes model while notes are on) and installs the fast
   speech model; the speech model's speed, sent as `options.speed` (Fast,
   the host's smaller model, only while it answers); and whether each of
   the host's models answers.

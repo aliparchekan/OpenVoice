@@ -47,7 +47,9 @@ macOS app 内置了主机和模型运行时（[vllm-metal](https://github.com/vl
 2. **打开 OpenVoice**：在完成公证之前，macOS 会在首次打开时拦截它。打开 系统设置 → 隐私与安全性，点击 **仍要打开**。
    然后在引导里允许麦克风、输入监控和辅助功能。
 3. **下载模型**：打开 OpenVoice 窗口的 **模型** 标签页，在 ASR 模型（4.7 GB）和 LLM 模型（2.3 GB）旁点击 **下载**。
-   每个模型下载完就会自动启动。
+   每个模型下载完就会自动启动。想要更小、更快的语音模型，可先在 **语音模型** 中选择 Cohere Transcribe 2（2.6 GB）
+   或它的 Nano 版（0.57 GB）：它们的中文错误更多；标签页里列出了各模型的测试结果
+   （[asr-pipeline](docs/subsystems/asr-pipeline.md#choosing-a-speech-model)）。
 4. 可选：要更快的转写，在同一个标签页点击 **安装快速模型**
    （约一分钟；在本机由语音模型生成，2.1 GB）。
 5. **轻按左 Option 键**，在任意 app 里说话：每句话会粘贴到光标处。再按一次或按 Esc 停止。

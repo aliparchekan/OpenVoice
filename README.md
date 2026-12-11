@@ -63,7 +63,9 @@ there is nothing else to install. The first build,
 2. **Open OpenVoice.** Until releases are notarized, macOS blocks it the first time: open System Settings → Privacy &
    Security and click **Open Anyway**. Then allow the microphone, Input Monitoring and Accessibility in the walkthrough.
 3. **Download the models**: open the OpenVoice window's **Model** tab and click **Download** next to the ASR model
-   (4.7 GB) and the LLM model (2.3 GB). Each starts as soon as it is downloaded.
+   (4.7 GB) and the LLM model (2.3 GB). Each starts as soon as it is downloaded. For a smaller, faster speech model,
+   pick Cohere Transcribe 2 (2.6 GB) or its Nano (0.57 GB) under **Speech model** first: they make more mistakes in
+   Chinese; the tab shows how each did ([asr-pipeline](docs/subsystems/asr-pipeline.md#choosing-a-speech-model)).
 4. Optional: for faster transcription, click **Install Fast Model** in the same tab
    (about a minute; built on the Mac from the speech model, 2.1 GB).
 5. **Tap Left Option** in any app and speak: each sentence is pasted at the cursor. Tap it again, or press Esc, to stop.

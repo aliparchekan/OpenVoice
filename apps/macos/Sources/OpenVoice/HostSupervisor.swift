@@ -136,7 +136,7 @@ final class HostSupervisor: ObservableObject {
     private var hostSettings: NotesAndTools.HostFiles?
     /// A dictation or Agent session is running: a restart would cut it off,
     /// so a settings change waits for it to end (`sessionEnded()`).
-    private var sessionRunning = false
+    @Published private(set) var sessionRunning = false
     /// A Notes & tools change waits for the session to end.
     @Published private(set) var restartPending = false
 
@@ -223,9 +223,14 @@ final class HostSupervisor: ObservableObject {
             paths.append(host.appending(path: "src/host/workers/mlx_cache_profile").path)
             environment["OPENVOICE_MLX_CACHE_MIB"] = "128"
             if service == .asr {
-                model = Self.speechModel
-                guard Self.isDownloaded(model) else { return .notDownloaded }
+                let speech = SpeechModel.chosen
+                guard let snapshot = Self.snapshot(speech.repo) else { return .notDownloaded }
+                environment["PYTHONPATH"] = paths.joined(separator: ":")
+                return .run(arguments: Self.speechArguments(speech, snapshot: snapshot.path, host: host.path),
+                            environment: environment)
             } else {
+                // A Cohere model is faster than the fast model already; the host is told there is none.
+                guard !SpeechModel.chosen.isCohere else { return .notNeeded }
                 guard FileManager.default.fileExists(atPath: Self.fastModel.appending(path: "model.safetensors").path)
                 else { return .notDownloaded }
                 model = Self.fastModel.path
@@ -319,8 +324,41 @@ final class HostSupervisor: ObservableObject {
         var files = NotesAndTools.shared.hostFiles(
             python: host.appending(path: "python/bin/python3").path,
             pythonPath: host.appending(path: "site-packages").path + ":" + host.appending(path: "src").path)
-        files.environment.merge(StageEndpoints.shared.environment()) { $1 }
+        files.environment.merge(Self.hostEnvironment(speech: .chosen, endpoints: StageEndpoints.shared.environment())) { $1 }
         return files
+    }
+
+    /// The host's speech settings: the chosen local model's, unless the user
+    /// sent speech to another server, whose settings win.
+    nonisolated static func hostEnvironment(speech: SpeechModel, endpoints: [String: String]) -> [String: String] {
+        speech.hostEnvironment.merging(endpoints) { $1 }
+    }
+
+    /// How the speech server on port 8100 runs `model`: Qwen3-ASR on vLLM,
+    /// a Cohere model on host/workers/cohere_asr.py, from its downloaded files.
+    nonisolated static func speechArguments(_ model: SpeechModel, snapshot: String, host: String) -> [String] {
+        let port = String(Service.asr.port)
+        return model.isCohere
+            ? ["-s", host + "/src/host/workers/cohere_asr.py", snapshot, "--name", model.served, "--port", port]
+            : ["-s", "-m", "vllm.entrypoints.cli.main", "serve", model.repo, "--host", "127.0.0.1", "--port", port]
+    }
+
+    /// The user picked another speech model in the Model tab: its server
+    /// takes port 8100 (or it waits for Download), the fast model starts or
+    /// stops with it, and the host restarts with the new model's name. The
+    /// Model tab offers this only while no session runs.
+    func applySpeechModel() {
+        cancelDownload(.asr)
+        Task {
+            for service in [Service.asr, .asrFast] {
+                if processes[service] != nil {
+                    await restart(service)
+                } else if states[service] != .external, states[service] != .installing {
+                    await start(service)
+                }
+            }
+        }
+        applyNotesAndTools()
     }
 
     /// Brings what runs in line with the Notes & tools settings: the host
@@ -432,7 +470,8 @@ final class HostSupervisor: ObservableObject {
     var canInstallFastModel: Bool {
         switch states[.asrFast] {
         case .notDownloaded, .failed:
-            installer == nil && Self.bundledRuntime != nil && Self.isDownloaded(Self.speechModel)
+            !SpeechModel.chosen.isCohere && installer == nil && Self.bundledRuntime != nil
+                && Self.isDownloaded(SpeechModel.qwen.repo)
                 && !FileManager.default.fileExists(atPath: Self.fastModel.appending(path: "model.safetensors").path)
         default:
             false
@@ -444,7 +483,7 @@ final class HostSupervisor: ObservableObject {
     /// minute, 2.1 GB), then starts its server.
     func installFastModel() {
         guard canInstallFastModel, installer == nil, let host = Self.bundledHost, let runtime = Self.bundledRuntime,
-              let source = Self.snapshot(Self.speechModel) else { return }
+              let source = Self.snapshot(SpeechModel.qwen.repo) else { return }
         let process = Process()
         process.executableURL = host.appending(path: "python/bin/python3")
         process.arguments = ["-s", host.appending(path: "src/host/workers/quantize_asr.py").path,
@@ -481,7 +520,7 @@ final class HostSupervisor: ObservableObject {
     /// speech and text models (the fast one is installed, installFastModel).
     nonisolated static func downloadable(_ service: Service) -> String? {
         switch service {
-        case .asr: speechModel
+        case .asr: SpeechModel.chosen.repo
         case .llm: textModel
         case .embed: embedModel
         case .host, .asrFast: nil
@@ -582,7 +621,6 @@ final class HostSupervisor: ObservableObject {
         return true
     }
 
-    nonisolated private static let speechModel = "Qwen/Qwen3-ASR-1.7B"
     nonisolated static let textModel = "mlx-community/Qwen3-4B-Instruct-2507-4bit"
     /// The host's default embedding model (OPENVOICE_EMBED_MODEL).
     nonisolated private static let embedModel = "Qwen/Qwen3-Embedding-0.6B"

@@ -25,4 +25,24 @@ A cascaded ASR → LLM pipeline, with the clean-up stage kept off the critical p
 
 **Summarize** (`mode: "summarize"`, `summarize()` and `prompts.summary`) shares stages 1–2, then drops hesitations in English and Chinese, skips the model below 40 words or 80 Chinese characters (`summary_not_needed`), and asks Qwen3-4B for a paragraph or bullets in the language spoken, keeping the English words in Chinese speech, and keeping questions as questions. A summary a 4B model wrote can drift, so it is kept only if the model finished and `prompts.summarized` finds it shorter than the source, in the same language, and has no number the source lacks; otherwise the transcript comes back with `summarize_failed`. Replacements apply to the summary. `POST /v1/summarize` runs the same model and checks on typed or selected text.
 
+## Choosing a speech model
+
+Qwen3-ASR-1.7B is the default. Cohere Transcribe 2 (2B) and Transcribe 2 Nano (450M), both Apache-2.0, can take its place on port 8100: the macOS app's Model tab offers all three, and `host/workers/cohere_asr.py` serves either Cohere model behind the same `/v1/audio/transcriptions` call, so the host needs no change. They are smaller downloads and faster, but make more mistakes in Chinese.
+
+Measured on an M1 Max, all models local: 72 short clips, 14 Chinese and 10 English sentences, each read by three synthetic voices; language `auto`, as the app sends it; time is the median of three runs.
+
+| Model | Download | Chinese: characters wrong | Chinese: sentences fully right | English: words wrong | Time per clip (median) | p90 |
+|---|---:|---:|---:|---:|---:|---:|
+| Qwen3-ASR 1.7B (default) | 4.7 GB | **2.2%** | 37/42 | 0% | 283 ms | 314 ms |
+| Qwen3-ASR 1.7B, 4-bit decoder (the fast model) | built from the above | 2.5% | 37/42 | 0% | 201 ms | 222 ms |
+| Cohere Transcribe 2 (2B, 8-bit) | 2.6 GB | 7.8% | 34/42 | 0% | 140 ms | 171 ms |
+| Cohere Transcribe 2 Nano (450M, 8-bit) | 0.57 GB | 10.7% | 28/42 | 0% | **53 ms** | 75 ms |
+
+- On clear speech all four got every sentence right; the errors are on the two less clear voices. There Cohere makes errors that change the meaning (请把会议改到 → 情报会议), while Qwen mostly misses one character (下班 → 下单).
+- Telling Cohere the language is Chinese barely helps (2B: 6.7%, Nano: 10.9%).
+- Cohere often writes 呃 as 二 (Nano always does), writes a lone 嗯 as "and", and uses ASCII `,` and `?` in Chinese.
+- Cohere has no context input, so dictionary terms reach only the clean-up model, not the recognizer.
+- With a Cohere model, the fast speech model is off: Cohere is already faster than it, and live partials come from the same model.
+- Synthetic voices are not real speakers; real Chinese speech may change these numbers.
+
 Quality checks for the gate, prompt and guard: [host/eval](../../host/eval/README.md). Tried without gain on this hardware: n-gram speculative decoding for clean-up (drafts were accepted but not faster to verify). Prompt prefix caching is already on.
