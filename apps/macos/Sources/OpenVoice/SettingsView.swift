@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import SwiftUI
 
 /// The settings. Every change applies at once: the hotkey right away, the
@@ -17,26 +18,17 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Picker(tr("Transcribe", "转写"), selection: $settings.transcribeHotkey) {
-                    ForEach(HotkeyOption.allCases.filter { $0 != settings.translateHotkey && $0 != settings.respondHotkey }) { option in
-                        Text(option.displayName).tag(option)
-                    }
-                }
-                .disabled(!settings.useHotkeys)
-                Picker(tr("Translate", "翻译"), selection: $settings.translateHotkey) {
-                    ForEach(HotkeyOption.allCases.filter { $0 != settings.transcribeHotkey && $0 != settings.respondHotkey }) { option in
-                        Text(option.displayName).tag(option)
-                    }
-                }
-                .disabled(!settings.useHotkeys)
-                Picker(tr("Agent", "Agent"), selection: $settings.respondHotkey) {
-                    ForEach(HotkeyOption.allCases.filter { $0 != settings.transcribeHotkey && $0 != settings.translateHotkey }) { option in
-                        Text(option.displayName).tag(option)
-                    }
-                }
-                .disabled(!settings.useHotkeys)
-                Text(tr("Tap a key to start listening hands-free — no need to hold it. It keeps transcribing sentence by sentence as you pause between them, until you tap the same key again (or press Esc) to stop. Transcribe pastes what you said, cleaned up unless you turn that off below. Translate always translates it (see below) before pasting. Agent answers what you said instead, in the Agent window, without pasting. No two can be set to the same key.",
-                        "按一下即可开始免提聆听，不需要按住。只要你停顿换气，它就会自动把刚说的那句识别并粘贴，然后继续听下一句，直到再按一次同一个键（或按 Esc）才停止。转写会粘贴你说的话（默认先做口语清理，可在下方关闭）；翻译会先翻译（见下方目标语言）再粘贴；Agent 会回答你说的内容，显示在 Agent 窗口里，不粘贴。三个热键不能设成同一个键。"))
+                HotkeyField(title: tr("Transcribe", "转写"), hotkey: $settings.transcribeHotkey,
+                            others: [DictationMode.translate.label: settings.translateHotkey, DictationMode.respond.label: settings.respondHotkey])
+                    .disabled(!settings.useHotkeys)
+                HotkeyField(title: tr("Translate", "翻译"), hotkey: $settings.translateHotkey,
+                            others: [DictationMode.transcribe.label: settings.transcribeHotkey, DictationMode.respond.label: settings.respondHotkey])
+                    .disabled(!settings.useHotkeys)
+                HotkeyField(title: tr("Agent", "Agent"), hotkey: $settings.respondHotkey,
+                            others: [DictationMode.transcribe.label: settings.transcribeHotkey, DictationMode.translate.label: settings.translateHotkey])
+                    .disabled(!settings.useHotkeys)
+                Text(tr("Tap a key to start listening hands-free — no need to hold it. It keeps transcribing sentence by sentence as you pause between them, until you tap the same key again (or press Esc) to stop. Transcribe pastes what you said, cleaned up unless you turn that off below. Translate always translates it (see below) before pasting. Agent answers what you said instead, in the Agent window, without pasting. To change a hotkey, click it, then tap a modifier key on its own (as above) or press a shortcut such as ⌥Space, ⌃⇧D or F5; Esc cancels. A shortcut needs ⌘, ⌥ or ⌃ unless it is an F key, and the system no longer sends it to the app in front. No two can be the same.",
+                        "按一下即可开始免提聆听，不需要按住。只要你停顿换气，它就会自动把刚说的那句识别并粘贴，然后继续听下一句，直到再按一次同一个键（或按 Esc）才停止。转写会粘贴你说的话（默认先做口语清理，可在下方关闭）；翻译会先翻译（见下方目标语言）再粘贴；Agent 会回答你说的内容，显示在 Agent 窗口里，不粘贴。要更改热键，点一下它，然后单独轻按一个修饰键（如上），或按下快捷键，例如 ⌥Space、⌃⇧D 或 F5；按 Esc 取消。快捷键需要包含 ⌘、⌥ 或 ⌃（F 键除外），系统不会再把它发给前台应用。三个热键不能相同。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -163,4 +155,78 @@ struct SettingsView: View {
         }
     }
 
+}
+
+/// A hotkey to change: click, then tap a modifier key on its own or press a shortcut. Esc cancels.
+private struct HotkeyField: View {
+    let title: String
+    @Binding var hotkey: HotkeyOption
+    /// The other modes' hotkeys, by mode name: one key can't start two modes.
+    let others: [String: HotkeyOption]
+    @State private var monitor: Any?
+    /// A modifier key that went down with nothing else held: a tap if it comes up alone.
+    @State private var pressed: UInt16?
+    @State private var problem: String?
+
+    var body: some View {
+        LabeledContent(title) {
+            VStack(alignment: .trailing, spacing: 2) {
+                Button(monitor == nil ? hotkey.displayName : tr("Tap a modifier or press a shortcut…", "轻按修饰键或按下快捷键…")) {
+                    monitor == nil ? record() : stop()
+                }
+                .monospacedDigit()
+                if let problem {
+                    Text(problem).font(.caption).foregroundStyle(.red)
+                }
+            }
+        }
+        .onDisappear(perform: stop)
+    }
+
+    private func record() {
+        problem = nil
+        HotkeyMonitor.suspended = true
+        // Seen before the window handles them, and swallowed: Space doesn't press the button again.
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+            MainActor.assumeIsolated { handle(event) }
+            return nil
+        }
+    }
+
+    private func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        pressed = nil
+        HotkeyMonitor.suspended = false
+    }
+
+    private func handle(_ event: NSEvent) {
+        let held = event.modifierFlags.intersection([.shift, .control, .option, .command])
+        if event.type == .flagsChanged {
+            guard let tap = HotkeyOption.allCases.first(where: { $0.keyCode == event.keyCode }) else { return }
+            if held == tap.modifierFlag {
+                pressed = event.keyCode
+            } else if held.isEmpty, pressed == event.keyCode {
+                choose(tap)
+            } else {
+                pressed = nil
+            }
+            return
+        }
+        if event.keyCode == UInt16(kVK_Escape), held.isEmpty { return stop() }
+        guard let shortcut = HotkeyOption.shortcut(keyCode: event.keyCode, modifiers: held, key: HotkeyOption.keyName(event)) else {
+            problem = tr("Add ⌘, ⌥ or ⌃, or use an F key, so the key still types.", "请加上 ⌘、⌥ 或 ⌃，或使用 F 键，这样该键仍可正常输入。")
+            return
+        }
+        choose(shortcut)
+    }
+
+    private func choose(_ option: HotkeyOption) {
+        stop()
+        if let other = others.first(where: { $0.value == option }) {
+            problem = tr("\(other.key) already uses \(option.displayName).", "“\(other.key)”已在使用 \(option.displayName)。")
+            return
+        }
+        hotkey = option
+    }
 }

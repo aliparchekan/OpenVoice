@@ -129,7 +129,11 @@ terminals, code editors and search fields (docs/reference.md, "App-aware
 styles"). It stays on this Mac, like everything sent to the host.
 
 A tap is the key pressed and released on its own within half a second:
-Option shortcuts such as ⌥2 or ⌥-click don't start dictation. What the
+Option shortcuts such as ⌥2 or ⌥-click don't start dictation. A hotkey can
+also be a shortcut, such as ⌥Space, ⌃⇧D or F5: click it in Settings, then
+press it. It needs ⌘, ⌥ or ⌃ unless it is an F key, and it is registered
+with the system (`RegisterEventHotKey`, no permission needed), so the app
+in front no longer receives it. What the
 clipboard held, text, images or files, is put back after each paste.
 The hotkeys also work while an OpenVoice window is in front. With Finder or
 the desktop in front and no text field focused, nothing is pasted (Finder
