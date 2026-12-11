@@ -21,7 +21,7 @@ if ! command -v uv >/dev/null; then
     exit 1
 fi
 
-KEY="$( (echo "$PYTHON_VERSION"; cat "$ROOT/host/requirements.txt") | shasum -a 256 | cut -c1-16)"
+KEY="$( (echo "$PYTHON_VERSION"; cat "$ROOT/host/requirements.txt" scripts/trim-bundle.sh) | shasum -a 256 | cut -c1-16)"
 CACHE=".build/host-cache/$KEY"
 if [ ! -d "$CACHE" ]; then
     echo "==> Python $PYTHON_VERSION and the host's packages"
@@ -38,7 +38,7 @@ if [ ! -d "$CACHE" ]; then
     # Nothing in the app installs packages or builds Tk windows.
     rm -rf "$WORK"/python/lib/python3*/{ensurepip,idlelib,tkinter,turtledemo,test} "$WORK"/python/include \
         "$WORK"/python/lib/{tcl,tk,itcl,thread,libtcl,libtk}*
-    "$WORK/python/bin/python3" -m compileall -q -j 0 "$WORK/site-packages" "$WORK/python/lib" >/dev/null || true
+    scripts/trim-bundle.sh host "$WORK"
     mv "$WORK" "$CACHE"
 fi
 
@@ -49,7 +49,7 @@ cp -R "$CACHE/python" "$CACHE/site-packages" "$DEST/"
 # Only the files git tracks, so nothing local (a .env, an mcp.json with tokens, test data) ends up in a release.
 git -C "$ROOT" ls-files -z -- host ':(exclude,glob)host/**/test_*.py' ':(exclude)host/eval' \
     | rsync -a --from0 --files-from=- "$ROOT/" "$DEST/src/"
-"$DEST/python/bin/python3" -m compileall -q "$DEST/src" >/dev/null
+"$DEST/python/bin/python3" -m compileall -q --invalidation-mode unchecked-hash "$DEST/src" >/dev/null
 
 # It starts: the host's modules import with the bundled packages.
 PYTHONPATH="$DEST/site-packages:$DEST/src" "$DEST/python/bin/python3" -s -c "import host.sessions.app" \

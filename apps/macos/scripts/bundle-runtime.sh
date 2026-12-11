@@ -10,7 +10,8 @@
 # They run on the host's Python:
 #   python3 -s -m vllm.entrypoints.cli.main serve …
 # with PYTHONPATH=runtime/site-packages, as host/workers/start_local.sh does
-# with its own vllm-metal. About 1.8 GB; cached in .build/runtime-cache.
+# with its own vllm-metal. Trimmed by trim-bundle.sh to about 1.6 GB;
+# cached in .build/runtime-cache.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -33,7 +34,7 @@ if [ ! -x "$PYTHON" ]; then
     exit 1
 fi
 
-KEY="$(echo "$VLLM $VLLM_METAL $RESOLVED_BEFORE ${WHEELS[*]}" | shasum -a 256 | cut -c1-16)"
+KEY="$( (echo "$VLLM $VLLM_METAL $RESOLVED_BEFORE ${WHEELS[*]}"; cat scripts/trim-bundle.sh) | shasum -a 256 | cut -c1-16)"
 CACHE=".build/runtime-cache/$KEY"
 if [ ! -d "$CACHE" ]; then
     echo "==> vllm-metal $VLLM_METAL (about 1.8 GB, once)"
@@ -53,7 +54,7 @@ if [ ! -d "$CACHE" ]; then
         --exclude-newer "$RESOLVED_BEFORE" "${FILES[@]}"
     rm -rf "$WORK/wheels"
     # The signed bundle is read-only: compile now, or every start compiles.
-    "$PYTHON" -m compileall -q -j 0 "$WORK/site-packages" >/dev/null 2>&1 || true
+    PYTHON="$PYTHON" scripts/trim-bundle.sh runtime "$WORK/site-packages"
     mv "$WORK" "$CACHE"
 fi
 

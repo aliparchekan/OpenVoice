@@ -58,7 +58,7 @@ macOS app 内置了主机和模型运行时（[vllm-metal](https://github.com/vl
 
 - Apple 芯片的 Mac，macOS 15 或更高版本。
 - 16 GB 内存：模型运行时约占 11 GB。
-- app 约 2.5 GB，模型约 7 GB，快速语音模型另需 2.1 GB。
+- app 约 2 GB，模型约 7 GB，快速语音模型另需 2.1 GB。
 
 ### 从源码运行
 

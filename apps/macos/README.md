@@ -209,8 +209,9 @@ and the packages are downloaded once into `.build/host-cache`.
 It also carries the model runtime (`scripts/bundle-runtime.sh`): vLLM's
 macOS wheel and vllm-metal's release wheel, pinned in the script, with what
 they need as released before a fixed date, in
-`Contents/Resources/runtime` on the host's Python, about 2.3 GB. The disk
-image is then about 500 MB. Compressing it takes most of a release build,
+`Contents/Resources/runtime` on the host's Python, about 1.8 GB once
+`scripts/trim-bundle.sh` has taken out the packages, tests, headers and
+debug symbols the servers never use. The disk image is then about 400 MB. Compressing it takes most of a release build,
 about 7 minutes (lzma, for the smallest download); signing the runtime's
 binaries takes under a minute. Downloaded once into
 `.build/runtime-cache`.

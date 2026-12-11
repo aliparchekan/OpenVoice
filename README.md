@@ -74,7 +74,7 @@ The models load at every launch, which takes up to a minute. More in `apps/macos
 
 - A Mac with Apple silicon and macOS 15 or later.
 - 16 GB of memory: the models take about 11 GB while running.
-- About 2.5 GB for the app and 7 GB for the models, plus 2.1 GB for the fast speech model.
+- About 2 GB for the app and 7 GB for the models, plus 2.1 GB for the fast speech model.
 
 ### Run from source
 
