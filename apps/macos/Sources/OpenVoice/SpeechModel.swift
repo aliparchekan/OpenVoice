@@ -1,8 +1,8 @@
 import Foundation
 
-/// The speech models the Model tab offers for port 8100. Qwen3-ASR runs on
-/// vLLM; the Cohere models on `host/workers/cohere_asr.py` (mlx-audio, in the
-/// bundled runtime). How each did: README.md, "Choosing a speech model".
+/// The speech models the Model tab offers for port 8100. They run on
+/// `host/workers/mlx_asr.py` (mlx-audio, in the bundled runtime); Qwen3-ASR can
+/// run on vLLM instead (SpeechRuntime). How each did: README.md, "Choosing a speech model".
 enum SpeechModel: String, CaseIterable, Identifiable {
     case qwen
     case cohere
@@ -58,5 +58,23 @@ enum SpeechModel: String, CaseIterable, Identifiable {
     /// works out how to start a server.
     nonisolated static var chosen: SpeechModel {
         SpeechModel(rawValue: UserDefaults.standard.string(forKey: defaultsKey) ?? "") ?? .qwen
+    }
+}
+
+/// What runs Qwen3-ASR and its fast model (Model tab). mlx-audio is ready in
+/// about 3 s, against 16–35 s for vLLM, which imports itself and torch twice
+/// (#212); its fast model is the same files with the decoder quantized to 4
+/// bits on load, so nothing is installed. The Cohere models always use mlx-audio.
+enum SpeechRuntime: String, CaseIterable, Identifiable {
+    case mlx
+    case vllm
+
+    var id: String { rawValue }
+    var name: String { self == .mlx ? "MLX (mlx-audio)" : "vLLM" }
+
+    static let defaultsKey = "speechRuntime"
+
+    nonisolated static var chosen: SpeechRuntime {
+        SpeechRuntime(rawValue: UserDefaults.standard.string(forKey: defaultsKey) ?? "") ?? .mlx
     }
 }

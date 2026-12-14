@@ -44,7 +44,8 @@ https://github.com/user-attachments/assets/8395649d-22b1-4378-92f7-8fbd332ea80a
   local knowledge base), and agent orchestration (skills, task planning,
   model routing, and MCP tools that ask before acting).
 - **Inference.** Local by default on vLLM/vLLM-Omni. Listen runs on vLLM (vllm-metal on a
-  Mac) today. vLLM-Omni is the planned runtime for a later Listen release,
+  Mac) today; the Mac app runs its speech models on mlx-audio by default, which
+  starts in seconds, with vLLM as a setting. vLLM-Omni is the planned runtime for a later Listen release,
   and for speech output (Speak) and full duplex (Converse). Cloud models
   are optional and need consent for each stage.
 - **Device boundary.** Personal data stays on the device. Only the

@@ -67,7 +67,7 @@ cp -R "$CACHE/site-packages" "$DEST/"
 PYTHONPATH="$DEST/site-packages" "$PYTHON" -s -c \
     "from vllm.platforms import current_platform as p; assert 'metal' in type(p).__name__.lower(), p" 2>/dev/null \
     || { echo "error: vLLM in the bundle doesn't find vllm-metal's platform" >&2; exit 1; }
-# And the Cohere speech worker's model loader (host/workers/cohere_asr.py).
+# And the speech worker's model loader (host/workers/mlx_asr.py).
 PYTHONPATH="$DEST/site-packages" "$PYTHON" -s -c "from mlx_audio.stt.utils import load_model" 2>/dev/null \
     || { echo "error: mlx-audio in the bundle doesn't load" >&2; exit 1; }
 # And the model code the servers load, which trim-bundle.sh's keep_dirs must keep:

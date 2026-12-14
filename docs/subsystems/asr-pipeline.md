@@ -27,9 +27,11 @@ A cascaded ASR → LLM pipeline, with the clean-up stage kept off the critical p
 
 ## Choosing a speech model
 
-Qwen3-ASR-1.7B is the default. Cohere Transcribe 2 (2B) and Transcribe 2 Nano (450M), both Apache-2.0, can take its place on port 8100: the macOS app's Model tab offers all three, and `host/workers/cohere_asr.py` serves either Cohere model behind the same `/v1/audio/transcriptions` call, so the host needs no change. They are smaller downloads and faster, but make more mistakes in Chinese.
+Qwen3-ASR-1.7B is the default. Cohere Transcribe 2 (2B) and Transcribe 2 Nano (450M), both Apache-2.0, can take its place on port 8100: the macOS app's Model tab offers all three, and `host/workers/mlx_asr.py` serves any of them behind the same `/v1/audio/transcriptions` call, so the host needs no change. They are smaller downloads and faster, but make more mistakes in Chinese.
 
 Measured on an M1 Max, all models local: 72 short clips, 14 Chinese and 10 English sentences, each read by three synthetic voices; language `auto`, as the app sends it; time is the median of three runs.
+
+The macOS app runs Qwen3-ASR on that worker too (mlx-audio), unless Model tab → **Run speech models with** is set to vLLM: it is ready in about 5 s instead of 20–35 s, since vLLM imports itself and torch twice (#212). Its fast model is the same files with the text decoder quantized to 4 bits on load (`--bits 4`), so nothing is installed. On one clip on an M1 Max: vLLM 507 ms, mlx-audio 452 ms, fast 280 ms; the same text as vLLM on two dictations, English and Chinese, and the dictionary prompt works the same (the fast model got 2 of 3 rare names). In the table below, the Qwen3-ASR rows were measured on vLLM; the Cohere rows always run on mlx-audio.
 
 | Model | Download | Chinese: characters wrong | Chinese: sentences fully right | English: words wrong | Time per clip (median) | p90 |
 |---|---:|---:|---:|---:|---:|---:|
