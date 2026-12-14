@@ -38,6 +38,8 @@ final class DictationController: ObservableObject {
 
     private let log = Logger(subsystem: "dev.openvoice.app", category: "dictation")
     private let injector = TextInjector()
+    /// How this session's sentences join as they are pasted (Transcribe, Translate).
+    private var joiner = SentenceJoiner()
     private let overlay = OverlayWindowController.shared
     private let chat = AgentChat.shared
     private let translations = TranslateLog.shared
@@ -194,6 +196,7 @@ final class DictationController: ObservableObject {
             editTarget = target
         }
         sessionID += 1
+        joiner = SentenceJoiner()
         let id = sessionID
         self.mode = mode
         let session = HostListenSession(hostBaseURL: AppSettings.hostURL, mode: mode,
@@ -279,7 +282,7 @@ final class DictationController: ObservableObject {
             break
         case .partial(let text):
             guard status == .listening, !text.isEmpty else { break }
-            if mode == .respond { chat.hear(text) } else { overlay.show(.live(Self.joined(draft, text))) }
+            if mode == .respond { chat.hear(text) } else { overlay.show(.live(Self.joined(draft + joiner.held, text))) }
         case .speechStart:
             timer?.cancel()
         case .speechEnd:
@@ -336,14 +339,15 @@ final class DictationController: ObservableObject {
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { clearLiveText(); break }
             if confirming {
-                draft = Self.joined(draft, text)
+                draft += joiner.next(text)
                 let heard = mode == .translate ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text
                 History.shared.add(heard, mode: mode, translation: mode == .translate ? text : nil)
                 if mode == .translate { translations.add(source: heard, translation: text, language: targetLanguage) }
                 if !overlay.isFlashing, let card = sessionCard { overlay.show(card) }
                 break
             }
-            let pasted = injector.paste(text)
+            let joined = mode == .transcribe || mode == .translate
+            let pasted = injector.paste(joined ? joiner.next(text) : text)
             // In Translate and Summary, what was heard goes first and what was pasted under it.
             let rewritten = mode == .translate || mode == .summarize
             let heard = rewritten ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text
@@ -352,6 +356,10 @@ final class DictationController: ObservableObject {
                                summary: mode == .summarize ? text : nil)
             if mode == .translate { translations.add(source: heard, translation: text, language: targetLanguage) }
             guard pasted else {
+                if joined {  // the sentence as said, not the piece joined to the one before
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
                 overlay.flash(.error(tr("No text field to paste into, so it was copied: ", "没有可粘贴的输入框，已复制：") + text),
                               for: 4) { [weak self] in self?.sessionCard }
                 break
@@ -381,7 +389,7 @@ final class DictationController: ObservableObject {
             fail(message)
         case .done:
             if mode == .respond { chat.sessionDidEnd() }
-            let finished = confirming ? draft : ""
+            let finished = confirming ? draft + joiner.held : ""
             end()
             status = .idle
             if !finished.isEmpty {
@@ -410,7 +418,7 @@ final class DictationController: ObservableObject {
     /// The card for what the session is doing now, or nil once it is over.
     private var sessionCard: OverlayContent? {
         switch status {
-        case .listening: confirming && !draft.isEmpty ? .live(draft) : .listening
+        case .listening: confirming && !draft.isEmpty ? .live(draft + joiner.held) : .listening
         case .finishing: .finishing
         default: nil
         }
@@ -440,7 +448,7 @@ final class DictationController: ObservableObject {
     private func fail(_ message: String) {
         log.error("Dictation failed: \(message, privacy: .public)")
         if mode == .respond { chat.sessionDidEnd() }
-        let finished = confirming ? draft : ""
+        let finished = confirming ? draft + joiner.held : ""
         end()
         status = .error(message)
         // What was said before the failure is kept, to insert or copy.
@@ -502,8 +510,8 @@ final class DictationController: ObservableObject {
                       for: 3) { nil }
     }
 
-    /// Sentences of a draft, joined: with a space, except next to Chinese
-    /// or Japanese text, which has none between sentences.
+    /// Live text after a draft's sentences (SentenceJoiner joins the sentences):
+    /// with a space, except next to Chinese or Japanese text.
     nonisolated static func joined(_ draft: String, _ sentence: String) -> String {
         guard let last = draft.unicodeScalars.last, let first = sentence.unicodeScalars.first else { return draft + sentence }
         let unspaced = { (c: Unicode.Scalar) in (0x3000...0x30FF).contains(c.value) || (0x3400...0x9FFF).contains(c.value)
@@ -521,6 +529,9 @@ final class DictationController: ObservableObject {
 
     /// Releases the microphone and the session.
     private func end() {
+        // The last sentence's full stop, however the session ended; a draft took it already.
+        let tail = joiner.finish()
+        if !confirming, !tail.isEmpty { _ = injector.paste(tail) }
         HostSupervisor.shared.sessionEnded()
         translations.sessionDidEnd()
         holding = false
