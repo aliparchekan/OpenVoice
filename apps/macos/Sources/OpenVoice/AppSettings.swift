@@ -168,6 +168,15 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// What runs Qwen3-ASR (Model tab); changing it restarts the speech servers.
+    @Published var speechRuntime: SpeechRuntime {
+        didSet {
+            guard speechRuntime != oldValue else { return }
+            UserDefaults.standard.set(speechRuntime.rawValue, forKey: SpeechRuntime.defaultsKey)
+            HostSupervisor.shared.applySpeechModel()
+        }
+    }
+
     /// The host's accepted range and default for `vad.end_silence_ms`.
     static let endSilenceRange = 200...2000
     static let defaultEndSilenceMs = 512
@@ -219,6 +228,7 @@ final class AppSettings: ObservableObject {
         agentDraft = defaults.bool(forKey: Keys.agentDraft)
         speechSpeed = SpeechSpeed(rawValue: defaults.string(forKey: Keys.speechSpeed) ?? "") ?? .accurate
         speechModel = SpeechModel.chosen
+        speechRuntime = SpeechRuntime.chosen
     }
 
     /// `wanted`, unless another hotkey has it: then the first key no other

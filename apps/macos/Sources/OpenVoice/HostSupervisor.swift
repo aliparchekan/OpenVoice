@@ -232,6 +232,12 @@ final class HostSupervisor: ObservableObject {
             } else {
                 // A Cohere model is faster than the fast model already; the host is told there is none.
                 guard !SpeechModel.chosen.isCohere else { return .notNeeded }
+                if SpeechRuntime.chosen == .mlx {
+                    guard let snapshot = Self.snapshot(SpeechModel.qwen.repo) else { return .notDownloaded }
+                    environment["PYTHONPATH"] = paths.joined(separator: ":")
+                    return .run(arguments: Self.fastSpeechArguments(snapshot: snapshot.path, host: host.path),
+                                environment: environment)
+                }
                 guard FileManager.default.fileExists(atPath: Self.fastModel.appending(path: "model.safetensors").path)
                 else { return .notDownloaded }
                 model = Self.fastModel.path
@@ -335,13 +341,20 @@ final class HostSupervisor: ObservableObject {
         speech.hostEnvironment.merging(endpoints) { $1 }
     }
 
-    /// How the speech server on port 8100 runs `model`: Qwen3-ASR on vLLM,
-    /// a Cohere model on host/workers/cohere_asr.py, from its downloaded files.
-    nonisolated static func speechArguments(_ model: SpeechModel, snapshot: String, host: String) -> [String] {
+    /// How the speech server on port 8100 runs `model`, from its downloaded files:
+    /// on host/workers/mlx_asr.py, or Qwen3-ASR on vLLM if the user chose it.
+    nonisolated static func speechArguments(_ model: SpeechModel, snapshot: String, host: String,
+                                            runtime: SpeechRuntime = .chosen) -> [String] {
         let port = String(Service.asr.port)
-        return model.isCohere
-            ? ["-s", host + "/src/host/workers/cohere_asr.py", snapshot, "--name", model.served, "--port", port]
+        return model.isCohere || runtime == .mlx
+            ? ["-s", host + "/src/host/workers/mlx_asr.py", snapshot, "--name", model.served, "--port", port]
             : ["-s", "-m", "vllm.entrypoints.cli.main", "serve", model.repo, "--host", "127.0.0.1", "--port", port]
+    }
+
+    /// The fast model on mlx-audio: Qwen3-ASR's own files, its decoder quantized to 4 bits on load.
+    nonisolated static func fastSpeechArguments(snapshot: String, host: String) -> [String] {
+        ["-s", host + "/src/host/workers/mlx_asr.py", snapshot, "--name", "Qwen3-ASR-1.7B-4bit", "--bits", "4",
+         "--port", String(Service.asrFast.port)]
     }
 
     /// The user picked another speech model in the Model tab: its server
@@ -520,7 +533,7 @@ final class HostSupervisor: ObservableObject {
     var canInstallFastModel: Bool {
         switch states[.asrFast] {
         case .notDownloaded, .failed:
-            !SpeechModel.chosen.isCohere && installer == nil && Self.bundledRuntime != nil
+            !SpeechModel.chosen.isCohere && SpeechRuntime.chosen == .vllm && installer == nil && Self.bundledRuntime != nil
                 && Self.isDownloaded(SpeechModel.qwen.repo)
                 && !FileManager.default.fileExists(atPath: Self.fastModel.appending(path: "model.safetensors").path)
         default:

@@ -160,7 +160,11 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
   host's smaller model, sent as `options.speed`, installed here),
   Cohere Transcribe 2 or its Nano (compared in the root README,
   "Choosing a speech model"; switching restarts speech recognition, and
-  with a Cohere model there is no fast model). Text and Translation: the
+  with a Cohere model there is no fast model). **Run speech models with**
+  MLX (the default: `host/workers/mlx_asr.py` on mlx-audio, ready about
+  5 s after launch, its fast model quantized on load with nothing to
+  install) or vLLM (20–35 s to start; its fast model is built once,
+  2.1 GB). Text and Translation: the
   built-in Qwen3 4B or a model Ollama or LM Studio serves on this Mac
   (`LocalServers.swift`). Every stage can also go to another server,
   after the user agrees to what it sends. Below: every downloaded model,
