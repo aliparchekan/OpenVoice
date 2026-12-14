@@ -184,9 +184,21 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
   only from the menu bar dropdown and stop them with the card's Stop button
   or Esc), hold to talk and when to insert, whether Transcribe cleans up, the
   target language, paragraph or bullets for Summary, how long a pause ends a
-  sentence, whether the host is running (with its log), the permissions
-  walkthrough and the app's
-  language.
+  sentence, startup (below), whether the host is running (with its log),
+  the permissions walkthrough and the app's language.
+
+Loading the speech model takes a while (#212), so two Startup settings,
+both off by default, keep the wait out of the way:
+
+- **Open at login**: the app opens when you log in and loads the models in
+  the background, usually before you need them. macOS lists it in System
+  Settings → General → Login Items. Only the app itself can open at login,
+  not `swift run`.
+- **Keep models loaded after quitting**: when you quit, the model servers
+  keep running, and the next launch of the same version uses them instead
+  of loading them again; the host restarts in a few seconds. They hold
+  several GB of memory until you log out. A server still loading when you
+  quit is stopped, as before. Turn the setting off and quit to stop them.
 
 Each session tells the host which app was in front when it started (its
 bundle id, and whether a search field had focus), so the clean-up fits
