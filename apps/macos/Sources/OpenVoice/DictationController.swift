@@ -41,6 +41,14 @@ final class DictationController: ObservableObject {
     /// This Agent session writes the question into the Agent window's box
     /// to review, instead of asking it (AppSettings.agentDraft).
     private var drafting = false
+    /// How this session's sentences join as they are pasted (Transcribe, Translate).
+    private var joiner = SentenceJoiner()
+    /// Pastes the held full stop once no sentence follows soon (#216 review).
+    private var heldMarkTimer: Task<Void, Never>?
+    /// When a joined piece was last pasted (system uptime): a click after it may have moved the cursor.
+    private var pastedAt: TimeInterval = 0
+    /// How long after a sentence its full stop waits for the next one.
+    private static let heldMarkWait: Duration = .milliseconds(1500)
     private let overlay = OverlayWindowController.shared
     private let chat = AgentChat.shared
     private let translations = TranslateLog.shared
@@ -198,6 +206,7 @@ final class DictationController: ObservableObject {
             editTarget = target
         }
         sessionID += 1
+        joiner = SentenceJoiner()
         let id = sessionID
         self.mode = mode
         // An edit of selected text stays one spoken request: a reviewed,
@@ -286,15 +295,17 @@ final class DictationController: ObservableObject {
             break
         case .partial(let text):
             guard status == .listening, !text.isEmpty else { break }
-            if mode == .respond { chat.hear(text) } else { overlay.show(.live(Self.joined(draft, text))) }
+            if mode == .respond { chat.hear(text) } else { overlay.show(.live(Self.joined(draft + joiner.held, text))) }
         case .speechStart:
             timer?.cancel()
+            heldMarkTimer?.cancel()  // the next sentence decides how to join
         case .speechEnd:
             // speech_start stopped the silence timer: start it again.
             if status == .listening { expire(after: Self.silenceTimeout) { $0.stop() } }
             if mode == .respond && !drafting { chat.thinking() }
         case .speechDropped:
             if status == .listening { expire(after: Self.silenceTimeout) { $0.stop() } }
+            waitToPasteHeldMark()
             if mode == .respond { chat.hear("") } else { clearLiveText() }
         case .answerDelta(let text):
             chat.answerDelta(text)
@@ -347,14 +358,15 @@ final class DictationController: ObservableObject {
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { clearLiveText(); break }
             if confirming {
-                draft = Self.joined(draft, text)
+                draft += joiner.next(text)
                 let heard = mode == .translate ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text
                 History.shared.add(heard, mode: mode, translation: mode == .translate ? text : nil)
                 if mode == .translate { translations.add(source: heard, translation: text, language: targetLanguage) }
                 if !overlay.isFlashing, let card = sessionCard { overlay.show(card) }
                 break
             }
-            let pasted = injector.paste(text)
+            let joined = mode == .transcribe || mode == .translate
+            let pasted = injector.paste(joined ? joiner.next(text) : text)
             // In Translate and Summary, what was heard goes first and what was pasted under it.
             let rewritten = mode == .translate || mode == .summarize
             let heard = rewritten ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text
@@ -363,9 +375,18 @@ final class DictationController: ObservableObject {
                                summary: mode == .summarize ? text : nil)
             if mode == .translate { translations.add(source: heard, translation: text, language: targetLanguage) }
             guard pasted else {
+                if joined {  // the sentence as said, not the piece joined to the one before
+                    _ = joiner.finish()  // its full stop went nowhere either
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
                 overlay.flash(.error(tr("No text field to paste into, so it was copied: ", "没有可粘贴的输入框，已复制：") + text),
                               for: 4) { [weak self] in self?.sessionCard }
                 break
+            }
+            if joined {
+                pastedAt = ProcessInfo.processInfo.systemUptime
+                waitToPasteHeldMark()
             }
             // Then back to what the session is doing; `done` hides the card.
             overlay.flash(.result(heard, translation: translation), for: 2) { [weak self] in self?.sessionCard }
@@ -392,7 +413,7 @@ final class DictationController: ObservableObject {
             fail(message)
         case .done:
             if mode == .respond { chat.sessionDidEnd() }
-            let finished = confirming ? draft : ""
+            let finished = confirming ? draft + joiner.held : ""
             end()
             status = .idle
             if !finished.isEmpty {
@@ -421,7 +442,7 @@ final class DictationController: ObservableObject {
     /// The card for what the session is doing now, or nil once it is over.
     private var sessionCard: OverlayContent? {
         switch status {
-        case .listening: confirming && !draft.isEmpty ? .live(draft) : .listening
+        case .listening: confirming && !draft.isEmpty ? .live(draft + joiner.held) : .listening
         case .finishing: .finishing
         default: nil
         }
@@ -451,7 +472,7 @@ final class DictationController: ObservableObject {
     private func fail(_ message: String) {
         log.error("Dictation failed: \(message, privacy: .public)")
         if mode == .respond { chat.sessionDidEnd() }
-        let finished = confirming ? draft : ""
+        let finished = confirming ? draft + joiner.held : ""
         end()
         status = .error(message)
         // What was said before the failure is kept, to insert or copy.
@@ -513,8 +534,8 @@ final class DictationController: ObservableObject {
                       for: 3) { nil }
     }
 
-    /// Sentences of a draft, joined: with a space, except next to Chinese
-    /// or Japanese text, which has none between sentences.
+    /// Live text after a draft's sentences (SentenceJoiner joins the sentences):
+    /// with a space, except next to Chinese or Japanese text.
     nonisolated static func joined(_ draft: String, _ sentence: String) -> String {
         guard let last = draft.unicodeScalars.last, let first = sentence.unicodeScalars.first else { return draft + sentence }
         let unspaced = { (c: Unicode.Scalar) in (0x3000...0x30FF).contains(c.value) || (0x3400...0x9FFF).contains(c.value)
@@ -532,6 +553,8 @@ final class DictationController: ObservableObject {
 
     /// Releases the microphone and the session.
     private func end() {
+        // The last sentence's full stop, however the session ended; a draft took it already.
+        pasteHeldMark()
         HostSupervisor.shared.sessionEnded()
         translations.sessionDidEnd()
         holding = false
@@ -547,6 +570,35 @@ final class DictationController: ObservableObject {
         session = nil
         sessionID += 1
         Task { await HostStatus.shared.refresh() }
+    }
+
+    /// The held full stop goes in `heldMarkWait` after its sentence, unless speech starts again first.
+    private func waitToPasteHeldMark() {
+        heldMarkTimer?.cancel()
+        guard !confirming, !joiner.held.isEmpty else { return }
+        heldMarkTimer = Task { [weak self] in
+            try? await Task.sleep(for: Self.heldMarkWait)
+            guard !Task.isCancelled else { return }
+            self?.pasteHeldMark()
+        }
+    }
+
+    /// Pastes the held full stop where its sentence went, or drops it if a
+    /// click since may have put the cursor somewhere else.
+    private func pasteHeldMark() {
+        heldMarkTimer?.cancel()
+        heldMarkTimer = nil
+        let mark = joiner.finish()
+        guard !confirming, !mark.isEmpty else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let click = [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown]
+            .map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min() ?? .infinity
+        guard !Self.clickedSincePaste(secondsSinceClick: click, secondsSincePaste: now - pastedAt) else { return }
+        if injector.paste(mark) { pastedAt = now }
+    }
+
+    nonisolated static func clickedSincePaste(secondsSinceClick: TimeInterval, secondsSincePaste: TimeInterval) -> Bool {
+        secondsSinceClick < secondsSincePaste
     }
 
     /// Runs `action` after `delay`, unless another expire() or end() comes first.
