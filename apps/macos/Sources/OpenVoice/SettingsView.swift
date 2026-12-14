@@ -99,8 +99,8 @@ struct SettingsView: View {
                     in: Double(AppSettings.endSilenceRange.lowerBound)...Double(AppSettings.endSilenceRange.upperBound),
                     step: 50
                 )
-                Text(tr("How long a pause has to be before the current sentence is considered finished, finalized, and pasted. Shorter feels snappier but risks cutting off slow speakers mid-sentence; longer is more patient but adds latency before pasting. 200–2000 ms (the host's own limit).",
-                        "说话停顿超过这个时长，就认为这句话说完了，立即识别并粘贴。设得短响应更快，但说话慢的人容易被提前截断；设得长更耐心等待，但粘贴会慢一点。范围 200–2000 毫秒（host 本身的限制）。"))
+                Text(tr("How long a pause has to be before the current sentence is considered finished, finalized, and pasted. Shorter feels snappier but risks cutting off slow speakers mid-sentence; longer is more patient but adds latency before pasting. 200–2000 ms (the host's own limit). Agent waits at least 1500 ms, so a pause to think doesn't send half a question.",
+                        "说话停顿超过这个时长，就认为这句话说完了，立即识别并粘贴。设得短响应更快，但说话慢的人容易被提前截断；设得长更耐心等待，但粘贴会慢一点。范围 200–2000 毫秒（host 本身的限制）。Agent 至少等 1500 毫秒，免得想一想的停顿把半个问题发出去。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

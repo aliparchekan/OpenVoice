@@ -73,7 +73,12 @@ pastes nothing. The window keeps this run's exchanges until Clear, and each
 session sends the latest ten answered ones as `options.history`, so a
 question can follow up on an earlier one ("shorter", "now in Chinese").
 Clear during a session makes the host forget too. One question at a
-time: wait for an answer before asking the next. An action that needs your
+time: wait for an answer before asking the next. Agent waits for a pause
+of at least 1.5 seconds before it answers (more if Settings → Pause
+Detection is set higher), so a pause to think doesn't send half a
+question. It stops listening 30 seconds after an answer is complete if
+you ask nothing more; the time the answer takes to write doesn't count.
+The window then says it isn't listening: tap Left Control to go on. An action that needs your
 OK (MCP tools, when the host has them) shows in the window: say yes or no,
 or click Allow or Decline.
 

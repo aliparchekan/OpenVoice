@@ -25,14 +25,28 @@ final class DictationController: ObservableObject {
     /// The running (or last) session's mode.
     @Published private(set) var mode: DictationMode = .transcribe
 
-    /// A session with no speech for this long stops by itself.
-    private static let silenceTimeout: Duration = .seconds(8)
+    /// A session with no speech for this long stops by itself. Agent counts
+    /// from the end of the answer, not of the question, so writing and
+    /// reading it don't use up the time, and waits longer: a conversation
+    /// has longer gaps than dictation.
+    nonisolated static func silenceTimeout(for mode: DictationMode) -> Duration {
+        mode == .respond ? .seconds(30) : .seconds(8)
+    }
+    /// How long a pause ends an utterance. In Agent each one is a question
+    /// answered at once, so a pause to think would send half of it: it waits
+    /// at least 1.5 s (a late answer costs less than a wrong one).
+    nonisolated static func endSilenceMs(for mode: DictationMode, setting: Int) -> Int {
+        mode == .respond ? max(setting, 1500) : setting
+    }
     /// Summary stops listening just under the host's audio limit: past it the host would split the recording and
     /// send a summary per part. shortcut: the host's default max_audio_seconds (600); read /v1/capabilities when
     /// the app can talk to a host set lower.
     private static let summaryLimit: Duration = .seconds(595)
     /// After stop, how long to wait for the host's `done` before giving up.
     nonisolated private static let finishTimeout: Duration = .seconds(30)
+    /// Between speech_start and speech_end: an Agent answer finishing then
+    /// doesn't start the silence timer under the next question.
+    private var speaking = false
     /// When this session started listening: Summary's wait after stop grows with the recording.
     private var listeningSince: ContinuousClock.Instant?
 
@@ -198,7 +212,7 @@ final class DictationController: ObservableObject {
         self.mode = mode
         let session = HostListenSession(hostBaseURL: AppSettings.hostURL, mode: mode,
                                         outputLanguage: mode == .translate ? settings.targetLanguage : nil,
-                                        endSilenceMs: settings.endSilenceMs,
+                                        endSilenceMs: Self.endSilenceMs(for: mode, setting: settings.endSilenceMs),
                                         dictionary: Vocabulary.shared.terms,
                                         replacements: Vocabulary.shared.replacements, speed: speed.rawValue,
                                         cleanUp: settings.cleanUp,
@@ -237,7 +251,8 @@ final class DictationController: ObservableObject {
             overlay.show(.listening)
         }
         // Held: it stops when the key is let go, however long the silence.
-        if !pushToTalk { expire(after: Self.silenceTimeout) { $0.stop() } }
+        speaking = false
+        if !pushToTalk { armSilenceTimer() }
         listeningSince = .now
         if mode == .summarize {
             summaryTimer = Task { [weak self] in
@@ -281,13 +296,16 @@ final class DictationController: ObservableObject {
             guard status == .listening, !text.isEmpty else { break }
             if mode == .respond { chat.hear(text) } else { overlay.show(.live(Self.joined(draft, text))) }
         case .speechStart:
+            speaking = true
             timer?.cancel()
         case .speechEnd:
-            // speech_start stopped the silence timer: start it again.
-            if status == .listening { expire(after: Self.silenceTimeout) { $0.stop() } }
-            if mode == .respond { chat.thinking() }
+            // speech_start stopped the silence timer: start it again. Agent's
+            // starts once the answer is complete (transcript or failure).
+            speaking = false
+            if mode == .respond { chat.thinking() } else { armSilenceTimer() }
         case .speechDropped:
-            if status == .listening { expire(after: Self.silenceTimeout) { $0.stop() } }
+            speaking = false
+            armSilenceTimer()
             if mode == .respond { chat.hear("") } else { clearLiveText() }
         case .answerDelta(let text):
             chat.answerDelta(text)
@@ -299,8 +317,9 @@ final class DictationController: ObservableObject {
             if status == .listening { timer?.cancel() } else { waitForFinish(extra: .seconds(timeoutSeconds)) }
         case .confirmAnswered:
             chat.actionSettled()
-            if status == .listening { expire(after: Self.silenceTimeout) { $0.stop() } } else { waitForFinish() }
+            if status == .listening { armSilenceTimer() } else { waitForFinish() }
         case .transcript(let text, let raw, let notes) where mode == .respond:
+            armSilenceTimer()
             // Shown in the Agent window, never pasted: an answer landing in
             // whatever field has focus would be a surprise.
             let question = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -361,6 +380,7 @@ final class DictationController: ObservableObject {
         case .sentenceFailed(let message, let retry):
             log.error("A sentence failed: \(message, privacy: .public)")
             if mode == .respond {
+                armSilenceTimer()
                 if chat.liveQuestion.isEmpty {
                     chat.dropDraft()
                 } else {
@@ -536,6 +556,12 @@ final class DictationController: ObservableObject {
         session = nil
         sessionID += 1
         Task { await HostStatus.shared.refresh() }
+    }
+
+    /// While listening, stops the session after `silenceTimeout` unless speech starts first.
+    private func armSilenceTimer() {
+        guard status == .listening, !speaking else { return }
+        expire(after: Self.silenceTimeout(for: mode)) { $0.stop() }
     }
 
     /// Runs `action` after `delay`, unless another expire() or end() comes first.
