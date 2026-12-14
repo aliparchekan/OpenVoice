@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Combine
 import Foundation
 import os
@@ -55,6 +56,13 @@ final class DictationController: ObservableObject {
     /// This Agent session writes the question into the Agent window's box
     /// to review, instead of asking it (AppSettings.agentDraft).
     private var drafting = false
+    /// How this session's sentences join as they are pasted (Transcribe, Translate).
+    private var joiner = SentenceJoiner()
+    /// The app the last joined piece was pasted into, and whether a key or click went to another app
+    /// since: then the cursor may have moved, and the next sentence starts afresh.
+    private var pastedInto: pid_t?
+    private var inputSincePaste = false
+    private var inputMonitor: Any?
     private let overlay = OverlayWindowController.shared
     private let chat = AgentChat.shared
     private let translations = TranslateLog.shared
@@ -218,6 +226,7 @@ final class DictationController: ObservableObject {
             editTarget = target
         }
         sessionID += 1
+        joiner = SentenceJoiner()
         let id = sessionID
         self.mode = mode
         // An edit of selected text stays one spoken request: a reviewed,
@@ -307,7 +316,8 @@ final class DictationController: ObservableObject {
             break
         case .partial(let text):
             guard status == .listening, !text.isEmpty else { break }
-            if mode == .respond { chat.hear(text) } else { overlay.show(.live(Self.joined(draft, text))) }
+            // The held mark belongs to the draft; pasted as they come, it went with the sentence before.
+            if mode == .respond { chat.hear(text) } else { overlay.show(.live(Self.joined(confirming ? draft + joiner.held : draft, text))) }
         case .speechStart:
             speaking = true
             timer?.cancel()
@@ -375,7 +385,7 @@ final class DictationController: ObservableObject {
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { clearLiveText(); break }
             if confirming {
-                draft = Self.joined(draft, text)
+                draft += joiner.next(text)
                 let heard = mode == .translate ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text
                 History.shared.add(heard, mode: mode, translation: mode == .translate ? text : nil,
                                    raw: raw, source: historySource)
@@ -383,7 +393,12 @@ final class DictationController: ObservableObject {
                 if !overlay.isFlashing, let card = sessionCard { overlay.show(card) }
                 break
             }
-            let pasted = injector.paste(text)
+            let joined = mode == .transcribe || mode == .translate
+            let cursorStayed = Self.cursorStayed(pastedInto: pastedInto, frontApp: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                                 inputSincePaste: inputSincePaste)
+            let piece = joined ? Self.nextPiece(text, joiner: &joiner, cursorStayed: cursorStayed) : (delete: 0, text: text)
+            // With nowhere to paste, the sentence as said is copied, not the piece joined to the one before.
+            let pasted = injector.paste(piece.text, deleting: piece.delete, fallback: text)
             // In Translate and Summary, what was heard goes first and what was pasted under it.
             let rewritten = mode == .translate || mode == .summarize
             let heard = rewritten ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text
@@ -392,9 +407,15 @@ final class DictationController: ObservableObject {
                                summary: mode == .summarize ? text : nil, raw: raw, source: historySource)
             if mode == .translate { translations.add(source: heard, translation: text, language: targetLanguage) }
             guard pasted else {
+                if joined { _ = joiner.finish() }  // nothing to carry on: the next sentence starts afresh
                 overlay.flash(.error(tr("No text field to paste into, so it was copied: ", "没有可粘贴的输入框，已复制：") + text),
                               for: 4) { [weak self] in self?.sessionCard }
                 break
+            }
+            if joined {
+                pastedInto = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                inputSincePaste = false
+                watchInput()
             }
             // Then back to what the session is doing; `done` hides the card.
             overlay.flash(.result(heard, translation: translation), for: 2) { [weak self] in self?.sessionCard }
@@ -422,7 +443,7 @@ final class DictationController: ObservableObject {
             fail(message)
         case .done:
             if mode == .respond { chat.sessionDidEnd() }
-            let finished = confirming ? draft : ""
+            let finished = confirming ? draft + joiner.held : ""
             end()
             status = .idle
             if !finished.isEmpty {
@@ -451,7 +472,7 @@ final class DictationController: ObservableObject {
     /// The card for what the session is doing now, or nil once it is over.
     private var sessionCard: OverlayContent? {
         switch status {
-        case .listening: confirming && !draft.isEmpty ? .live(draft) : .listening
+        case .listening: confirming && !draft.isEmpty ? .live(draft + joiner.held) : .listening
         case .finishing: .finishing
         default: nil
         }
@@ -481,7 +502,7 @@ final class DictationController: ObservableObject {
     private func fail(_ message: String) {
         log.error("Dictation failed: \(message, privacy: .public)")
         if mode == .respond { chat.sessionDidEnd() }
-        let finished = confirming ? draft : ""
+        let finished = confirming ? draft + joiner.held : ""
         end()
         status = .error(message)
         // What was said before the failure is kept, to insert or copy.
@@ -543,8 +564,8 @@ final class DictationController: ObservableObject {
                       for: 3) { nil }
     }
 
-    /// Sentences of a draft, joined: with a space, except next to Chinese
-    /// or Japanese text, which has none between sentences.
+    /// Live text after a draft's sentences (SentenceJoiner joins the sentences):
+    /// with a space, except next to Chinese or Japanese text.
     nonisolated static func joined(_ draft: String, _ sentence: String) -> String {
         guard let last = draft.unicodeScalars.last, let first = sentence.unicodeScalars.first else { return draft + sentence }
         let unspaced = { (c: Unicode.Scalar) in (0x3000...0x30FF).contains(c.value) || (0x3400...0x9FFF).contains(c.value)
@@ -562,6 +583,8 @@ final class DictationController: ObservableObject {
 
     /// Releases the microphone and the session.
     private func end() {
+        inputMonitor.map(NSEvent.removeMonitor)
+        inputMonitor = nil
         HostSupervisor.shared.sessionEnded()
         translations.sessionDidEnd()
         holding = false
@@ -598,6 +621,38 @@ final class DictationController: ObservableObject {
     private func armSilenceTimer(after cue: SilenceCue) {
         guard status == .listening, !speaking, let delay = Self.silenceDelay(after: cue, mode: mode) else { return }
         expire(after: delay) { $0.stop() }
+    }
+
+    /// Notes a key or click that goes to another app. A global monitor sees no input to OpenVoice's own
+    /// windows (the card's Stop button) and no system hotkey; our own ⌘V carries our process ID.
+    private func watchInput() {
+        guard inputMonitor == nil else { return }
+        let mine = Int64(getpid())
+        inputMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) {
+            [weak self] event in
+            guard Self.movesCursor(event.type, keyCode: event.type == .keyDown ? event.keyCode : nil,
+                                   fromUs: event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) == mine)
+            else { return }
+            MainActor.assumeIsolated { self?.inputSincePaste = true }
+        }
+    }
+
+    /// Whether the cursor is still where the last piece went: the same app in front, and no key or click
+    /// sent to one since. Only then is the last full stop deleted for a comma.
+    nonisolated static func cursorStayed(pastedInto: pid_t?, frontApp: pid_t?, inputSincePaste: Bool) -> Bool {
+        pastedInto != nil && pastedInto == frontApp && !inputSincePaste
+    }
+
+    /// Whether a key or click may have moved the cursor: not our own ⌘V, and not Esc, which stops the session.
+    nonisolated static func movesCursor(_ type: NSEvent.EventType, keyCode: UInt16?, fromUs: Bool) -> Bool {
+        !fromUs && keyCode != UInt16(kVK_Escape)
+    }
+
+    /// The next sentence as pasted: joined to the one before only if the cursor stayed where that one went;
+    /// otherwise it starts afresh, and the old full stop, spacing and capitals stay as they are.
+    nonisolated static func nextPiece(_ text: String, joiner: inout SentenceJoiner, cursorStayed: Bool) -> (delete: Int, text: String) {
+        if !cursorStayed { joiner = SentenceJoiner() }
+        return joiner.nextPasted(text)
     }
 
     /// Runs `action` after `delay`, unless another expire() or end() comes first.

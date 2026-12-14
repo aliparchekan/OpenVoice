@@ -25,6 +25,19 @@ seconds without speech. A card near the bottom of the screen shows what
 it hears and what it pasted; the menu bar icon and its menu show the
 state and any error.
 
+Sentences are joined as they are pasted (`SentenceJoiner.swift`). The
+recognizer writes every pause as the end of a sentence. Each sentence is
+pasted with its full stop at once; if the next one carries on ("and",
+"but", "然后", "但是"), that full stop is deleted and a comma pasted
+instead, unless the next sentence is a question. Otherwise the full stop
+stays, with a space between English sentences. If the cursor may have
+moved, another app is in front or a key or a click went to another app
+(not OpenVoice's own card, and not Esc), nothing is deleted and the next
+sentence starts afresh, as if it were the first.
+A draft (Insert: After I confirm, below) is joined the same way.
+Say "new line" or "new paragraph" (换行, 另起一段) on its own for a line
+or paragraph break.
+
 While a model is still loading, up to a minute after launch, the menu bar
 icon is an hourglass and the menu says so. A hotkey then doesn't start
 listening: the card says which model is loading, or isn't downloaded, or

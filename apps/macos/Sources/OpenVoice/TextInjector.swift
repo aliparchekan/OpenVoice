@@ -21,9 +21,10 @@ final class TextInjector {
     private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
     /// Pastes `text` at the cursor and returns true. When there is nowhere to
-    /// paste (see `pastes(into:focusedRole:)`), leaves it on the clipboard
-    /// instead, for the user to paste, and returns false.
-    func paste(_ text: String) -> Bool {
+    /// paste (see `pastes(into:focusedRole:)`), leaves `fallback` (or `text`)
+    /// on the clipboard instead, for the user to paste, and returns false.
+    /// `deleting` characters before the cursor are deleted first (Delete key).
+    func paste(_ text: String, deleting: Int = 0, fallback: String? = nil) -> Bool {
         if !AXIsProcessTrusted() {
             log.warning("Not trusted for Accessibility: macOS will drop the ⌘V")
         }
@@ -34,8 +35,7 @@ final class TextInjector {
             restore = nil
             pastedChangeCount = nil
             saved = []
-            pasteboard.prepareForNewContents(with: .currentHostOnly)
-            pasteboard.setString(text, forType: .string)
+            Self.copyInstead(fallback ?? text, to: pasteboard)
             return false
         }
         // A sentence pasted before the last one's restore finds our own text
@@ -49,7 +49,8 @@ final class TextInjector {
         pasteboard.setData(Data(), forType: Self.transient)
         let ours = pasteboard.changeCount
         pastedChangeCount = ours
-        postCommandV()
+        for _ in 0..<deleting { post(CGKeyCode(kVK_Delete)) }
+        post(CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
 
         // Restore after the target app has read the clipboard, unless
         // something else was copied in the meantime.
@@ -68,6 +69,12 @@ final class TextInjector {
             }
         }
         return true
+    }
+
+    /// Leaves `text` on the clipboard for the user to paste, kept on this Mac (no Universal Clipboard).
+    static func copyInstead(_ text: String, to pasteboard: NSPasteboard) {
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
+        pasteboard.setString(text, forType: .string)
     }
 
     /// Everything the pasteboard holds, ready to be written back: every
@@ -128,12 +135,11 @@ final class TextInjector {
         return value as? String
     }
 
-    private func postCommandV() {
+    private func post(_ key: CGKeyCode, flags: CGEventFlags = []) {
         let source = CGEventSource(stateID: .combinedSessionState)
-        let v = CGKeyCode(kVK_ANSI_V)
         for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: v, keyDown: down)
-            event?.flags = .maskCommand
+            let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
+            event?.flags = flags
             event?.post(tap: .cghidEventTap)
         }
     }
