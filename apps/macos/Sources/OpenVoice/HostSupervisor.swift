@@ -4,7 +4,8 @@ import Darwin
 /// Runs what the app carries (scripts/bundle-host.sh, bundle-runtime.sh):
 /// the host on `AppSettings.hostURL` and the model servers it uses, as
 /// host/workers/start_local.sh starts them. Each is started at launch,
-/// started again if it exits, and stopped when the app quits; one already
+/// started again if it exits, and stopped when the app quits (the model
+/// servers stay with Keep models loaded after quitting: KeptModels); one already
 /// answering on its port, such as one started by hand, is used instead, the
 /// host only once it shows it is an OpenVoice host.
 @MainActor
@@ -131,6 +132,10 @@ final class HostSupervisor: ObservableObject {
     private var installer: Process?
     private var downloaders: [Service: Process] = [:]
     private var exits: [Service: [Date]] = [:]
+    /// Model servers a previous launch left running (KeptModels), used as if started now.
+    private var adopted: [Service: pid_t] = [:]
+    /// What the last quit kept, until each is adopted at launch.
+    private var kept: [Service: pid_t] = [:]
     /// What the running host was started with from NotesAndTools: its
     /// environment, and the MCP servers file it read.
     private var hostSettings: NotesAndTools.HostFiles?
@@ -157,7 +162,12 @@ final class HostSupervisor: ObservableObject {
     /// looks for one already running.
     func start() {
         guard processes.isEmpty else { return }
-        Self.stopLeftovers()
+        let last = AppSettings.shared.keepModelsLoaded ? KeptModels.load() : nil
+        KeptModels.remove()
+        kept = Dictionary(uniqueKeysWithValues: (last?.servers ?? [:]).compactMap { name, pid in
+            Service(rawValue: name).map { ($0, pid) }
+        })
+        Self.stopLeftovers(sparing: Set(kept.values))
         exits = [:]
         for service in Service.allCases { Task { await start(service) } }
     }
@@ -166,11 +176,21 @@ final class HostSupervisor: ObservableObject {
     /// processes, a download). It runs as the app quits, so it doesn't wait:
     /// every process on the app's Python is asked to stop, and a small shell
     /// that outlives the app kills what still runs 2 s later. The next launch
-    /// clears anything left (stopLeftovers).
+    /// clears anything left (stopLeftovers). With Keep models loaded after
+    /// quitting, the model servers stay, and the next launch uses them.
     func stop() {
+        var keep: [Service: pid_t] = [:]
+        if AppSettings.shared.keepModelsLoaded {
+            for service in [Service.asr, .asrFast, .llm, .embed] where states[service] == .running {  // one still loading isn't kept
+                if let pid = processes[service]?.processIdentifier ?? adopted[service] { keep[service] = pid }
+            }
+            let servers = Dictionary(uniqueKeysWithValues: keep.map { ($0.key.rawValue, $0.value) })
+            try? KeptModels(version: KeptModels.appVersion, servers: servers).save()
+        }
         processes = [:]
         downloaders = [:]
-        let pids = Self.ourPythons()
+        adopted = [:]
+        let pids = KeptModels.leftovers(ours: Self.ourPythons(), kept: Set(keep.values), parent: KeptModels.parent(of:))
         pids.forEach { kill($0, SIGTERM) }
         if !pids.isEmpty {
             let killer = Process()
@@ -251,9 +271,18 @@ final class HostSupervisor: ObservableObject {
     private func start(_ service: Service) async {
         guard processes[service] == nil else { return }
         states[service] = .starting
-        switch await Self.probe(service) {
+        let found = await Self.probe(service)
+        // Kept by the last quit but not answering: stopped, and started anew.
+        if found != .ours, let pid = kept.removeValue(forKey: service) { await Self.end(pid) }
+        switch found {
         case .ours:
-            states[service] = .external
+            if let pid = kept.removeValue(forKey: service), kill(pid, 0) == 0 {
+                adopted[service] = pid  // left running by the last quit: ours, so it restarts and stops like one
+                states[service] = .running
+                watch(service, pid)
+            } else {
+                states[service] = .external
+            }
             await HostStatus.shared.refresh()
             return
         case .other:
@@ -300,6 +329,30 @@ final class HostSupervisor: ObservableObject {
         if processes[service] === process {
             states[service] = .failed(tr("It didn't answer in time.", "没有及时响应。"))
         }
+    }
+
+    /// An adopted server isn't the app's child, so nothing reports its exit:
+    /// looks every 2 s, and starts it again as `exited` does.
+    private func watch(_ service: Service, _ pid: pid_t) {
+        Task {
+            while adopted[service] == pid {
+                try? await Task.sleep(for: .seconds(2))
+                guard adopted[service] == pid else { return }
+                if kill(pid, 0) != 0 {
+                    adopted[service] = nil
+                    states[service] = .off
+                    await start(service)
+                    return
+                }
+            }
+        }
+    }
+
+    /// Asks `pid` to stop, and kills it if it still runs after 5 s.
+    private static func end(_ pid: pid_t) async {
+        kill(pid, SIGTERM)
+        for _ in 0..<50 where kill(pid, 0) == 0 { try? await Task.sleep(for: .milliseconds(100)) }
+        if kill(pid, 0) == 0 { kill(pid, SIGKILL) }
     }
 
     private func exited(_ service: Service, _ exited: Process) {
@@ -351,7 +404,7 @@ final class HostSupervisor: ObservableObject {
         cancelDownload(.asr)
         Task {
             for service in [Service.asr, .asrFast] {
-                if processes[service] != nil {
+                if processes[service] != nil || adopted[service] != nil {
                     await restart(service)
                 } else if states[service] != .external, states[service] != .installing {
                     await start(service)
@@ -392,7 +445,7 @@ final class HostSupervisor: ObservableObject {
 
     private func applyNotesModel() {
         if NotesAndTools.shared.notesActive {
-            if processes[.embed] == nil, ![.starting, .downloading, .external].contains(states[.embed]) {
+            if processes[.embed] == nil, adopted[.embed] == nil, ![.starting, .downloading, .external].contains(states[.embed]) {
                 Task { await start(.embed) }
             }
         } else {
@@ -402,6 +455,12 @@ final class HostSupervisor: ObservableObject {
 
     /// Stops `service` and starts it again, with its settings read anew.
     private func restart(_ service: Service) async {
+        if let pid = adopted.removeValue(forKey: service) {
+            states[service] = .starting
+            await Self.end(pid)
+            exits[service] = []
+            return await start(service)
+        }
         guard let process = processes.removeValue(forKey: service) else { return }
         states[service] = .starting
         process.terminate()
@@ -416,6 +475,7 @@ final class HostSupervisor: ObservableObject {
     private func stopService(_ service: Service) {
         cancelDownload(service)
         if let process = processes.removeValue(forKey: service) { process.terminate() }
+        if let pid = adopted.removeValue(forKey: service) { kill(pid, SIGTERM) }
         if states[service] != .external { states[service] = .off }
     }
 
@@ -734,9 +794,10 @@ final class HostSupervisor: ObservableObject {
     }
 
     /// Stops every process running this app's Python: what outlived an app
-    /// that crashed or was killed. At launch, before anything starts.
-    private static func stopLeftovers() {
-        let ours = ourPythons()
+    /// that crashed or was killed. At launch, before anything starts; the
+    /// model servers the last quit kept, and their engine processes, stay.
+    private static func stopLeftovers(sparing kept: Set<pid_t>) {
+        let ours = KeptModels.leftovers(ours: ourPythons(), kept: kept, parent: KeptModels.parent(of:))
         guard !ours.isEmpty else { return }
         ours.forEach { kill($0, SIGTERM) }
         usleep(1_000_000)

@@ -125,6 +125,17 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(useHotkeys, forKey: Keys.useHotkeys) }
     }
 
+    /// Whether the model servers keep running after the app quits, so the
+    /// next launch uses them instead of loading them again (#212). Off by
+    /// default: they hold several GB of memory until logout.
+    @Published var keepModelsLoaded: Bool {
+        didSet { UserDefaults.standard.set(keepModelsLoaded, forKey: Keys.keepModelsLoaded) }
+    }
+
+    nonisolated static func keepModelsLoaded(in defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: Keys.keepModelsLoaded)
+    }
+
     /// Whether Transcribe pastes what was said cleaned up (fillers,
     /// stutters and self-corrections removed) or word for word. On by
     /// default: clean-up is what Listen promises.
@@ -175,6 +186,7 @@ final class AppSettings: ObservableObject {
         static let speechSpeed = "speechSpeed"
         static let cleanUp = "cleanUp"
         static let useHotkeys = "useHotkeys"
+        static let keepModelsLoaded = "keepModelsLoaded"
         static let holdToTalk = "holdToTalk"
         static let insertMode = "insertMode"
     }
@@ -201,6 +213,7 @@ final class AppSettings: ObservableObject {
         keepHistory = defaults.bool(forKey: Keys.keepHistory)
         cleanUp = defaults.object(forKey: Keys.cleanUp) as? Bool ?? true
         useHotkeys = defaults.object(forKey: Keys.useHotkeys) as? Bool ?? true
+        keepModelsLoaded = Self.keepModelsLoaded(in: defaults)
         holdToTalk = defaults.bool(forKey: Keys.holdToTalk)
         insertMode = InsertMode(rawValue: defaults.string(forKey: Keys.insertMode) ?? "") ?? .asYouSpeak
         speechSpeed = SpeechSpeed(rawValue: defaults.string(forKey: Keys.speechSpeed) ?? "") ?? .accurate
