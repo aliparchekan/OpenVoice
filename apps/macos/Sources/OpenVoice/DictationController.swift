@@ -38,6 +38,8 @@ final class DictationController: ObservableObject {
 
     private let log = Logger(subsystem: "dev.openvoice.app", category: "dictation")
     private let injector = TextInjector()
+    /// How this session's sentences join as they are pasted (Transcribe, Translate).
+    private var joiner = SentenceJoiner()
     private let overlay = OverlayWindowController.shared
     private let chat = AgentChat.shared
     private let translations = TranslateLog.shared
@@ -151,6 +153,7 @@ final class DictationController: ObservableObject {
             editTarget = target
         }
         sessionID += 1
+        joiner = SentenceJoiner()
         let id = sessionID
         self.mode = mode
         let session = HostListenSession(hostBaseURL: AppSettings.hostURL, mode: mode,
@@ -286,7 +289,8 @@ final class DictationController: ObservableObject {
         case .transcript(let text, let raw, _):
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { clearLiveText(); break }
-            let pasted = injector.paste(text)
+            let joined = mode == .transcribe || mode == .translate
+            let pasted = injector.paste(joined ? joiner.next(text) : text)
             // In Translate and Summary, what was heard goes first and what was pasted under it.
             let rewritten = mode == .translate || mode == .summarize
             let heard = rewritten ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text
@@ -295,6 +299,10 @@ final class DictationController: ObservableObject {
                                summary: mode == .summarize ? text : nil)
             if mode == .translate { translations.add(source: heard, translation: text, language: targetLanguage) }
             guard pasted else {
+                if joined {  // the sentence as said, not the piece joined to the one before
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
                 overlay.flash(.error(tr("No text field to paste into, so it was copied: ", "没有可粘贴的输入框，已复制：") + text),
                               for: 4) { [weak self] in self?.sessionCard }
                 break
@@ -393,6 +401,8 @@ final class DictationController: ObservableObject {
 
     /// Releases the microphone and the session.
     private func end() {
+        let tail = joiner.finish()  // the last sentence's full stop, however the session ended
+        if !tail.isEmpty { _ = injector.paste(tail) }
         HostSupervisor.shared.sessionEnded()
         translations.sessionDidEnd()
         timer?.cancel()

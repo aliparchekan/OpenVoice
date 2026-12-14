@@ -1,0 +1,50 @@
+import Testing
+@testable import OpenVoice
+
+/// What is pasted, piece by piece, for sentences recognized one at a time.
+private func pasted(_ sentences: [String]) -> [String] {
+    var joiner = SentenceJoiner()
+    return sentences.map { joiner.next($0) } + [joiner.finish()]
+}
+
+@Suite struct SentenceJoinerTests {
+    @Test func sentencesAreSpacedAndEachFullStopWaitsForTheNext() {
+        // Qwen3-ASR's output for two sentences said with a pause between them.
+        #expect(pasted(["The meeting moves to Thursday.", "Please tell the whole team."])
+                == ["The meeting moves to Thursday", ". Please tell the whole team", "."])
+        #expect(pasted(["Is it ready?", "Send it."]) == ["Is it ready?", " Send it", "."])
+    }
+
+    @Test func aPauseInTheMiddleOfASentenceBecomesAComma() {
+        #expect(pasted(["I went to the store.", "And bought milk and eggs."])
+                == ["I went to the store", ", and bought milk and eggs", "."])
+        #expect(pasted(["我去了商店。", "然后买了一些牛奶。"]) == ["我去了商店", "，然后买了一些牛奶", "。"])
+        // Only after a full stop: a question stays a question.
+        #expect(pasted(["Is it ready?", "And who sent it?"]) == ["Is it ready?", " And who sent it?", ""])
+        // "I" stays a capital.
+        #expect(pasted(["We can go.", "But I need an hour."]) == ["We can go", ", but I need an hour", "."])
+    }
+
+    @Test func chineseSentencesAreNotSpaced() {
+        #expect(pasted(["会议改到周四。", "请告诉大家。"]) == ["会议改到周四", "。请告诉大家", "。"])
+        #expect(pasted(["会议改到周四。", "Please tell the team."]) == ["会议改到周四", "。Please tell the team", "."])
+    }
+
+    @Test func spokenBreaksBecomeLineAndParagraphBreaks() {
+        #expect(pasted(["Thanks for the update.", "New paragraph.", "I'll review it tomorrow."])
+                == ["Thanks for the update", ".\n\n", "I'll review it tomorrow", "."])
+        #expect(pasted(["I'm done for today. New line. See you tomorrow."])
+                == ["I'm done for today.\nSee you tomorrow", "."])
+        #expect(pasted(["First point.", "Next line.", "And the second."])
+                == ["First point", ".\n", "And the second", "."])
+        #expect(pasted(["第一点。", "换行。", "第二点。"]) == ["第一点", "。\n", "第二点", "。"])
+        #expect(pasted(["结束了。另起一段。明天见。"]) == ["结束了。\n\n明天见", "。"])
+        // A break said first has nothing before it to end.
+        #expect(pasted(["New line.", "Hello."]) == ["\n", "Hello", "."])
+    }
+
+    @Test func aPhraseThatOnlyContainsTheWordsIsLeftAlone() {
+        #expect(pasted(["We launched a new line of shoes."]) == ["We launched a new line of shoes", "."])
+        #expect(pasted(["Wait..."]) == ["Wait...", ""])
+    }
+}
