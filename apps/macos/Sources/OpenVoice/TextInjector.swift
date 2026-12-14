@@ -21,9 +21,9 @@ final class TextInjector {
     private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
     /// Pastes `text` at the cursor and returns true. When there is nowhere to
-    /// paste (see `pastes(into:focusedRole:)`), leaves it on the clipboard
-    /// instead, for the user to paste, and returns false.
-    func paste(_ text: String) -> Bool {
+    /// paste (see `pastes(into:focusedRole:)`), leaves `fallback` (or `text`)
+    /// on the clipboard instead, for the user to paste, and returns false.
+    func paste(_ text: String, fallback: String? = nil) -> Bool {
         if !AXIsProcessTrusted() {
             log.warning("Not trusted for Accessibility: macOS will drop the ⌘V")
         }
@@ -34,8 +34,7 @@ final class TextInjector {
             restore = nil
             pastedChangeCount = nil
             saved = []
-            pasteboard.prepareForNewContents(with: .currentHostOnly)
-            pasteboard.setString(text, forType: .string)
+            Self.copyInstead(fallback ?? text, to: pasteboard)
             return false
         }
         // A sentence pasted before the last one's restore finds our own text
@@ -68,6 +67,12 @@ final class TextInjector {
             }
         }
         return true
+    }
+
+    /// Leaves `text` on the clipboard for the user to paste, kept on this Mac (no Universal Clipboard).
+    static func copyInstead(_ text: String, to pasteboard: NSPasteboard) {
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
+        pasteboard.setString(text, forType: .string)
     }
 
     /// Everything the pasteboard holds, ready to be written back: every
