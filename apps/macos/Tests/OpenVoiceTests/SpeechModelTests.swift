@@ -18,12 +18,28 @@ struct SpeechModelTests {
         #expect(HostSupervisor.hostEnvironment(speech: .cohere, endpoints: [:])["OPENVOICE_ASR_MODEL"] == "cohere-transcribe-2.0")
     }
 
-    @Test func aCohereModelRunsOnTheWorkerAndQwenOnVLLM() {
-        let cohere = HostSupervisor.speechArguments(.cohereNano, snapshot: "/cache/nano", host: "/app/host")
-        #expect(cohere == ["-s", "/app/host/src/host/workers/cohere_asr.py", "/cache/nano",
+    @Test func speechRunsOnMLXUnlessTheUserChoosesVLLMForQwen() {
+        let cohere = HostSupervisor.speechArguments(.cohereNano, snapshot: "/cache/nano", host: "/app/host", runtime: .vllm)
+        #expect(cohere == ["-s", "/app/host/src/host/workers/mlx_asr.py", "/cache/nano",
                            "--name", "cohere-transcribe-2.0-nano", "--port", "8100"])
-        let qwen = HostSupervisor.speechArguments(.qwen, snapshot: "/cache/qwen", host: "/app/host")
-        #expect(qwen == ["-s", "-m", "vllm.entrypoints.cli.main", "serve", "Qwen/Qwen3-ASR-1.7B",
+        let qwen = HostSupervisor.speechArguments(.qwen, snapshot: "/cache/qwen", host: "/app/host", runtime: .mlx)
+        #expect(qwen == ["-s", "/app/host/src/host/workers/mlx_asr.py", "/cache/qwen",
+                         "--name", "Qwen/Qwen3-ASR-1.7B", "--port", "8100"])
+        let vllm = HostSupervisor.speechArguments(.qwen, snapshot: "/cache/qwen", host: "/app/host", runtime: .vllm)
+        #expect(vllm == ["-s", "-m", "vllm.entrypoints.cli.main", "serve", "Qwen/Qwen3-ASR-1.7B",
                          "--host", "127.0.0.1", "--port", "8100"])
+        // The fast model: the same files, quantized on load, under the name the host asks for.
+        #expect(HostSupervisor.fastSpeechArguments(snapshot: "/cache/qwen", host: "/app/host")
+                == ["-s", "/app/host/src/host/workers/mlx_asr.py", "/cache/qwen", "--name", "Qwen3-ASR-1.7B-4bit",
+                    "--bits", "4", "--port", "8103"])
+    }
+
+    @Test func mlxIsTheDefault() {
+        let saved = UserDefaults.standard.string(forKey: SpeechRuntime.defaultsKey)
+        defer { UserDefaults.standard.set(saved, forKey: SpeechRuntime.defaultsKey) }
+        UserDefaults.standard.removeObject(forKey: SpeechRuntime.defaultsKey)
+        #expect(SpeechRuntime.chosen == .mlx)
+        UserDefaults.standard.set("vllm", forKey: SpeechRuntime.defaultsKey)
+        #expect(SpeechRuntime.chosen == .vllm)
     }
 }

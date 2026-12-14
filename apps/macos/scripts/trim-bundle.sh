@@ -42,7 +42,7 @@ runtime)
     PYTHON="$(cd "$(dirname "$PYTHON")" && pwd)/$(basename "$PYTHON")"
     [ -x "$PYTHON" ] || { echo "error: no Python at $PYTHON" >&2; exit 1; }
     cd "$DIR"
-    # Installed as dependencies, never imported by the servers. (mlx_audio stays: the Cohere speech worker uses it.)
+    # Installed as dependencies, never imported by the servers. (mlx_audio stays: the speech worker, mlx_asr.py, uses it.)
     rm -rf sklearn scikit_learn-*.dist-info anthropic anthropic-*.dist-info \
         pyarrow pyarrow-*.dist-info pandas pandas-*.dist-info datasets datasets-*.dist-info \
         narwhals narwhals-*.dist-info sentry_sdk sentry_sdk-*.dist-info bin \
@@ -52,7 +52,7 @@ runtime)
     rm -rf vllm/vllm-rs mistral_common/data
     # numba, and llvmlite under it: only librosa imports numba, and only vllm-metal's load_audio imports
     # librosa, for audio given as a file path (its Whisper path). Uploads to /v1/audio/transcriptions are
-    # decoded by vLLM itself, and mlx-audio's Cohere models (#199) don't import either.
+    # decoded by vLLM itself, and mlx-audio's speech models (mlx_asr.py) don't import either.
     rm -rf numba numba-*.dist-info llvmlite llvmlite-*.dist-info
     # transformers' and mlx_vlm's model folders, but for the ones the servers load: Qwen's, and those
     # vLLM and vllm-metal import at start-up. A model added to the app may need its folder here.

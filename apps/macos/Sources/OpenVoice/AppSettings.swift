@@ -163,7 +163,10 @@ final class AppSettings: ObservableObject {
 
     /// Used only when the host has the fast model (HostStatus.fastAvailable).
     @Published var speechSpeed: SpeechSpeed {
-        didSet { UserDefaults.standard.set(speechSpeed.rawValue, forKey: Keys.speechSpeed) }
+        didSet {
+            UserDefaults.standard.set(speechSpeed.rawValue, forKey: Keys.speechSpeed)
+            if speechSpeed == .fast, oldValue != .fast { HostSupervisor.shared.startFastModel() }
+        }
     }
 
     /// The speech model on this Mac (Model tab); changing it swaps the server.
@@ -171,6 +174,15 @@ final class AppSettings: ObservableObject {
         didSet {
             guard speechModel != oldValue else { return }
             UserDefaults.standard.set(speechModel.rawValue, forKey: SpeechModel.defaultsKey)
+            HostSupervisor.shared.applySpeechModel()
+        }
+    }
+
+    /// What runs Qwen3-ASR (Model tab); changing it restarts the speech servers.
+    @Published var speechRuntime: SpeechRuntime {
+        didSet {
+            guard speechRuntime != oldValue else { return }
+            UserDefaults.standard.set(speechRuntime.rawValue, forKey: SpeechRuntime.defaultsKey)
             HostSupervisor.shared.applySpeechModel()
         }
     }
@@ -228,6 +240,7 @@ final class AppSettings: ObservableObject {
         agentDraft = defaults.bool(forKey: Keys.agentDraft)
         speechSpeed = SpeechSpeed(rawValue: defaults.string(forKey: Keys.speechSpeed) ?? "") ?? .accurate
         speechModel = SpeechModel.chosen
+        speechRuntime = SpeechRuntime.chosen
     }
 
     /// `wanted`, unless another hotkey has it: then the first key no other

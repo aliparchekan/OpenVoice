@@ -15,6 +15,27 @@ struct ModelTabTests {
         #expect(listed.map(\.service) == [nil, .asr])
     }
 
+    /// On MLX the fast model runs from Qwen3-ASR's own files (#248): it starts when they finish downloading,
+    /// and stops when they are removed.
+    @Test func onMLXQwensDownloadStartsAndItsRemovalStopsTheFastModelToo() {
+        #expect(HostSupervisor.servers(from: .asr, speech: .qwen, runtime: .mlx) == [.asr, .asrFast])
+        #expect(HostSupervisor.servers(from: .asr, speech: .qwen, runtime: .vllm) == [.asr])
+        #expect(HostSupervisor.servers(from: .asr, speech: .cohere, runtime: .mlx) == [.asr])
+        #expect(HostSupervisor.servers(from: .llm, speech: .qwen, runtime: .mlx) == [.llm])
+    }
+
+    /// The fast model built for vLLM is unused on MLX: removing it mustn't stop the MLX fast server.
+    @Test func onMLXTheFastModelBuiltForVLLMIsOnlySpaceToFree() throws {
+        let hub = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: hub) }
+        let fast = hub.appending(path: "qwen3-asr-1.7b-q4")
+        try FileManager.default.createDirectory(at: fast, withIntermediateDirectories: true)
+        let onMLX = HostSupervisor.downloadedModels(hub: hub, fast: fast, chosen: .qwen, runtime: .mlx)
+        let onVLLM = HostSupervisor.downloadedModels(hub: hub, fast: fast, chosen: .qwen, runtime: .vllm)
+        #expect(onMLX.map(\.service) == [nil])
+        #expect(onVLLM.map(\.service) == [.asrFast])
+    }
+
     /// Newer Hugging Face caches keep the weights in one store beside the model folders, which only link to them.
     @Test func aModelInTheSharedStoreIsMeasuredAndRemovedWholeButSharedFilesStay() throws {
         let hub = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

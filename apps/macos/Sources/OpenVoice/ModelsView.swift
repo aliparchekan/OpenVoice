@@ -39,13 +39,27 @@ struct ModelsView: View {
                                             : model.name + " (\(model.download))")
                             .tag(Choice.speech(model, fast: false))
                         if model == .qwen {
-                            Text(model.name + tr(" · Fast (+2.1 GB, built on this Mac)", " · 快速（另需 2.1 GB，在本机构建）"))
+                            Text(model.name + (settings.speechRuntime == .mlx
+                                               ? tr(" · Fast (4-bit, nothing more to download)", " · 快速（4 位，无需另外下载）")
+                                               : tr(" · Fast (+2.1 GB, built on this Mac)", " · 快速（另需 2.1 GB，在本机构建）")))
                                 .tag(Choice.speech(.qwen, fast: true))
                         }
                     }
                 }
                 if endpoints.endpoints[.asr] == nil && settings.speechModel == .qwen && settings.speechSpeed == .fast {
                     fastModel
+                }
+                if endpoints.endpoints[.asr] == nil && settings.speechModel == .qwen {
+                    Picker(tr("Run speech models with", "语音模型运行方式"), selection: $settings.speechRuntime) {
+                        ForEach(SpeechRuntime.allCases) { Text($0.name).tag($0) }
+                    }
+                    // Switching restarts the speech servers, which would cancel a download or an install.
+                    .disabled(supervisor.sessionRunning || supervisor.states[.asr] == .downloading
+                              || supervisor.states[.asrFast] == .installing)
+                    Text(tr("MLX is ready a few seconds after launch and answers a little faster. vLLM takes about half a minute to start.",
+                            "MLX 启动后几秒即可使用，响应也略快；vLLM 启动约需半分钟。"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 stageRow(.llm, service: .llm) {
                     Text(tr("Qwen3 4B Instruct (built in, 2.3 GB)", "Qwen3 4B Instruct（内置，2.3 GB）")).tag(Choice.builtIn)

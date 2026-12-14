@@ -232,6 +232,12 @@ final class HostSupervisor: ObservableObject {
             } else {
                 // A Cohere model is faster than the fast model already; the host is told there is none.
                 guard !SpeechModel.chosen.isCohere else { return .notNeeded }
+                if SpeechRuntime.chosen == .mlx {
+                    guard let snapshot = Self.snapshot(SpeechModel.qwen.repo) else { return .notDownloaded }
+                    environment["PYTHONPATH"] = paths.joined(separator: ":")
+                    return .run(arguments: Self.fastSpeechArguments(snapshot: snapshot.path, host: host.path),
+                                environment: environment)
+                }
                 guard FileManager.default.fileExists(atPath: Self.fastModel.appending(path: "model.safetensors").path)
                 else { return .notDownloaded }
                 model = Self.fastModel.path
@@ -335,13 +341,36 @@ final class HostSupervisor: ObservableObject {
         speech.hostEnvironment.merging(endpoints) { $1 }
     }
 
-    /// How the speech server on port 8100 runs `model`: Qwen3-ASR on vLLM,
-    /// a Cohere model on host/workers/cohere_asr.py, from its downloaded files.
-    nonisolated static func speechArguments(_ model: SpeechModel, snapshot: String, host: String) -> [String] {
+    /// How the speech server on port 8100 runs `model`, from its downloaded files:
+    /// on host/workers/mlx_asr.py, or Qwen3-ASR on vLLM if the user chose it.
+    nonisolated static func speechArguments(_ model: SpeechModel, snapshot: String, host: String,
+                                            runtime: SpeechRuntime = .chosen) -> [String] {
         let port = String(Service.asr.port)
-        return model.isCohere
-            ? ["-s", host + "/src/host/workers/cohere_asr.py", snapshot, "--name", model.served, "--port", port]
+        return model.isCohere || runtime == .mlx
+            ? ["-s", host + "/src/host/workers/mlx_asr.py", snapshot, "--name", model.served, "--port", port]
             : ["-s", "-m", "vllm.entrypoints.cli.main", "serve", model.repo, "--host", "127.0.0.1", "--port", port]
+    }
+
+    /// The fast model on mlx-audio: Qwen3-ASR's own files, its decoder quantized to 4 bits on load.
+    nonisolated static func fastSpeechArguments(snapshot: String, host: String) -> [String] {
+        ["-s", host + "/src/host/workers/mlx_asr.py", snapshot, "--name", "Qwen3-ASR-1.7B-4bit", "--bits", "4",
+         "--port", String(Service.asrFast.port)]
+    }
+
+    /// The servers that run from `service`'s model files: on MLX the fast model runs from Qwen3-ASR's own,
+    /// so it starts when they finish downloading and stops before they are removed.
+    nonisolated static func servers(from service: Service, speech: SpeechModel = .chosen,
+                                    runtime: SpeechRuntime = .chosen) -> [Service] {
+        service == .asr && speech == .qwen && runtime == .mlx ? [.asr, .asrFast] : [service]
+    }
+
+    /// Fast was chosen in the Model tab: its server starts if it isn't running or on its way.
+    func startFastModel() {
+        guard processes[.asrFast] == nil else { return }
+        switch states[.asrFast] {
+        case .starting?, .external?, .installing?, .downloading?, .running?: return
+        default: Task { await start(.asrFast) }
+        }
     }
 
     /// The user picked another speech model in the Model tab: its server
@@ -433,10 +462,13 @@ final class HostSupervisor: ObservableObject {
 
     /// Every model the Model tab offers whose folder is on this Mac, whichever is chosen.
     nonisolated static func downloadedModels(hub: URL = hubDirectory, fast: URL = fastModel,
-                                             chosen: SpeechModel = .chosen) -> [DownloadedModel] {
+                                             chosen: SpeechModel = .chosen, runtime: SpeechRuntime = .chosen) -> [DownloadedModel] {
         func cached(_ repo: String) -> URL { hub.appending(path: "models--" + repo.replacingOccurrences(of: "/", with: "--")) }
         let all = SpeechModel.allCases.map { DownloadedModel(name: $0.name, folder: cached($0.repo), service: $0 == chosen ? .asr : nil) }
-            + [DownloadedModel(name: SpeechModel.qwen.name + " · Fast", folder: fast, service: .asrFast),
+            // On MLX the fast model runs from Qwen3-ASR's files: the one built for vLLM is only space to free.
+            + [runtime == .vllm ? DownloadedModel(name: SpeechModel.qwen.name + " · Fast", folder: fast, service: .asrFast)
+                                : DownloadedModel(name: SpeechModel.qwen.name + " · Fast, for vLLM (unused)",
+                                                  folder: fast, service: nil),
                DownloadedModel(name: "Qwen3 4B Instruct", folder: cached(textModel), service: .llm),
                DownloadedModel(name: "Qwen3 Embedding 0.6B", folder: cached(embedModel), service: .embed)]
         return all.filter { FileManager.default.fileExists(atPath: $0.folder.path) }
@@ -499,14 +531,16 @@ final class HostSupervisor: ObservableObject {
     func remove(_ model: DownloadedModel) async -> Int64 {
         guard canRemove(model) else { return 0 }
         let folder = model.folder
-        if let service = model.service, let process = processes.removeValue(forKey: service) {
+        let servers = model.service.map { Self.servers(from: $0) } ?? []
+        for service in servers {
+            guard let process = processes.removeValue(forKey: service) else { continue }
             process.terminate()
             for _ in 0..<50 where process.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         }
         // Measuring and deleting gigabytes of files would stall the window.
         let (freed, removed) = await Task.detached { Self.delete(folder) }.value
-        if let service = model.service {
+        for service in servers {
             states[service] = removed ? .notDownloaded : .failed(tr("Couldn't delete \(folder.path).", "无法删除 \(folder.path)。"))
         }
         // Without the local text model, translation may follow the text model (StageEndpoints.environment).
@@ -520,7 +554,7 @@ final class HostSupervisor: ObservableObject {
     var canInstallFastModel: Bool {
         switch states[.asrFast] {
         case .notDownloaded, .failed:
-            !SpeechModel.chosen.isCohere && installer == nil && Self.bundledRuntime != nil
+            !SpeechModel.chosen.isCohere && SpeechRuntime.chosen == .vllm && installer == nil && Self.bundledRuntime != nil
                 && Self.isDownloaded(SpeechModel.qwen.repo)
                 && !FileManager.default.fileExists(atPath: Self.fastModel.appending(path: "model.safetensors").path)
         default:
@@ -639,7 +673,11 @@ final class HostSupervisor: ObservableObject {
         downloaders[service] = nil
         downloads[service] = nil
         if finished.terminationStatus == 0, let model = Self.downloadable(service), Self.isDownloaded(model) {
-            Task { await start(service) }
+            // One after the other: each MLX worker briefly holds the full weights as it loads. One waiting
+            // its turn shows as loading, not as missing.
+            let servers = Self.servers(from: service)
+            servers.dropFirst().forEach { states[$0] = .starting }
+            Task { for server in servers { await start(server) } }
         } else {
             states[service] = .failed(tr("The download didn't finish; try again in the Model tab.",
                                          "下载没有完成，请在「模型」标签页重试。"))
