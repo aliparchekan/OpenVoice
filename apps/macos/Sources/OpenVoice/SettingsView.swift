@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 
 /// The settings. Every change applies at once: the hotkey right away, the
@@ -6,6 +7,9 @@ struct SettingsView: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var supervisor = HostSupervisor.shared
     @Environment(\.openWindow) private var openWindow
+    /// macOS keeps this (System Settings → General → Login Items); read again on appear.
+    @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var loginProblem: String?
 
     var body: some View {
         Form {
@@ -109,6 +113,25 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section(tr("Startup", "启动")) {
+                Toggle(tr("Open at login", "登录时打开"), isOn: $opensAtLogin)
+                    // Only the app itself can be a login item, not `swift run`.
+                    .disabled(Bundle.main.bundleURL.pathExtension != "app")
+                    .onChange(of: opensAtLogin) { _, on in setOpensAtLogin(on) }
+                if SMAppService.mainApp.status == .requiresApproval {
+                    Button(tr("Allow it in Login Items…", "在“登录项”中允许…")) { SMAppService.openSystemSettingsLoginItems() }
+                }
+                if let loginProblem {
+                    Text(loginProblem).font(.caption).foregroundStyle(.red)
+                }
+                Toggle(tr("Keep models loaded after quitting", "退出后保留已加载的模型"), isOn: $settings.keepModelsLoaded)
+                Text(tr("Opened at login, the models load in the background, usually before you need them. Kept loaded, they keep running when you quit OpenVoice, so it is ready at once when you open it again; they hold several GB of memory until you log out, or until you turn this off and quit.",
+                        "登录时打开，模型会在后台加载，通常在你需要之前就已就绪。保留加载后，退出 OpenVoice 时模型继续运行，再次打开即可立即使用；它们会一直占用数 GB 内存，直到注销，或关闭此项后再退出。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .onAppear { opensAtLogin = SMAppService.mainApp.status == .enabled }
+
             Section(tr("Host", "Host")) {
                 host
             }
@@ -147,6 +170,17 @@ struct SettingsView: View {
         let all: [DictationMode: HotkeyOption] = [.transcribe: settings.transcribeHotkey, .translate: settings.translateHotkey,
                                                   .respond: settings.respondHotkey, .summarize: settings.summaryHotkey]
         return Dictionary(uniqueKeysWithValues: all.filter { $0.key != mode }.map { ($0.key.label, $0.value) })
+    }
+
+    private func setOpensAtLogin(_ on: Bool) {
+        guard on != (SMAppService.mainApp.status == .enabled) else { return }
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            loginProblem = nil
+        } catch {
+            loginProblem = error.localizedDescription
+            opensAtLogin = SMAppService.mainApp.status == .enabled
+        }
     }
 
     @ViewBuilder private var host: some View {
