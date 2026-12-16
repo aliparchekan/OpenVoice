@@ -55,6 +55,12 @@ struct ModelsView: View {
                     Text(tr("Qwen3 4B Instruct (built in)", "Qwen3 4B Instruct（内置）")).tag(Choice.builtIn)
                     localOptions(.mt)
                 }
+                if settings.computerUse.enabled {
+                    stageRow(.cua, service: nil) {
+                        Text(tr("The text model (built in)", "文本模型（内置）")).tag(Choice.builtIn)
+                        localOptions(.cua)
+                    }
+                }
                 if notesAndTools.notesActive {
                     HStack {
                         LabeledContent(tr("Notes", "笔记"), value: "Qwen3 Embedding 0.6B (1.2 GB)")

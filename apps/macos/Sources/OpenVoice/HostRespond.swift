@@ -18,16 +18,18 @@ enum HostRespond {
     /// Asks `text`, after `history`, and streams what the host sends. The
     /// stream ends after `final` or `failed`; cancelling it stops the request,
     /// and the host stops the model.
-    static func ask(_ text: String, history: [[String: String]], hostBaseURL: URL) -> AsyncStream<Event> {
+    static func ask(_ text: String, history: [[String: String]], computer: [String: Any]? = nil, hostBaseURL: URL) -> AsyncStream<Event> {
         AsyncStream { continuation in
             let task = Task {
                 do {
                     let url = HostAddress.httpURL(hostBaseURL).appending(path: "v1/respond")
                         .appending(queryItems: [URLQueryItem(name: "stream", value: "1")])
+                    var body: [String: Any] = ["text": text, "history": history]
+                    if let computer { body["computer"] = computer }
                     var request = URLRequest(url: url, timeoutInterval: 300)
                     request.httpMethod = "POST"
                     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    request.httpBody = try JSONSerialization.data(withJSONObject: ["text": text, "history": history])
+                    request.httpBody = try JSONSerialization.data(withJSONObject: body)
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
                     guard let status = (response as? HTTPURLResponse)?.statusCode, status == 200 else {
                         var body = Data()

@@ -104,10 +104,12 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
     /// `cleanUp`: Transcribe asks for the host's clean-up (see hostMode).
     /// `context`: where the text goes (AppContext).
     /// `form`: Summary's paragraph or bullets. `draft`: Agent writes the
-    /// question down for the user to review (see hostMode).
+    /// question down for the user to review (see hostMode). `computer`: Labs
+    /// computer-use options (ComputerUseSettings.options), Agent only.
     init(hostBaseURL: URL, mode: DictationMode, outputLanguage: String?, endSilenceMs: Int,
          dictionary: [Vocabulary.Term], replacements: [Vocabulary.Replacement] = [], speed: String, cleanUp: Bool, history: [[String: String]] = [],
          context: [String: String] = [:], form: String? = nil, pushToTalk: Bool = false, draft: Bool = false,
+         computer: [String: Any]? = nil,
          onEvent: @escaping @MainActor @Sendable (Event) -> Void) {
         self.onEvent = onEvent
         var options: [String: Any] = ["mode": Self.hostMode(mode, cleanUp: cleanUp, draft: draft), "language": "auto", "speed": speed]
@@ -131,6 +133,9 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         }
         if let form {
             options["form"] = form
+        }
+        if let computer {
+            options["computer"] = computer
         }
         // The host summarizes each utterance on its own: in Summary,
         // push-to-talk makes everything said until stop one utterance.

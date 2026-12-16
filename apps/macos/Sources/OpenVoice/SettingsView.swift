@@ -109,6 +109,10 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section(tr("Labs", "实验室")) {
+                labs
+            }
+
             Section(tr("Host", "Host")) {
                 host
             }
@@ -147,6 +151,52 @@ struct SettingsView: View {
         let all: [DictationMode: HotkeyOption] = [.transcribe: settings.transcribeHotkey, .translate: settings.translateHotkey,
                                                   .respond: settings.respondHotkey, .summarize: settings.summaryHotkey]
         return Dictionary(uniqueKeysWithValues: all.filter { $0.key != mode }.map { ($0.key.label, $0.value) })
+    }
+
+    /// Computer use: Agent operating Mac apps. Its permissions belong to "Jiuwen CUA", the engine's
+    /// app; the buttons only open the panes, they don't read the state.
+    @ViewBuilder private var labs: some View {
+        Toggle(tr("Let the agent use apps on this Mac", "允许 agent 使用这台 Mac 上的应用"), isOn: $settings.computerUse.enabled)
+        if settings.computerUse.enabled {
+            Picker(tr("Input", "输入方式"), selection: $settings.computerUse.input) {
+                Text(tr("Background — you keep working", "后台——你可以继续工作")).tag(CUAInput.background)
+                Text(tr("Foreground — hands off, faster", "前台——请勿触碰，更快")).tag(CUAInput.foreground)
+            }
+            Picker(tr("Approval", "批准方式"), selection: $settings.computerUse.approval) {
+                Text(tr("Ask per task", "每个任务询问")).tag(CUAApproval.task)
+                Text(tr("Auto — never asks", "自动——从不询问")).tag(CUAApproval.auto)
+            }
+            if settings.computerUse.approval == .auto {
+                Text(tr("Auto sends, deletes and buys without asking. It still never types passwords.",
+                        "自动模式会不经询问就发送、删除和购买。它仍然不会输入密码。"))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            ForEach(settings.computerUse.alwaysApps, id: \.self) { app in
+                LabeledContent(app) {
+                    Button(tr("Remove", "移除")) { settings.computerUse.alwaysApps.removeAll { $0 == app } }
+                }
+            }
+            TextField(tr("Engine Python", "引擎 Python"), text: $settings.computerUse.enginePython,
+                      prompt: Text("/path/to/computer-use/.venv/bin/python"))
+            LabeledContent(tr("Jiuwen CUA needs", "Jiuwen CUA 需要")) {
+                HStack {
+                    Button(tr("Accessibility", "辅助功能")) { Self.openPrivacy("Privacy_Accessibility") }
+                    Button(tr("Screen Recording", "屏幕录制")) { Self.openPrivacy("Privacy_ScreenCapture") }
+                }
+            }
+            Text(tr("The model it uses is chosen in the Model tab.", "它使用的模型在「模型」标签页中选择。"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        Text(tr("Experimental. Needs OpenVoice's host to start with the engine installed at the path above.",
+                "实验功能。需要 OpenVoice 的 host 以上述路径中已安装的引擎启动。"))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    private static func openPrivacy(_ pane: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(url) }
     }
 
     @ViewBuilder private var host: some View {

@@ -232,7 +232,8 @@ final class DictationController: ObservableObject {
                                         history: mode == .respond ? chat.history : [],
                                         context: context,
                                         form: mode == .summarize ? settings.summaryForm.rawValue : nil,
-                                        pushToTalk: pushToTalk, draft: drafting) { [weak self] event in
+                                        pushToTalk: pushToTalk, draft: drafting,
+                                        computer: mode == .respond && settings.computerUse.enabled ? settings.computerUse.options : nil) { [weak self] event in
             guard let self, self.sessionID == id else { return }
             self.handle(event)
         }

@@ -325,14 +325,16 @@ final class HostSupervisor: ObservableObject {
         var files = NotesAndTools.shared.hostFiles(
             python: host.appending(path: "python/bin/python3").path,
             pythonPath: host.appending(path: "site-packages").path + ":" + host.appending(path: "src").path)
-        files.environment.merge(Self.hostEnvironment(speech: .chosen, endpoints: StageEndpoints.shared.environment())) { $1 }
+        files.environment.merge(Self.hostEnvironment(speech: .chosen, endpoints: StageEndpoints.shared.environment(),
+                                                     computer: AppSettings.shared.computerUse)) { $1 }
         return files
     }
 
     /// The host's speech settings: the chosen local model's, unless the user
     /// sent speech to another server, whose settings win.
-    nonisolated static func hostEnvironment(speech: SpeechModel, endpoints: [String: String]) -> [String: String] {
-        speech.hostEnvironment.merging(endpoints) { $1 }
+    nonisolated static func hostEnvironment(speech: SpeechModel, endpoints: [String: String],
+                                            computer: ComputerUseSettings = ComputerUseSettings()) -> [String: String] {
+        speech.hostEnvironment.merging(endpoints) { $1 }.merging(computer.hostEnvironment) { $1 }
     }
 
     /// How the speech server on port 8100 runs `model`: Qwen3-ASR on vLLM,

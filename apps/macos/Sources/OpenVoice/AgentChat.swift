@@ -103,12 +103,13 @@ final class AgentChat: ObservableObject {
             return
         }
         let history = self.history
+        let computerOptions = AppSettings.shared.computerUse.enabled ? AppSettings.shared.computerUse.options : nil
         resetDraft()
         liveQuestion = question
         isThinking = true
         isAsking = true
         asking = Task { [weak self] in
-            for await event in HostRespond.ask(question, history: history, hostBaseURL: AppSettings.hostURL) {
+            for await event in HostRespond.ask(question, history: history, computer: computerOptions, hostBaseURL: AppSettings.hostURL) {
                 guard let self, !Task.isCancelled else { return }
                 switch event {
                 case .delta(let text):

@@ -175,6 +175,11 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// Labs: Agent operating Mac apps (Settings → Labs). Off by default.
+    @Published var computerUse: ComputerUseSettings {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(computerUse), forKey: Keys.computerUse) }
+    }
+
     /// The host's accepted range and default for `vad.end_silence_ms`.
     static let endSilenceRange = 200...2000
     static let defaultEndSilenceMs = 512
@@ -198,6 +203,7 @@ final class AppSettings: ObservableObject {
         static let holdToTalk = "holdToTalk"
         static let insertMode = "insertMode"
         static let agentDraft = "agentDraft"
+        static let computerUse = "computerUse"
     }
 
     private init() {
@@ -228,6 +234,7 @@ final class AppSettings: ObservableObject {
         agentDraft = defaults.bool(forKey: Keys.agentDraft)
         speechSpeed = SpeechSpeed(rawValue: defaults.string(forKey: Keys.speechSpeed) ?? "") ?? .accurate
         speechModel = SpeechModel.chosen
+        computerUse = defaults.data(forKey: Keys.computerUse).flatMap { try? JSONDecoder().decode(ComputerUseSettings.self, from: $0) } ?? ComputerUseSettings()
     }
 
     /// `wanted`, unless another hotkey has it: then the first key no other
