@@ -171,7 +171,9 @@ async def _feed_open(a):
     from computer_use_mcp.preview import window_preview
 
     await _feed_close({})
-    _app(a["app"])  # follow this target: the feed opens before the first read
+    if a.get("app"):
+        _app(a["app"])  # follow this target: the feed opens before the first read
+    # Without an app (a listen session opens it before any task), the feed follows the next operation's target.
     cm = window_preview(_comp())
     _S["stream"] = await cm.__aenter__()
     _S["preview"] = cm
@@ -226,6 +228,8 @@ async def handle(request):
                 _S["computer"] = None
             result = {}
         elif op in _SYNC:
+            if op == "start":
+                await _feed_close({})  # the feed belongs to the Computer that start replaces
             result = await asyncio.to_thread(_SYNC[op], args)
         elif op in _ASYNC:
             result = await _ASYNC[op](args)

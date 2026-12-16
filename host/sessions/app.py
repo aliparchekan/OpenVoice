@@ -18,6 +18,8 @@ from starlette.exceptions import HTTPException
 
 from .. import jobs as jobs_module, router
 from . import diarizer, notes as notes_module, prompts, speech, tools, vad as vad_module
+from .desktop import ACTION_SECONDS, DesktopTask, is_stop
+from .desktop_client import DesktopWorker, WorkerError
 from .mcp_tools import MCPTools
 from .noise import without_noise
 from .options import Options, RespondRequest, SpeakRequest, SummarizeRequest, Term, TranslateRequest, Turn
@@ -38,6 +40,13 @@ def invalid():
 UPLOAD_SECONDS = 60  # longest a request body may take to arrive
 KEEP_SECONDS, KEEP_MAX = 600, 1000  # finished results kept for retries: how long, and at most how many
 QUEUED_UTTERANCES = 4  # per listening session, waiting for recognition
+CHOICES = ("session", "always", "yes", "no")  # answers to a computer-use task's question
+TASK_ASK_SECONDS = 120  # a computer-use task's plan and app questions; its action questions wait 60 s, as MCP ones do
+DO_ON_MAC = {"type": "function", "function": {
+    "name": "do_on_mac",
+    "description": "Do a task in the apps on the user's Mac: open apps, click, type, for example reply to an email or "
+                   "make a folder. Give the whole task in the user's words. Returns what was done.",
+    "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}}}
 
 
 class BodyLimit:
@@ -171,10 +180,11 @@ def spoken_by(text, speaker, tag="Speaker"):
     return f"[{tag} {speaker.get('name') or speaker['id']}] {text}" if speaker else text
 
 
-def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None):
+def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None, desktop=None):
     """vad_factory: makes one voice-activity scorer per listening session (tests inject a fake).
     mcp: MCP tools to offer in respond mode; by default the servers listed in the OPENVOICE_MCP file.
-    speaker_factory: makes one speaker labeller per listening session (tests inject a fake; default: the diarizer)."""
+    speaker_factory: makes one speaker labeller per listening session (tests inject a fake; default: the diarizer).
+    desktop: the computer-use worker (tests inject a fake; default: one on OPENVOICE_CUA_PYTHON)."""
     vad_factory = vad_factory or vad_module.SileroVAD
     host = os.getenv("OPENVOICE_HOST", "127.0.0.1")
     token = os.getenv("OPENVOICE_TOKEN", "")
@@ -193,6 +203,10 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
     labels_on = os.getenv("OPENVOICE_LABS") == "1" and (speaker_factory is not None or diarizer.available())
     speaker_factory = speaker_factory or (lambda: diarizer.DiarSession(diarizer.load()))
     speak_on = os.getenv("OPENVOICE_LABS") == "1" and "tts" in urls  # speech output, until Speak
+    # Computer use in Agent mode (Labs): the cua route exists only with OPENVOICE_LABS=1; the engine is the user's build.
+    cua_python = os.getenv("OPENVOICE_CUA_PYTHON", "")
+    cua_on = "cua" in routes and os.path.isfile(cua_python)
+    desk = dict(task=None, owner=None, feeds=0)  # the one task this host runs, the asyncio task running it, feed users
     limit = int(os.getenv("OPENVOICE_MAX_AUDIO_SECONDS", "600"))
     capacity = int(os.getenv("OPENVOICE_MAX_SESSIONS", "4"))
     if min(limit, capacity) < 1:
@@ -331,6 +345,9 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         async with httpx.AsyncClient(transport=transport, timeout=60, trust_env=False, auth=router.Keys(routes)) as client, \
                 httpx.AsyncClient(transport=transport, timeout=60) as web, AsyncExitStack() as stack:
             app.state.client, app.state.web = client, web
+            # One worker and one "This session" approval set for the host's lifetime: approvals last until OpenVoice quits.
+            app.state.desktop = (desktop or DesktopWorker(cua_python, action_timeout=ACTION_SECONDS)) if cua_on else None
+            app.state.session_apps = set()
             if mcp is None and os.getenv("OPENVOICE_MCP"):
                 await mcp_tools.start(os.environ["OPENVOICE_MCP"], stack)
             keeper = asyncio.create_task(keep_notes()) if index else None
@@ -354,6 +371,8 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                     keeper.cancel()
                     with suppress(asyncio.CancelledError):
                         await keeper
+                if app.state.desktop:
+                    await app.state.desktop.close()
         cache.clear()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -502,7 +521,9 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         carried = bool(index and index.carries([t.content for t in opts.history if t.role == "assistant"]))
         private = bool(notes) or carried
         actions = mcp_tools.specs_for(private)
-        specs = (tools.SPECS if tools_on and not opts.context.selected_text and not private else []) + actions
+        own = not opts.context.selected_text and not private
+        specs = (tools.SPECS if tools_on and own else []) + actions
+        specs += [DO_ON_MAC] if cua_on and opts.computer.enabled and own else []
         offered = {t["function"]["name"] for t in specs}
         shown = [(index.label(h.path), h.heading, h.text) for h in notes]
         messages, calls = prompts.respond(raw, opts, actions=bool(actions), speakers=speakers, notes=shown,
@@ -572,7 +593,8 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                         continue
                     await emit("tool", dict(name=c["name"], arguments=args))
                     t = time.monotonic()
-                    result = await (mcp_tools.call(c["name"], args) if c["name"] in mcp_tools
+                    result = await (do_on_mac(args.get("task"), opts, emit, can_ask) if c["name"] == "do_on_mac"
+                                    else mcp_tools.call(c["name"], args) if c["name"] in mcp_tools
                                     else tools.run(app.state.web, c["name"], args))
                     calls.append(dict(name=c["name"], arguments=args, ms=round((time.monotonic()-t)*1000),
                                       **({} if approved is None else dict(approved=True))))
@@ -581,24 +603,73 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             pass
         return None, calls
 
-    async def ask(emit, name, args, wait=60):
-        """Sends a `confirm` event and waits for POST /v1/confirm, a listen-session answer, or the timeout (= no)."""
+    async def ask(emit, name, args, wait=60, kind=None, label=None, choices=None):
+        """Sends a `confirm` event and waits for POST /v1/confirm, a listen-session answer, or the timeout (= no).
+        An MCP action's question returns True or False; a task's (`kind` and `choices`) returns one of the choices."""
         cid = uuid.uuid4().hex
-        confirmations[cid] = answer = asyncio.get_running_loop().create_future()
+        answer = asyncio.get_running_loop().create_future()
+        confirmations[cid] = (answer, choices)
         try:
-            await emit("confirm", dict(id=cid, name=name, label=mcp_tools.label(name), arguments=args, timeout_s=wait))
+            await emit("confirm", dict(id=cid, name=name, label=label or mcp_tools.label(name), arguments=args,
+                                       timeout_s=wait, **(dict(kind=kind, choices=choices) if choices else {})))
             return await asyncio.wait_for(answer, wait)
         except TimeoutError:
-            return False
+            return "no" if choices else False
         finally:
             confirmations.pop(cid, None)
 
-    def resolve(cid, approve):
-        answer = confirmations.get(cid)
-        if answer is None or answer.done():
+    def resolve(cid, answer):
+        """answer: approve (True/False) or a choice. approve true is a task question's mildest yes ("yes" or
+        "session"); a choice the question doesn't offer is a no."""
+        entry = confirmations.get(cid)
+        if entry is None or entry[0].done():
             return False
-        answer.set_result(bool(approve))
+        future, choices = entry
+        said = "yes" if answer is True else answer
+        if choices is None:
+            future.set_result(said == "yes")
+        else:
+            future.set_result(said if said in choices else choices[0] if said == "yes" else "no")
         return True
+
+    async def feed_off():
+        """One user of the window feed is done; the last one closes it (capture runs only while Agent does)."""
+        desk["feeds"] -= 1
+        if not desk["feeds"]:
+            with suppress(WorkerError):
+                await app.state.desktop.call("feed_close")
+
+    async def do_on_mac(text, opts, emit, can_ask):
+        """Runs one computer-use task (Labs) and returns its result line, for the model. One task per host at a time."""
+        if not isinstance(text, str) or not text.strip():
+            return "Not done: no task was given."
+        if desk["task"] is not None:
+            return "Not done: the Mac is busy with another task. Tell the user to wait for it or stop it."
+        worker = app.state.desktop
+
+        async def asked(kind, label, choices):
+            if not can_ask:
+                return "no"  # a plain request cannot ask: Auto mode, which never asks, still works there
+            wait = TASK_ASK_SECONDS if kind in ("plan", "app") else 60
+            return await ask(emit, "do_on_mac", {}, wait, kind, label, choices)
+        task = DesktopTask(text, opts.computer, worker=worker, client=app.state.client, route=routes["cua"], emit=emit,
+                           ask=asked, session_apps=app.state.session_apps)
+        desk.update(task=task, owner=asyncio.current_task(), feeds=desk["feeds"] + 1)
+        try:
+            await emit("task", dict(state="started", text=text))
+            try:
+                await worker.call("start", input=opts.computer.input)
+                with suppress(WorkerError):  # without the feed (no Screen Recording), steps wait less precisely
+                    await worker.call("feed_open")
+                out = await task.run()
+            except WorkerError as e:
+                out = dict(status="failed", result=f"Failed: {e.code}", always_apps=[])
+            await emit("task", dict(state="ended", text=out["result"], status=out["status"],
+                                    always_apps=out["always_apps"]))
+            return out["result"]
+        finally:
+            desk.update(task=None, owner=None)
+            await feed_off()
 
     async def process(opts, pcm, start, decode_ms, emit=None, speaker=None, session_terms=None):
         """speaker: in a labelled listen session, returns this utterance's label (or None) once the transcript is
@@ -852,7 +923,8 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         except ValueError:
             raise invalid() from None
         opts = options(dict(mode="respond", request_id=req.request_id, output_language=req.output_language,
-                            history=[t.model_dump() for t in req.history], context=req.context.model_dump()))
+                            history=[t.model_dump() for t in req.history], context=req.context.model_dump(),
+                            computer=req.computer.model_dump()))
 
         async def work(emit=None):
             start = time.monotonic()
@@ -1055,18 +1127,27 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
 
     @app.post("/v1/confirm")
     async def confirm(request: Request):
-        """The answer to a `confirm` event: {"id": ..., "approve": true|false}."""
+        """The answer to a `confirm` event: {"id": ..., "approve": true|false} or {"id": ..., "choice": ...}."""
         auth(request)
         try:
             body = json.loads(await request.body())
-            cid, approve = body["id"], body["approve"]
-            if not isinstance(cid, str) or not isinstance(approve, bool):
+            key = "choice" if "choice" in body else "approve"
+            cid, answer = body["id"], body[key]
+            if not isinstance(cid, str) or (answer not in CHOICES if key == "choice" else not isinstance(answer, bool)):
                 raise ValueError
         except (ValueError, KeyError, TypeError):
             raise invalid() from None
-        if not resolve(cid, approve):
+        if not resolve(cid, answer):
             raise Fault(404, "not_found", "No action is waiting for that id.")
-        return dict(id=cid, approve=approve)
+        return {"id": cid, key: answer}
+
+    @app.post("/v1/task/stop")
+    async def task_stop(request: Request):
+        """Stops the running computer-use task before its next action (the Stop button)."""
+        auth(request)
+        if task := desk["task"]:
+            task.stop()
+        return dict(stopped=task is not None)
 
     @app.websocket("/v1/listen")
     async def listen(ws: WebSocket):
@@ -1077,6 +1158,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         # Bounded: while recognition lags, reading the socket pauses, so audio can't pile up (backpressure).
         lock, queue, tasks, labeller = asyncio.Lock(), asyncio.Queue(maxsize=QUEUED_UTTERANCES), [], None
         waiting = [None]  # id of the action this session was last asked to confirm
+        worker, feed = None, False  # the utterances task (it runs this session's computer-use task); a feed held
         # With the utterance queue full, reading the socket pauses, so a spoken answer or a confirm message may only be
         # read after the 60 s wait: the action is then declined (safe). POST /v1/confirm still answers in time.
 
@@ -1147,6 +1229,16 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                                                max_chunks=min(30, limit) * 1000 // 32)
                     pause = max(1, end_ms // 32) * 32
                 partial_route = dict(speed="fast") if "asr_fast" in urls else {}
+                if cua_on and opts.computer.enabled and opts.mode == "respond":
+                    # Agent with computer use: the window feed runs for the whole session, so a task needs no warm-up.
+                    feed, desk["feeds"] = True, desk["feeds"] + 1
+
+                    async def feed_on():
+                        with suppress(WorkerError):
+                            if desk["task"] is None:  # a running task has the feed open, on its own Computer
+                                await app.state.desktop.call("start", input=opts.computer.input)
+                                await app.state.desktop.call("feed_open")
+                    tasks.append(asyncio.create_task(feed_on()))
                 await send(dict(type="ready", request_id=opts.request_id))
 
                 history = list(opts.history)
@@ -1194,10 +1286,30 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                     said = prompts.yes_or_no(heard)
                     resolve(cid, said is True)
                     if said is None:
-                        await queue.put((n, pcm, job))
+                        await (to_task(n, job, heard) if desk["owner"] is worker else queue.put((n, pcm, job)))
                     else:
                         await send(dict(type="transcript", utterance=n, raw=heard, answer="yes" if said else "no",
                                         **await speaker_fields(job)))
+
+                async def to_task(n, job, heard):
+                    """Speech while this session's task runs: a stop word stops it, anything else goes to its next step."""
+                    if stop := is_stop(heard):
+                        desk["task"].stop()
+                    else:
+                        desk["task"].say(heard)
+                    await send(dict(type="transcript", utterance=n, raw=heard, task="stop" if stop else "said",
+                                    **await speaker_fields(job)))
+
+                async def during_task(n, pcm, job):
+                    p = opts.model_copy(update=dict(mode="transcribe", output_language="", **partial_route))
+                    try:
+                        heard = (await process(p, pcm, time.monotonic(), 0))["text"]  # without coughs
+                    except Fault:
+                        heard = ""
+                    if heard and desk["owner"] is worker:
+                        await to_task(n, job, heard)
+                    elif heard:  # the task ended while this was recognised: a new request
+                        await queue.put((n, pcm, job))
 
                 async def partial(n, pcm):
                     p = opts.model_copy(update=dict(mode="transcribe", output_language="", **partial_route))
@@ -1235,6 +1347,9 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                             # the action asked about now, not whichever is waiting once the reply is recognised
                             tasks.append(asyncio.create_task(reply(current[0], event[1], waiting[0],
                                                                    start_label(event[1], pause))))
+                        elif event[0] == "end" and desk["owner"] is worker:  # on a side path: the queue waits for the task
+                            tasks.append(asyncio.create_task(during_task(current[0], event[1],
+                                                                         start_label(event[1], pause))))
                         elif event[0] == "end":
                             await queue.put((current[0], event[1], start_label(event[1], pause)))
                     elif seg.active and partials:
@@ -1254,10 +1369,17 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                             await queue.put("reset")
                             continue
                         if isinstance(msg, dict) and msg.get("type") == "confirm":
-                            resolve(msg.get("id"), msg.get("approve") is True)
+                            choice = msg.get("choice")
+                            resolve(msg.get("id"), choice if choice in CHOICES else msg.get("approve") is True)
+                            continue
+                        if msg == {"type": "task_stop"}:
+                            if desk["task"]:
+                                desk["task"].stop()
                             continue
                         if msg != {"type": "stop"}:
                             raise invalid()
+                        if desk["owner"] is worker:
+                            desk["task"].stop()  # the session ends: its task stops, then is answered
                         if buf:  # the last piece, under 32 ms: scored padded, kept at its real length
                             await step(bytes(buf), vad(bytes(buf).ljust(vad_module.CHUNK_BYTES, b"\0")))
                         event = seg.flush()
@@ -1283,10 +1405,14 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         except Exception as exc:
             await ws_fail(ws, exc)
         finally:
+            if worker is not None and desk["owner"] is worker:
+                desk["task"].stop()  # before its next action; the cancel below ends the wait for this one
             for task in tasks:
                 task.cancel()
             if labeller:
                 labeller.close()
+            if feed:
+                await feed_off()
 
     async def ws_fail(ws, exc):
         if isinstance(exc, Fault):

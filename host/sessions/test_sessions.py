@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+import sys
 import threading
 import time
 
@@ -863,6 +864,226 @@ def test_listen_session_declines_by_message():
         ws.send_json({"type": "stop"})
         listen_events(ws, "done")
     assert mcp.ran == [] and final["tool_calls"][0]["approved"] is False and "declined" in final["text"]
+
+
+# --- computer use in Agent mode (Labs) ---
+
+
+class MacWorker:
+    """A fake computer-use worker: records each op; `click` waits until `release` is set."""
+    def __init__(self, block=False):
+        self.calls, self.clicked, self.release = [], threading.Event(), threading.Event()
+        if not block:
+            self.release.set()
+
+    async def call(self, op, **args):
+        self.calls.append(op)
+        if op == "click":
+            self.clicked.set()
+            while not self.release.is_set():
+                await asyncio.sleep(0.01)
+        if op == "list_apps":
+            return [{"id": 1, "name": "Mail", "bundle_id": "com.apple.mail", "running": True}]
+        if op == "read":
+            return {"bundle_id": "com.apple.mail", "text": "1 button Reply", "diff": "", "image_b64": None,
+                    "targets": {"1": {"role": "button", "name": "Reply", "identifier": ""}}}
+        if op == "feed_wait":
+            return {"sequence": 1, "changed": True}
+        return {}
+
+    async def close(self):
+        self.calls.append("close")
+
+
+MAC_STEPS = ({"say": "open the reply", "actions": [{"op": "click", "app": "com.apple.mail", "ref": "1"}]},
+             {"done": "Replied to Dana."})
+
+
+def mac_backend(asr=("reply to Dana",), tools_seen=None, steps_seen=None):
+    """Respond calls do_on_mac on the user's turn, then answers with the tool result; the computer-use model (not
+    streamed) clicks once, then is done."""
+    heard = list(asr)
+    def serve(req):
+        if req.url.path == "/v1/audio/transcriptions":
+            return httpx.Response(200, json={"text": "language English<asr_text>" + (heard.pop(0) if len(heard) > 1 else heard[0])})
+        body = json.loads(req.read())
+        if not body.get("stream"):
+            if steps_seen is not None:
+                steps_seen.append(body["messages"][-1]["content"])
+            n = sum(m["role"] == "assistant" for m in body["messages"])
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(MAC_STEPS[min(n, 1)])}}]})
+        if tools_seen is not None:
+            tools_seen.append([t["function"]["name"] for t in body.get("tools", [])])
+        msgs = body["messages"]
+        if msgs[-1]["role"] == "user":
+            return sse_chat(tool_calls=[{"id": "c1", "function": {"name": "do_on_mac", "arguments": "{\"task\": \"reply to Dana\"}"}}])
+        return sse_chat("Result: " + msgs[-1]["content"])
+    return httpx.MockTransport(serve)
+
+
+def mac_host(transport, monkeypatch, worker, labs=True, python=True):
+    if labs:
+        monkeypatch.setenv("OPENVOICE_LABS", "1")
+    if python:
+        monkeypatch.setenv("OPENVOICE_CUA_PYTHON", sys.executable)  # any existing file: the worker is faked
+    else:
+        monkeypatch.delenv("OPENVOICE_CUA_PYTHON", raising=False)
+    return TestClient(create_app(transport, vad_factory=FakeVAD, desktop=worker), base_url="http://127.0.0.1")
+
+
+def until(ws, test):
+    out = []
+    while not out or not test(out[-1]):
+        out.append(ws.receive_json())
+    return out
+
+
+def listen_mac(ws, approval="auto"):
+    ws.send_json({**START, "options": {"mode": "respond", "computer": {"enabled": True, "approval": approval}},
+                  "vad": {"partials": False}})
+    assert ws.receive_json()["type"] == "ready"
+
+
+def wait(check, seconds=5):
+    end = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < end
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("labs,python,enabled", [(True, True, True), (False, True, True), (True, False, True),
+                                                  (True, True, False)])
+def test_do_on_mac_offered_only_with_labs_and_enabled(monkeypatch, labs, python, enabled):
+    seen = []
+    with mac_host(mac_backend(tools_seen=seen), monkeypatch, MacWorker(), labs, python) as c:
+        c.post("/v1/respond", json={"text": "reply to Dana", "computer": {"enabled": enabled, "approval": "auto"}})
+        c.post("/v1/respond", json={"text": "fix this", "context": {"selected_text": "teh"},
+                                    "computer": {"enabled": enabled}})
+    assert ("do_on_mac" in seen[0]) == (labs and python and enabled) and "do_on_mac" not in seen[-1]
+
+
+def test_listen_stop_word_stops_task(monkeypatch):
+    w = MacWorker(block=True)
+    with mac_host(mac_backend(asr=("reply to Dana", "Stop.")), monkeypatch, w) as c, \
+            c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        listen_mac(ws)
+        speak(ws)
+        got = until(ws, lambda e: e["type"] == "step")
+        assert {"type": "task", "utterance": 1, "state": "started", "text": "reply to Dana"} in got
+        speak(ws)
+        said = until(ws, lambda e: e["type"] == "transcript" and "task" in e)[-1]
+        w.release.set()
+        got = listen_events(ws, "final")
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    assert said["task"] == "stop" and said["raw"] == "Stop." and said["utterance"] == 2
+    ended = next(e for e in got if e["type"] == "task")
+    assert ended["state"] == "ended" and ended["status"] == "stopped"
+    assert got[-1]["result"]["text"] == "Result: Stopped."
+    assert w.calls[w.calls.index("click") + 1:] == ["feed_close", "close"]  # no action after the stop; the host's close
+
+
+def test_listen_speech_during_a_task_goes_to_it(monkeypatch):
+    w = MacWorker(block=True)
+    seen = []
+    with mac_host(mac_backend(asr=("reply to Dana", "the other Dana"), steps_seen=seen), monkeypatch, w) as c, \
+            c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        listen_mac(ws)
+        speak(ws)
+        until(ws, lambda e: e["type"] == "step")
+        speak(ws)
+        said = until(ws, lambda e: e["type"] == "transcript" and "task" in e)[-1]
+        w.release.set()
+        got = listen_events(ws, "final")
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    assert said["task"] == "said" and got[-1]["utterance"] == 1 and got[-1]["result"]["text"] == "Result: Replied to Dana."
+    assert not [e for e in got if e["type"] == "final" and e["utterance"] == 2]  # it did not go to the queue
+    assert "The user said: the other Dana" in seen[-1]  # the task's next step heard it
+
+
+def test_listen_disconnect_stops_task(monkeypatch):
+    w = MacWorker(block=True)
+    with mac_host(mac_backend(), monkeypatch, w) as c:
+        with c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+            listen_mac(ws)
+            speak(ws)
+            until(ws, lambda e: e["type"] == "step")
+        wait(lambda: "feed_close" in w.calls)
+        w.release.set()
+        time.sleep(0.2)
+        assert w.calls[w.calls.index("click") + 1:] == ["feed_close"]
+        assert c.post("/v1/task/stop").json() == {"stopped": False}
+
+
+def typed_task(c, out, approval="auto"):
+    t = threading.Thread(target=lambda: out.append(c.post("/v1/respond", json={
+        "text": "reply to Dana", "computer": {"enabled": True, "approval": approval}}).json()))
+    t.start()
+    return t
+
+
+def test_task_stop_endpoint(monkeypatch):
+    w, out = MacWorker(block=True), []
+    with mac_host(mac_backend(), monkeypatch, w) as c:
+        t = typed_task(c, out)
+        assert w.clicked.wait(5)
+        assert c.post("/v1/task/stop").json() == {"stopped": True}
+        w.release.set()
+        t.join(5)
+        assert c.post("/v1/task/stop").json() == {"stopped": False}
+    assert out[0]["text"] == "Result: Stopped." and w.calls[-3:] == ["click", "feed_close", "close"]
+    assert w.calls[:2] == ["start", "feed_open"]  # a typed task has the feed only while it runs
+
+
+def test_second_task_busy(monkeypatch):
+    w, out = MacWorker(block=True), []
+    with mac_host(mac_backend(), monkeypatch, w) as c:
+        t = typed_task(c, out)
+        assert w.clicked.wait(5)
+        second = c.post("/v1/respond", json={"text": "reply to Dana", "computer": {"enabled": True}}).json()
+        w.release.set()
+        t.join(5)
+    assert "busy" in second["text"] and out[0]["text"] == "Result: Replied to Dana."
+    assert w.calls.count("start") == 1
+
+
+def test_confirm_choice_always_reported(monkeypatch):
+    w = MacWorker()
+    with mac_host(mac_backend(), monkeypatch, w) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        listen_mac(ws, approval="task")
+        speak(ws)
+        plan = until(ws, lambda e: e["type"] == "confirm")[-1]
+        assert plan["kind"] == "plan" and plan["choices"] == ["yes", "no"] and plan["timeout_s"] == 120
+        ws.send_json({"type": "confirm", "id": plan["id"], "choice": "yes"})
+        app = until(ws, lambda e: e["type"] == "confirm")[-1]
+        assert app["kind"] == "app" and app["choices"] == ["session", "always", "no"] and "com.apple.mail" in app["label"]
+        ws.send_json({"type": "confirm", "id": app["id"], "choice": "always"})
+        got = listen_events(ws, "final")
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    ended = next(e for e in got if e["type"] == "task")
+    assert ended["status"] == "done" and ended["always_apps"] == ["com.apple.mail"]
+    assert got[-1]["result"]["text"] == "Result: Replied to Dana."
+
+
+def test_confirm_choice_over_http(monkeypatch):
+    """approve true/false still works for a task's question; choice answers it too; a plain request cannot ask."""
+    w = MacWorker()
+    with mac_host(mac_backend(), monkeypatch, w) as c:
+        ev = []
+        with c.stream("POST", "/v1/respond?stream=1", json={"text": "reply to Dana", "computer": {"enabled": True}}) as r:
+            for line in r.iter_lines():
+                if not line.startswith("data: "):
+                    continue
+                ev.append(json.loads(line[6:]))
+                if "choices" in ev[-1]:
+                    answer = {"approve": True} if ev[-1]["kind"] == "plan" else {"choice": "session"}
+                    assert c.post("/v1/confirm", json={"id": ev[-1]["id"], **answer}).status_code == 200
+        assert c.post("/v1/confirm", json={"id": "gone", "choice": "maybe"}).status_code == 400
+        plain = c.post("/v1/respond", json={"text": "reply to Dana", "computer": {"enabled": True}}).json()
+    assert [e["kind"] for e in ev if "choices" in e] == ["plan", "app"] and ev[-1]["text"] == "Result: Replied to Dana."
+    assert plain["text"] == "Result: The user declined the plan."
 
 
 @pytest.mark.parametrize("heard,answer", [("Yes.", True), ("Yeah, go ahead", True), ("好的。", True), ("um okay", True),

@@ -190,3 +190,28 @@ def test_targets_skip_summaries_and_keep_names(desktop_worker):
     t = desktop_worker._targets("\t3 button Delete\nFocus flags: 3 (node reports; not confirmed input focus).")
     assert t["3"] == {"role": "button", "name": "Delete", "identifier": ""}
     assert desktop_worker._targets("Something new: 4 row X") == {}
+
+
+def test_worker_feed_opens_without_an_app_and_start_closes_it(desktop_worker, monkeypatch):
+    """The listen session opens the feed before any app is chosen; a task's start closes it with the old Computer."""
+    events = []
+
+    class Preview:
+        async def __aenter__(self):
+            events.append("open")
+            return "stream"
+
+        async def __aexit__(self, *exc):
+            events.append("close")
+    mod = types.ModuleType("computer_use_mcp.preview")
+    mod.window_preview = lambda computer: Preview()
+    monkeypatch.setitem(sys.modules, "computer_use_mcp", types.ModuleType("computer_use_mcp"))
+    monkeypatch.setitem(sys.modules, "computer_use_mcp.preview", mod)
+
+    async def go():
+        await desktop_worker.handle({"id": 1, "op": "start", "args": {}})
+        assert (await desktop_worker.handle({"id": 2, "op": "feed_open", "args": {}}))["ok"]
+        await desktop_worker.handle({"id": 3, "op": "start", "args": {"input": "background"}})
+        return (await desktop_worker.handle({"id": 4, "op": "feed_wait", "args": {"after": 0, "timeout_ms": 0}}))
+    r = asyncio.run(go())
+    assert events == ["open", "close"] and r["error"]["code"] == "no_feed"
