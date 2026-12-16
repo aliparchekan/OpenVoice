@@ -10,13 +10,14 @@ import asyncio
 import base64
 import difflib
 import json
+import os
 import re
 import struct
 import sys
 import time
 
 _S = {"computer": None, "input": "background", "apps": {}, "last": {}, "shot": {},
-      "preview": None, "stream": None}
+      "preview": None, "stream": None, "base": None}
 # One ref segment: `<ref> <role> [(states)] [name][, Field: v]`. The engine joins refs on a line with " | "
 # and path steps with " > ", may prefix "Toolbar: ", and prints AXIdentifier as "ID: value".
 _REF = re.compile(r'^(?:[A-Z][\w ]*: )?(\d+)\s+(\S+)(.*)$')
@@ -143,7 +144,8 @@ def _scroll(a):
     app = _app(a["app"])
     if a["app"] not in _S["shot"]:
         _read({"app": a["app"], "view": "both"})
-    # The stub has no "main area" lookup, so scroll at the centre of the app's last image.
+    # shortcut: scrolls at the centre of the app's last image (the SDK has no "main area" lookup); a centre over a
+    # sidebar or a second pane scrolls that instead. Switch when the SDK can name the main scroll area.
     w, h = _png_size(_S["shot"][a["app"]])
     app.scroll(a["direction"], at=app.point((w / 2, h / 2)))
     return {}
@@ -181,20 +183,24 @@ async def _feed_open(a):
 
 
 async def _feed_close(_):
-    cm, _S["preview"], _S["stream"] = _S["preview"], None, None
+    cm, _S["preview"], _S["stream"], _S["base"] = _S["preview"], None, None, None
     if cm is not None:
         await cm.__aexit__(None, None, None)
     return {}
 
 
 async def _feed_wait(a):
+    """Waits for a frame newer than the last action, or the timeout. The stream also bumps its sequence when an idle
+    lease clears the frame (no image), so a bump alone is no new screen. Each snapshot keeps the lease alive."""
     s = _S["stream"]
     if s is None:
         raise Err("no_feed", "feed_open first")
-    after, end = a["after"], time.monotonic() + a["timeout_ms"] / 1000
+    end = time.monotonic() + a["timeout_ms"] / 1000
     while True:
-        snap = await s.snapshot(after=after)
-        if snap["sequence"] != after:
+        snap = await s.snapshot()
+        if _S["base"] is None:
+            _S["base"] = snap["sequence"]
+        if snap["sequence"] > _S["base"] and snap["available"]:
             return {"sequence": snap["sequence"], "changed": True}
         if time.monotonic() >= end:
             return {"sequence": snap["sequence"], "changed": False}
@@ -216,6 +222,7 @@ _SYNC = {
     "paste": _paste,
 }
 _ASYNC = {"feed_open": _feed_open, "feed_wait": _feed_wait, "feed_close": _feed_close}
+_ACTIONS = ("open_app", "click", "type_text", "press_key", "scroll", "click_point", "paste")
 
 
 async def handle(request):
@@ -230,6 +237,8 @@ async def handle(request):
         elif op in _SYNC:
             if op == "start":
                 await _feed_close({})  # the feed belongs to the Computer that start replaces
+            if op in _ACTIONS and _S["stream"] is not None:
+                _S["base"] = (await _S["stream"].snapshot())["sequence"]  # feed_wait waits for a frame after this
             result = await asyncio.to_thread(_SYNC[op], args)
         elif op in _ASYNC:
             result = await _ASYNC[op](args)
@@ -260,8 +269,11 @@ async def _loop(out):
 
 
 def main():
-    out = sys.stdout
-    sys.stdout = sys.stderr  # the SDK prints observations; keep the protocol channel clean
+    # The protocol gets a private copy of fd 1; fd 1 itself then points at stderr, so anything else that writes to
+    # stdout (the SDK's prints, native code) can't corrupt a reply.
+    out = os.fdopen(os.dup(1), "w")
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
     asyncio.run(_loop(out))
 
 

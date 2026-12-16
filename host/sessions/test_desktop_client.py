@@ -21,6 +21,8 @@ for line in sys.stdin:
         out = {"id": r["id"], "ok": False, "error": {"code": "not_found", "detail": "x"}}
     elif op == "close":
         out = {"id": r["id"], "ok": True, "result": {}}
+    elif op == "env":
+        out = {"id": r["id"], "ok": True, "result": {"env": sorted(os.environ)}}
     else:
         out = {"id": r["id"], "ok": True, "result": {"apps": [{"id": 1}], "pid": os.getpid()}}
     print(json.dumps(out), flush=True)
@@ -93,7 +95,8 @@ def desktop_worker(monkeypatch):
              types.SimpleNamespace(id=2, display_name="Twin", identifier="com.a.twin", is_running=True),
              types.SimpleNamespace(id=3, display_name="Twin", identifier="com.b.twin", is_running=True)]
     mod.Computer = lambda **kw: types.SimpleNamespace(
-        close=lambda: None, kw=kw, list_apps=lambda: infos, app=lambda sel: types.SimpleNamespace(sel=sel))
+        close=lambda: None, kw=kw, list_apps=lambda: infos,
+        app=lambda sel: types.SimpleNamespace(sel=sel, press_key=lambda key: None))
     monkeypatch.setitem(sys.modules, "computer_use", mod)
     path = Path(__file__).resolve().parent.parent / "workers" / "desktop_worker.py"
     spec = importlib.util.spec_from_file_location("desktop_worker_under_test", path)
@@ -215,3 +218,72 @@ def test_worker_feed_opens_without_an_app_and_start_closes_it(desktop_worker, mo
         return (await desktop_worker.handle({"id": 4, "op": "feed_wait", "args": {"after": 0, "timeout_ms": 0}}))
     r = asyncio.run(go())
     assert events == ["open", "close"] and r["error"]["code"] == "no_feed"
+
+
+def test_worker_env_drops_host_settings_and_keys(worker, monkeypatch):
+    for k in ("OPENVOICE_TOKEN", "OPENVOICE_LLM_KEY", "OPENVOICE_CUA_KEY", "PYTHONPATH", "PYTHONHOME"):
+        monkeypatch.setenv(k, "/secret" if "PYTHON" in k else "sk-secret")
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
+
+    async def go():
+        w = worker()
+        try:
+            return set((await w.call("env"))["env"])
+        finally:
+            await w.close()
+    env = asyncio.run(go())
+    assert not [k for k in env if k.startswith(("OPENVOICE_", "PYTHON"))]
+    assert {"PATH", "HOME", "LANG"} <= env
+
+
+def test_worker_survives_native_writes_to_stdout(tmp_path, monkeypatch):
+    """The engine's native code may write to fd 1; the protocol has its own fd, so the reply still parses."""
+    (tmp_path / "desktop_worker.py").write_text(
+        (Path(__file__).resolve().parent.parent / "workers" / "desktop_worker.py").read_text())
+    (tmp_path / "computer_use.py").write_text(
+        "import os, types\n"
+        "class Computer:\n"
+        "    def __init__(self, **kw): os.write(1, b'native junk\\n')\n"
+        "    def list_apps(self):\n"
+        "        os.write(1, b'more junk\\n')\n"
+        "        return [types.SimpleNamespace(id=1, display_name='Mail', identifier='com.apple.mail', is_running=True)]\n"
+        "    def close(self): pass\n")
+    from . import desktop_client
+    monkeypatch.setattr(desktop_client, "_WORKER", tmp_path / "desktop_worker.py")
+
+    async def go():
+        w = DesktopWorker(sys.executable)
+        try:
+            await w.call("start")
+            return await w.call("list_apps")
+        finally:
+            await w.close()
+    assert asyncio.run(go())[0]["bundle_id"] == "com.apple.mail"
+
+
+class IdleStream:
+    """Like the engine's PreviewStream: an idle lease clears the frame, which bumps `sequence` with no image."""
+    def __init__(self, frame_at=None):
+        self.sequence, self.available, self.snaps, self.frame_at = 5, True, 0, frame_at
+
+    async def snapshot(self, after=None):
+        self.snaps += 1
+        if self.snaps == 2:  # the lease lapsed while the action ran: cleared, no frame
+            self.sequence, self.available = self.sequence + 1, False
+        if self.snaps == self.frame_at:
+            self.sequence, self.available = self.sequence + 1, True
+        return {"generation": 0, "sequence": self.sequence, "name": "", "available": self.available, "image": None}
+
+
+@pytest.mark.parametrize("frame_at,changed", [(None, False), (4, True)])
+def test_feed_wait_waits_for_a_frame_after_the_action(desktop_worker, frame_at, changed):
+    async def go():
+        await desktop_worker.handle({"id": 1, "op": "start", "args": {}})
+        desktop_worker._S["stream"] = IdleStream(frame_at)
+        await desktop_worker.handle({"id": 2, "op": "press_key", "args": {"app": "Mail", "key": "down"}})
+        t0 = asyncio.get_running_loop().time()
+        r = await desktop_worker.handle({"id": 3, "op": "feed_wait", "args": {"timeout_ms": 400}})
+        return r, asyncio.get_running_loop().time() - t0
+    r, took = asyncio.run(go())
+    assert r["ok"] and r["result"]["changed"] is changed
+    assert took >= 0.35 if not changed else took < 0.35

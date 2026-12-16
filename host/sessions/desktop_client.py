@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -22,10 +23,13 @@ class DesktopWorker:
         self._lock = asyncio.Lock()
 
     async def _spawn(self):
-        # Run by path, not -m: -I would drop the engine's PYTHONPATH. Big limit: replies carry base64 images.
+        # The engine's venv python finds its own packages. The host's PYTHON* settings would point it at the host's,
+        # and OPENVOICE_* carries the host's token and API keys, which the engine never needs. Big limit: replies
+        # carry base64 images.
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "OPENVOICE_"))}
         self._proc = await asyncio.create_subprocess_exec(
             self.python, str(_WORKER), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, limit=64 * 1024 * 1024)
+            stderr=asyncio.subprocess.DEVNULL, env=env, limit=64 * 1024 * 1024)
 
     async def _kill(self):
         p, self._proc = self._proc, None
