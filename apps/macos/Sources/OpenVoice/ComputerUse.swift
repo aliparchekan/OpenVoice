@@ -18,9 +18,17 @@ struct ComputerUseSettings: Codable, Equatable {
     /// The engine venv's python; the host runs the engine with it.
     var enginePython = ""
 
-    /// `options.computer` for the host: exactly these four keys (it rejects others).
+    /// `options.computer` for the host: exactly these four keys (it rejects others). Only ids the host accepts, at
+    /// most its cap: one bad id would fail every Agent start.
     var options: [String: Any] {
-        ["enabled": enabled, "input": input.rawValue, "approval": approval.rawValue, "apps": alwaysApps]
+        ["enabled": enabled, "input": input.rawValue, "approval": approval.rawValue,
+         "apps": Array(alwaysApps.filter(Self.isBundleID).prefix(Self.maxApps))]
+    }
+
+    /// The host's rule for an "always" app id (host/sessions/options.py BUNDLE_ID, MAX_APPS).
+    static let maxApps = 100
+    static func isBundleID(_ id: String) -> Bool {
+        id.wholeMatch(of: /[A-Za-z0-9.\-]{1,200}/) != nil
     }
 
     // A file saved before a field existed decodes to that field's default.
@@ -34,9 +42,12 @@ struct ComputerUseSettings: Codable, Equatable {
         enginePython = try c.decodeIfPresent(String.self, forKey: .enginePython) ?? ""
     }
 
-    /// Adds the bundle ids a task's "Always" answers approved, once each.
+    /// Adds the bundle ids a task's "Always" answers approved, once each; ids the host would reject, or past its
+    /// cap, are not kept.
     mutating func merge(alwaysApps added: [String]) {
-        for app in added where !alwaysApps.contains(app) { alwaysApps.append(app) }
+        for app in added where Self.isBundleID(app) && !alwaysApps.contains(app) && alwaysApps.count < Self.maxApps {
+            alwaysApps.append(app)
+        }
     }
 
     /// The host's switches: both only when on and the engine's python exists.

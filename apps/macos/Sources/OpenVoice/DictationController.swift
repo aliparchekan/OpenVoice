@@ -143,8 +143,24 @@ final class DictationController: ObservableObject {
         escape?.invalidate()
         escape = EscapeKeyMonitor { [weak self] in
             guard let self else { return }
-            if self.pending != nil { self.discardDraft() } else if self.status == .listening { self.stop() } else { self.chat.stopTask() }
+            switch Self.escapeAction(draftPending: self.pending != nil, listening: self.status == .listening,
+                                     agentWindowKey: self.chat.windowIsKey) {
+            case .discardDraft: self.discardDraft()
+            case .stopListening: self.stop()
+            case .stopTask: self.chat.stopTask()
+            case .nothing: break
+            }
         }
+    }
+
+    enum EscapeAction: Equatable { case discardDraft, stopListening, stopTask, nothing }
+
+    /// What Esc does. Esc is watched in every app, so a typed task stops only while the Agent window is key: an Esc
+    /// meant for another app (closing a dialog, leaving full screen) must not stop it. A listen session stops anywhere.
+    nonisolated static func escapeAction(draftPending: Bool, listening: Bool, agentWindowKey: Bool) -> EscapeAction {
+        if draftPending { return .discardDraft }
+        if listening { return .stopListening }
+        return agentWindowKey ? .stopTask : .nothing
     }
 
     /// Starts a session in `mode`, or stops the one listening in it. A tap

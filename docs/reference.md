@@ -212,7 +212,7 @@ Response: `200 DictateResult`, or an error as above. This is the whole MVP: reco
 
 Respond mode can do a task in the apps on the user's Mac through openJiuwen Computer Use: how it works, its limits and what it never does are in [computer-use](subsystems/computer-use.md).
 
-- **When:** the host runs with `OPENVOICE_LABS=1` and `OPENVOICE_CUA_PYTHON` (the Python of the user's engine build), and the request sends `computer.enabled: true`. The model is then offered `do_on_mac(task)`, except for requests with `context.selected_text` or passages from the user's notes. Its tool result is the task's one-line result, and the model's answer follows as usual.
+- **When:** the host runs with `OPENVOICE_LABS=1` and `OPENVOICE_CUA_PYTHON` (the Python of the user's engine build), and the request sends `computer.enabled: true`. The model is then offered `do_on_mac(task)`, except for requests with `context.selected_text` or passages from the user's notes. Its tool result is the task's one-line result (only "Done." for a done task when the text model is off this device and is not the computer-use model: that result is written from the screen), and the model's answer follows as usual.
 - **The model:** the `cua` route, `OPENVOICE_CUA_URL`, `OPENVOICE_CUA_MODEL` and `OPENVOICE_CUA_KEY` (default: the text model). `OPENVOICE_CUA_IMAGES=1` sends it screenshots too.
 - **One task per host.** A second one while a task runs gets a result saying the Mac is busy.
 - **Events**, in the stream or on the socket (with `utterance`):

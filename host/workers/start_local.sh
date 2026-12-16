@@ -5,6 +5,8 @@
 #   8101 Qwen3-4B-Instruct 4-bit (clean-up, translation, respond; tool calling enabled)
 #   8102 optional translation model: MT_MODEL=mlx-community/Hy-MT2-7B-4bit (+5.4 GB)
 #   8106 Qwen3-Embedding-0.6B (notes folders), only when OPENVOICE_NOTES is set
+# LLM_MAX_LEN: the text model's context, 4096 tokens by default; computer use (Labs) needs 16384 (the app uses that
+# while computer use is on). Its KV cache grows with it (1 GiB per 4096 tokens). A text server already running keeps its own.
 # Needs vllm-metal (docs/subsystems/model-workers.md).
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -12,6 +14,7 @@ W=${OPENVOICE_WORK:-$HOME/openvoice-work}
 VLLM=${VLLM:-$W/vllm-metal/.venv-vllm-metal/bin}
 MT_MODEL=${MT_MODEL:-none}
 NOTES=${OPENVOICE_NOTES:-}
+LLM_MAX_LEN=${LLM_MAX_LEN:-4096}
 LOGS=${LOGS:-$W/logs}; mkdir -p "$LOGS"
 up() { curl -s -m 2 -o /dev/null -w '%{http_code}' "$1" | grep -q 200; }
 start() { nohup "$@" < /dev/null & }
@@ -28,8 +31,8 @@ fi
 up 127.0.0.1:8103/v1/models || start env "${CACHE[@]}" "$VLLM/vllm" serve "$Q4" --served-model-name Qwen3-ASR-1.7B-4bit \
   --host 127.0.0.1 --port 8103 > "$LOGS/asr-fast.log" 2>&1
 up 127.0.0.1:8101/v1/models || start "$VLLM/vllm" serve mlx-community/Qwen3-4B-Instruct-2507-4bit --host 127.0.0.1 --port 8101 \
-  --max-model-len 4096 --max-num-seqs 1 --kv-cache-memory-bytes 1073741824 --enable-auto-tool-choice --tool-call-parser hermes \
-  > "$LOGS/llm.log" 2>&1
+  --max-model-len "$LLM_MAX_LEN" --max-num-seqs 1 --kv-cache-memory-bytes $((LLM_MAX_LEN * 262144)) \
+  --enable-auto-tool-choice --tool-call-parser hermes > "$LOGS/llm.log" 2>&1
 if [ "$MT_MODEL" != none ]; then
   up 127.0.0.1:8102/v1/models || start "$VLLM/vllm" serve "$MT_MODEL" --host 127.0.0.1 --port 8102 \
     --max-model-len 4096 --max-num-seqs 1 --kv-cache-memory-bytes 1073741824 > "$LOGS/mt.log" 2>&1

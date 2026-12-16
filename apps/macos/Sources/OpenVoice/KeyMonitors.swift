@@ -365,6 +365,13 @@ final class EscapeKeyMonitor {
     }
 
     private func handle(_ event: NSEvent) {
-        if event.keyCode == UInt16(kVK_Escape) && !event.isARepeat { onPress() }
+        let pid = event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) ?? 0
+        if Self.counts(keyCode: event.keyCode, isARepeat: event.isARepeat, sourcePID: pid) { onPress() }
+    }
+
+    /// A first press of Esc from the keyboard. An event a program posted (the computer-use agent pressing Esc in an
+    /// app) carries that program's pid; one from the keyboard carries 0.
+    nonisolated static func counts(keyCode: UInt16, isARepeat: Bool, sourcePID: Int64) -> Bool {
+        keyCode == UInt16(kVK_Escape) && !isARepeat && sourcePID == 0
     }
 }

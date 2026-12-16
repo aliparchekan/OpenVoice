@@ -2,6 +2,16 @@ import Testing
 @testable import OpenVoice
 
 struct AgentChatTests {
+    /// A typed ask whose stream ends (failed, cancelled, host gone) without a task ended event leaves no task line
+    /// or Stop button behind.
+    @MainActor @Test func aTypedAskThatEndsClearsItsTask() {
+        let chat = AgentChat.shared
+        chat.taskStarted("Reply to Dana")
+        chat.taskStepped("click Reply")
+        chat.askEnded()
+        #expect(chat.taskText == nil && chat.taskStep == "" && !chat.isAsking)
+    }
+
     @Test func failedTurnsAreNotSentAsHistory() {
         let turns = [AgentTurn(question: "What time is it in Tokyo?", answer: "3 pm."),
                      AgentTurn(question: "And in Paris?", answer: "Failed: timeout", failed: true),

@@ -67,6 +67,8 @@ final class AgentChat: ObservableObject {
 
     private var window: NSWindow?
     private var asking: Task<Void, Never>?
+    /// The Agent window has the keyboard (Esc stops a typed task only then).
+    var windowIsKey: Bool { window?.isKeyWindow ?? false }
 
     private init() {}
 
@@ -144,9 +146,18 @@ final class AgentChat: ObservableObject {
                 }
             }
             guard let self, !Task.isCancelled else { return }
-            isAsking = false
-            asking = nil
+            askEnded()
         }
+    }
+
+    /// A typed ask is over. Its stream can end (failed, host gone) without a task ended event: the task line and
+    /// its Stop button go with it.
+    func askEnded() {
+        isAsking = false
+        asking = nil
+        taskText = nil
+        taskStep = ""
+        pendingChoice = nil
     }
 
     /// Adds a spoken question to the box, after anything already there, and
@@ -163,8 +174,7 @@ final class AgentChat: ObservableObject {
     private func stopAsking() {
         guard let asking else { return }
         asking.cancel()
-        self.asking = nil
-        isAsking = false
+        askEnded()
         resetDraft()
     }
 

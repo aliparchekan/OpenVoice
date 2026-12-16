@@ -104,6 +104,20 @@ struct ComputerUseTests {
         #expect(settings.alwaysApps == ["com.apple.mail", "com.apple.notes"])
     }
 
+    /// The host rejects options with an id outside its pattern or more than 100 apps, which would fail every
+    /// Agent start: such ids are never kept, and options drop any saved before this check.
+    @Test func badAlwaysAppsAreDroppedAndCapped() {
+        var settings = ComputerUseSettings()
+        settings.merge(alwaysApps: ["com.apple.mail", "com.odd app/x", "", String(repeating: "a", count: 201)])
+        #expect(settings.alwaysApps == ["com.apple.mail"])
+        settings.alwaysApps = ["bad id!"] + (0..<120).map { "com.example.app\($0)" }
+        let apps = settings.options["apps"] as? [String] ?? []
+        #expect(apps.count == 100 && !apps.contains("bad id!") && apps.first == "com.example.app0")
+        settings.alwaysApps = (0..<100).map { "com.example.app\($0)" }
+        settings.merge(alwaysApps: ["com.example.more"])
+        #expect(settings.alwaysApps.count == 100)
+    }
+
     @Test func silenceTimerOffWhileTaskRuns() {
         for cue in [DictationController.SilenceCue.start, .speechEnd, .speechDropped, .confirmAnswered, .answerDelta, .answerDone] {
             #expect(DictationController.silenceDelay(after: cue, mode: .respond, taskRunning: true) == nil)
