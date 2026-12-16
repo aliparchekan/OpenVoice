@@ -348,6 +348,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
             # One worker and one "This session" approval set for the host's lifetime: approvals last until OpenVoice quits.
             app.state.desktop = (desktop or DesktopWorker(cua_python, action_timeout=ACTION_SECONDS)) if cua_on else None
             app.state.session_apps = set()
+            app.state.desktop_input = None  # the input the engine was last started with; None: start it before use
             if mcp is None and os.getenv("OPENVOICE_MCP"):
                 await mcp_tools.start(os.environ["OPENVOICE_MCP"], stack)
             keeper = asyncio.create_task(keep_notes()) if index else None
@@ -632,12 +633,36 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
             future.set_result(said if said in choices else choices[0] if said == "yes" else "no")
         return True
 
+    def lost(e):
+        """A worker that died (and restarts on its next call) has no engine: the next use starts it again."""
+        if e.code in ("worker_failed", "not_started"):
+            app.state.desktop_input = None
+
+    async def engine(computer, feed_open):
+        """Starts the engine only when it isn't running with this input, so the Computer and its feed are reused;
+        opens the feed after a start or when asked."""
+        worker = app.state.desktop
+        fresh = app.state.desktop_input != computer.input
+        if fresh:
+            app.state.desktop_input = None
+            await worker.call("start", input=computer.input)
+            app.state.desktop_input = computer.input
+        if fresh or feed_open:
+            try:
+                await worker.call("feed_open")
+            except WorkerError as e:  # without the feed (no Screen Recording), steps wait less precisely
+                lost(e)
+                if e.code == "worker_failed":
+                    raise
+
     async def feed_off():
         """One user of the window feed is done; the last one closes it (capture runs only while Agent does)."""
         desk["feeds"] -= 1
         if not desk["feeds"]:
-            with suppress(WorkerError):
+            try:
                 await app.state.desktop.call("feed_close")
+            except WorkerError as e:
+                lost(e)
 
     async def do_on_mac(text, opts, emit, can_ask):
         """Runs one computer-use task (Labs) and returns its result line, for the model. One task per host at a time."""
@@ -658,12 +683,13 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
         try:
             await emit("task", dict(state="started", text=text))
             try:
-                await worker.call("start", input=opts.computer.input)
-                with suppress(WorkerError):  # without the feed (no Screen Recording), steps wait less precisely
-                    await worker.call("feed_open")
+                await engine(opts.computer, desk["feeds"] == 1)  # alone: a typed task opens the feed for itself
                 out = await task.run()
             except WorkerError as e:
+                lost(e)
                 out = dict(status="failed", result=f"Failed: {e.code}", always_apps=[])
+            if out["status"] == "failed":
+                app.state.desktop_input = None  # run() reports worker errors as results: start afresh next time
             await emit("task", dict(state="ended", text=out["result"], status=out["status"],
                                     always_apps=out["always_apps"]))
             return out["result"]
@@ -1234,10 +1260,11 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                     feed, desk["feeds"] = True, desk["feeds"] + 1
 
                     async def feed_on():
-                        with suppress(WorkerError):
-                            if desk["task"] is None:  # a running task has the feed open, on its own Computer
-                                await app.state.desktop.call("start", input=opts.computer.input)
-                                await app.state.desktop.call("feed_open")
+                        if desk["task"] is None:  # a running task has the feed open, on its own Computer
+                            try:
+                                await engine(opts.computer, True)
+                            except WorkerError as e:
+                                lost(e)
                     tasks.append(asyncio.create_task(feed_on()))
                 await send(dict(type="ready", request_id=opts.request_id))
 

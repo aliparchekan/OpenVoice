@@ -1036,6 +1036,16 @@ def test_task_stop_endpoint(monkeypatch):
     assert w.calls[:2] == ["start", "feed_open"]  # a typed task has the feed only while it runs
 
 
+def test_engine_restarts_only_for_a_new_input(monkeypatch):
+    w = MacWorker()
+    with mac_host(mac_backend(), monkeypatch, w) as c:
+        for inp in ("background", "background", "foreground"):
+            r = c.post("/v1/respond", json={"text": "reply to Dana", "computer": {"enabled": True, "approval": "auto",
+                                                                                "input": inp}}).json()
+            assert r["text"] == "Result: Replied to Dana."
+    assert w.calls.count("start") == 2 and w.calls.count("feed_open") == 3  # a typed task opens the feed for itself
+
+
 def test_second_task_busy(monkeypatch):
     w, out = MacWorker(block=True), []
     with mac_host(mac_backend(), monkeypatch, w) as c:
