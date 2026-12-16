@@ -296,3 +296,12 @@ def test_open_app_launches_a_closed_app(desktop_worker, monkeypatch):
     monkeypatch.setattr(desktop_worker, "_app", lambda sel: app)
     r = asyncio.run(desktop_worker.handle({"id": 1, "op": "open_app", "args": {"bundle_id": "com.apple.calculator"}}))
     assert r["ok"] and calls == ["read", "reopen"]
+
+
+def test_type_text_replace_reaches_the_engine(desktop_worker, monkeypatch):
+    got = []
+    el = types.SimpleNamespace(type_text=lambda text, replace=False: got.append((text, replace)))
+    monkeypatch.setattr(desktop_worker, "_app", lambda sel: types.SimpleNamespace(element=lambda ref: el))
+    for args in ({"app": "a", "ref": "3", "text": "x"}, {"app": "a", "ref": "3", "text": "y", "replace": True}):
+        assert asyncio.run(desktop_worker.handle({"id": 1, "op": "type_text", "args": args}))["ok"]
+    assert got == [("x", False), ("y", True)]

@@ -33,7 +33,8 @@ Actions; a ref is a number from your latest read of that app:
 {"op": "read", "app": "bundle id", "view": "tree" or "both" (adds a screenshot when the model takes images)}
 {"op": "click", "app": "...", "ref": "12"} or {"op": "click", "app": "...", "name": "Save"} (a control's exact name)
 {"op": "click_point", "app": "...", "x": 100, "y": 200} (pixels in the app's last screenshot)
-{"op": "type_text", "app": "...", "ref": "12", "text": "..."} ("name" works here too)
+{"op": "type_text", "app": "...", "ref": "12", "text": "...", "replace": true} ("name" works instead of "ref"; with
+neither, it types into the focused field; "replace": true replaces the field's text, otherwise the text is added)
 {"op": "press_key", "app": "...", "key": "return" or "cmd+a"}
 {"op": "scroll", "app": "...", "direction": "up", "down", "left" or "right"}
 {"op": "paste", "app": "...", "ref": "12", "text": "..."} (Foreground input only)
@@ -57,6 +58,7 @@ _TITLE = re.compile(r'^Window: ("(?:[^"\\]|\\.)*"|.*?), App: ', re.M)
 # vLLM: "maximum context length is N tokens"; others name max_model_len or context_length_exceeded.
 _CONTEXT_FULL = re.compile(r"context.length|max_model_len|maximum context|context window", re.I)
 _BUNDLE = re.compile(BUNDLE_ID)
+_FOCUS = re.compile(r"^Reported (?:AX )?focus in window \d+ at capture: element (\d+)", re.M)
 
 
 def is_stop(heard: str) -> bool:
@@ -101,6 +103,8 @@ def _args(op, a):
              for k, v in args.items())
     if ok and ("ref" in args and not args["ref"].isdigit() or args.get("direction", "up") not in ("up", "down", "left", "right")):
         ok = False
+    if ok and op == "type_text" and a.get("replace") is True:
+        args["replace"] = True
     return args if ok else None
 
 
@@ -132,6 +136,7 @@ class DesktopTask:
         self._stop, self._heard, self._notes, self._screens, self._image = asyncio.Event(), [], [f"Task: {task}"], [], None
         self._seen, self._sent, self._names, self._display, self._deadline = {}, set(), {}, {}, 0.0
         self._changed = False  # the screen changed since the model chose this reply's refs
+        self._shown, self._last, self._repeats = {}, None, 0  # targets the model saw; its last reply; repeats of it
 
     def stop(self) -> None:
         self._stop.set()
@@ -166,6 +171,7 @@ class DesktopTask:
                 raise _End("limit", f"Stopped at the {MAX_STEPS}-step limit.")
             self.steps += 1
             self.messages.append(self._user_message())
+            self._shown = {app: r["targets"] for app, r in self._seen.items()}
             raw = await self._model()
             self.messages.append({"role": "assistant", "content": raw})
             reply, wrong = _parse(raw)
@@ -174,6 +180,14 @@ class DesktopTask:
                 continue
             if "done" in reply:
                 return reply["done"]
+            # temperature 0: a reply that didn't work comes back the same until the context is full
+            same = json.dumps(reply["actions"], sort_keys=True)
+            self._repeats = self._repeats + 1 if same == self._last else 0
+            self._last = same
+            if self._repeats == 2:
+                raise _End("limit", "Stopped: the agent was repeating itself.")
+            if self._repeats:
+                self._notes.append("You sent the same actions again; they did not get the task done. Try another way.")
             if len(reply["actions"]) > 3:  # rejecting the reply made a small model resend it to the step limit
                 reply["actions"] = reply["actions"][:3]
                 self._notes.append("Only the first 3 actions ran; send at most 3.")
@@ -185,8 +199,8 @@ class DesktopTask:
                     raise _End("refused", "The user declined the plan.")
             self._changed = False
             for a in reply["actions"]:
-                # A name is looked up in the newest read, so only refs and points go stale.
-                if self._changed and (a["op"] == "click_point" or "ref" in a):
+                # A name is looked up in the newest read; a ref holds while it names the control the model saw.
+                if self._changed and (a["op"] == "click_point" or "ref" in a and not self._holds(a)):
                     note = "skipped: the screen changed; read again"  # refs belong to the read the model saw
                 else:
                     try:
@@ -267,15 +281,18 @@ class DesktopTask:
         op = a["op"]
         if op not in _ARGS:
             return "refused: unknown op"
-        if op in ("click", "type_text") and "ref" not in a and isinstance(a.get("name"), str):
+        named = isinstance(a.get("name"), str)
+        if "ref" not in a and (op == "click" and named or op == "type_text"):
             app = await self._resolve(a.get("app"))
             if app is None:
                 return "not found"
             if refused := await self._allowed(op, Target(app), ""):  # the app is checked before anything is read
                 return refused
-            ref = self._by_name(self._seen.get(app) or await self._read(app), a["name"])
+            seen = self._seen.get(app) or await self._read(app)
+            ref = self._by_name(seen, a["name"]) if named else (m.group(1) if (m := _FOCUS.search(seen["text"])) else None)
             if ref is None:
-                return f"no single control named {a['name']!r}: read the app and use a ref"
+                return (f"no single control named {a['name']!r}: read the app and use a ref" if named else
+                        "no field has focus: give a ref or a name")
             a = {**a, "ref": ref}
         args = _args(op, a)
         if args is None:
@@ -326,6 +343,12 @@ class DesktopTask:
         self._changed = changed or bool((await self._read(app))["diff"])
         self._observe(app)
         return "ok"
+
+    def _holds(self, a):
+        """Whether the action's ref still names, in the newest read, the control the model saw under it."""
+        app, ref = self._names.get(a.get("app"), a.get("app")), str(a.get("ref"))
+        now = self._seen.get(app, {}).get("targets", {}).get(ref)
+        return now is not None and now == self._shown.get(app, {}).get(ref)
 
     @staticmethod
     def _by_name(seen, name):

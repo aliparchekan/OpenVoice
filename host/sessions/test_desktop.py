@@ -102,7 +102,8 @@ def test_stop_before_next_action():
 
 
 def test_limit_steps():
-    out, _, bodies, _ = run([CLICK], approval="auto")
+    key = {"actions": [{"op": "press_key", "app": "com.apple.mail", "key": "down"}]}
+    out, _, bodies, _ = run([CLICK if i % 2 else key for i in range(31)], approval="auto")  # never the same twice
     assert out["status"] == "limit" and out["steps"] == MAX_STEPS == 30 and len(bodies) == 30
 
 
@@ -355,3 +356,49 @@ def test_click_by_name_never_reads_an_app_before_its_check():
     named = {"actions": [{"op": "click", "app": "Keychain Access", "name": "Unlock"}]}
     out, w, _, _ = run([named, {"done": "ok"}], approval="auto")
     assert "read" not in w.calls
+
+
+def test_type_text_without_a_ref_types_into_the_focused_field():
+    # After cmd+shift+g the model types the path with no ref: the read names the focused element, which is checked
+    # like any other target (a focused password field is still refused).
+    focused = TEXT + "\nReported AX focus in window 0 at capture: element 3."
+    typed = {"actions": [{"op": "type_text", "app": "com.apple.mail", "text": "/tmp", "replace": True}]}
+    out, w, _, _ = run([typed, {"done": "ok"}], approval="auto", worker=FakeWorker(text=focused))
+    assert ("type_text", {"app": "com.apple.mail", "ref": "3", "text": "/tmp", "replace": True}) in w.args
+    secret = TEXT + "\nReported AX focus in window 0 at capture: element 2."
+    out, w, bodies, _ = run([typed, {"done": "ok"}], approval="auto", worker=FakeWorker(text=secret))
+    assert "type_text" not in w.calls and "password" in bodies[1]["messages"][-1]["content"]
+    out, w, bodies, _ = run([typed, {"done": "ok"}], approval="auto")
+    assert "type_text" not in w.calls and "no field has focus" in bodies[1]["messages"][-1]["content"]
+
+
+class ShiftingWorker(FakeWorker):
+    """After a click, ref 1 is a different control: a ref the model chose before the change no longer holds."""
+    def __init__(self, shift):
+        super().__init__()
+        self.shift, self.clicked = shift, False
+
+    async def call(self, op, **args):
+        r = await super().call(op, **args)
+        self.clicked |= op == "click"
+        if op == "read" and self.clicked and self.shift:
+            r = {**r, "targets": {**TARGETS, "1": {"role": "button", "name": "Archive", "identifier": ""}}}
+        return r
+
+
+def test_a_ref_still_naming_the_same_control_runs_after_a_change():
+    # Skipping every later ref after a change made the 30B resend the same reply until the context was full.
+    two = {"actions": [{"op": "click", "app": "com.apple.mail", "ref": "3"},
+                       {"op": "click", "app": "com.apple.mail", "ref": "1"}]}
+    read = {"actions": [{"op": "read", "app": "com.apple.mail"}]}  # the refs come from a read the model saw
+    _, w, _, _ = run([read, two, {"done": "ok"}], approval="auto", worker=ShiftingWorker(shift=False))
+    assert w.calls.count("click") == 2
+    _, w, bodies, _ = run([read, two, {"done": "ok"}], approval="auto", worker=ShiftingWorker(shift=True))
+    assert w.calls.count("click") == 1 and "skipped: the screen changed" in bodies[2]["messages"][-1]["content"]
+
+
+def test_the_same_reply_three_times_ends_the_task():
+    same = {"actions": [{"op": "press_key", "app": "com.apple.mail", "key": "down"}], "say": "x"}
+    out, w, bodies, _ = run([same], approval="auto")
+    assert out["status"] == "limit" and out["steps"] == 3 and "repeating" in out["result"]
+    assert "same actions again" in bodies[2]["messages"][-1]["content"]
