@@ -336,3 +336,22 @@ def test_more_than_three_actions_runs_the_first_three():
     out, w, bodies, _ = run([four, {"done": "ok"}], approval="auto")
     assert out["status"] == "done" and w.calls == ["list_apps"] * 3
     assert "Only the first 3" in bodies[1]["messages"][-1]["content"]
+
+
+def test_click_by_name_runs_every_action_and_keeps_the_checks():
+    # Models read "22 button 7" as the 2 key, so a control can be named instead; a name is looked up in the newest
+    # read, so later actions of the same reply are not skipped after a change, and the target is checked as usual.
+    named = {"actions": [{"op": "type_text", "app": "com.apple.mail", "name": "subject", "text": "hi"},
+                         {"op": "click", "app": "com.apple.mail", "name": "Send"},
+                         {"op": "click", "app": "com.apple.mail", "name": "Nope"}]}
+    out, w, bodies, asked = run([named, {"done": "ok"}], approval="task", apps=["com.apple.mail"],
+                                answer=lambda kind: "no" if kind == "action" else "yes")
+    assert ("type_text", {"app": "com.apple.mail", "ref": "3", "text": "hi"}) in w.args
+    assert asked == ["plan", "action"] and "click" not in w.calls  # Send still asks; "no" leaves it undone
+    assert "no single control named 'Nope'" in bodies[1]["messages"][-1]["content"]
+
+
+def test_click_by_name_never_reads_an_app_before_its_check():
+    named = {"actions": [{"op": "click", "app": "Keychain Access", "name": "Unlock"}]}
+    out, w, _, _ = run([named, {"done": "ok"}], approval="auto")
+    assert "read" not in w.calls
