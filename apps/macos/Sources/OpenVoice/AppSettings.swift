@@ -177,7 +177,11 @@ final class AppSettings: ObservableObject {
 
     /// Labs: Agent operating Mac apps (Settings → Labs). Off by default.
     @Published var computerUse: ComputerUseSettings {
-        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(computerUse), forKey: Keys.computerUse) }
+        didSet {
+            UserDefaults.standard.set(try? JSONEncoder().encode(computerUse), forKey: Keys.computerUse)
+            // The engine path is applied when committed (Settings → Labs), not on each keystroke.
+            if computerUse.enabled != oldValue.enabled { HostSupervisor.shared.applyNotesAndTools() }
+        }
     }
 
     /// The host's accepted range and default for `vad.end_silence_ms`.

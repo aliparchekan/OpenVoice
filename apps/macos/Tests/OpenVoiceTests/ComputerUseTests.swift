@@ -53,6 +53,16 @@ struct ComputerUseTests {
         #expect(NSDictionary(dictionary: try #require(options["computer"] as? [String: Any])) == NSDictionary(dictionary: settings.options))
     }
 
+    @MainActor @Test func computerUseNeverFollowsACloudTextModel() {
+        let cloud = StageEndpoint(url: "https://api.example.com", model: "big", consentedHost: "api.example.com")
+        let env = StageEndpoints.environment([.llm: cloud], keys: { $0 == .llm ? "sk-test" : nil })
+        #expect(env["OPENVOICE_CUA_URL"] == "http://127.0.0.1:8101")
+        #expect(env["OPENVOICE_CUA_MODEL"] == HostSupervisor.textModel)
+        #expect(env["OPENVOICE_CUA_KEY"] == nil)
+        let own = StageEndpoint(url: "https://cua.example.com", model: "c", consentedHost: "cua.example.com")
+        #expect(StageEndpoints.environment([.llm: cloud, .cua: own], keys: { _ in nil })["OPENVOICE_CUA_URL"] == "https://cua.example.com")
+    }
+
     @MainActor @Test func computerStageIsAnEndpointStage() {
         #expect(Stage.cua.envName == "CUA")
         let env = StageEndpoints.environment(

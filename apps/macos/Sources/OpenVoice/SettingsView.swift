@@ -153,8 +153,7 @@ struct SettingsView: View {
         return Dictionary(uniqueKeysWithValues: all.filter { $0.key != mode }.map { ($0.key.label, $0.value) })
     }
 
-    /// Computer use: Agent operating Mac apps. Its permissions belong to "Jiuwen CUA", the engine's
-    /// app; the buttons only open the panes, they don't read the state.
+    /// Computer use: Agent operating Mac apps. Its permissions belong to the computer-use helper app; the buttons only open the panes, they don't read the state.
     @ViewBuilder private var labs: some View {
         Toggle(tr("Let the agent use apps on this Mac", "允许 agent 使用这台 Mac 上的应用"), isOn: $settings.computerUse.enabled)
         if settings.computerUse.enabled {
@@ -179,7 +178,8 @@ struct SettingsView: View {
             }
             TextField(tr("Engine Python", "引擎 Python"), text: $settings.computerUse.enginePython,
                       prompt: Text("/path/to/computer-use/.venv/bin/python"))
-            LabeledContent(tr("Jiuwen CUA needs", "Jiuwen CUA 需要")) {
+                .onSubmit { supervisor.applyNotesAndTools() }
+            LabeledContent(tr("The computer-use helper app needs", "电脑操作辅助应用需要")) {
                 HStack {
                     Button(tr("Accessibility", "辅助功能")) { Self.openPrivacy("Privacy_Accessibility") }
                     Button(tr("Screen Recording", "屏幕录制")) { Self.openPrivacy("Privacy_ScreenCapture") }

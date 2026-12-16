@@ -135,6 +135,13 @@ final class StageEndpoints: ObservableObject {
             environment["OPENVOICE_MT_URL"] = "http://127.0.0.1:8101"
             environment["OPENVOICE_MT_MODEL"] = HostSupervisor.textModel
         }
+        // Computer use sees the screen: without a server of its own it never follows a text model off this
+        // Mac (the host would fall back to it), only the local one; a cloud one needs its own consent.
+        if environment["OPENVOICE_CUA_URL"] == nil, let llm = environment["OPENVOICE_LLM_URL"],
+           check(url: llm, hasKey: false)?.local == false {
+            environment["OPENVOICE_CUA_URL"] = "http://127.0.0.1:8101"
+            environment["OPENVOICE_CUA_MODEL"] = HostSupervisor.textModel
+        }
         // Speech elsewhere: the fast local speech model would be a second, different recognizer.
         if environment["OPENVOICE_ASR_URL"] != nil { environment["OPENVOICE_ASR_FAST_URL"] = "none" }
         return environment

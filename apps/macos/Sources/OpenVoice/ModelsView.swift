@@ -57,7 +57,7 @@ struct ModelsView: View {
                 }
                 if settings.computerUse.enabled {
                     stageRow(.cua, service: nil) {
-                        Text(tr("The text model (built in)", "文本模型（内置）")).tag(Choice.builtIn)
+                        Text(tr("The text model, kept on this Mac", "文本模型，留在本机")).tag(Choice.builtIn)
                         localOptions(.cua)
                     }
                 }
