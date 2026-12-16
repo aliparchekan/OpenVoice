@@ -31,7 +31,8 @@ Actions; a ref is a number from your latest read of that app:
 {"op": "list_apps"}
 {"op": "open_app", "app": "bundle id or app name"}
 {"op": "read", "app": "bundle id", "view": "tree" or "both" (adds a screenshot when the model takes images)}
-{"op": "click", "app": "...", "ref": "12"} or {"op": "click", "app": "...", "name": "Save"} (a control's exact name)
+{"op": "click", "app": "...", "name": "Save"} (a control's exact name: use this when the name is shown) or
+{"op": "click", "app": "...", "ref": "12"} (the number at the start of the control's line, not a number in its name)
 {"op": "click_point", "app": "...", "x": 100, "y": 200} (pixels in the app's last screenshot)
 {"op": "type_text", "app": "...", "ref": "12", "text": "...", "replace": true} ("name" works instead of "ref"; with
 neither, it types into the focused field; "replace": true replaces the field's text, otherwise the text is added)
