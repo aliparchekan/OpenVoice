@@ -1,0 +1,73 @@
+"""Host-side client for host/workers/desktop_worker.py (runs in the engine's Python)."""
+import asyncio
+import json
+import logging
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+_WORKER = Path(__file__).resolve().parent.parent / "workers" / "desktop_worker.py"
+
+
+class WorkerError(Exception):
+    def __init__(self, code: str, detail: str = ""):
+        super().__init__(f"{code}: {detail}")
+        self.code, self.detail = code, detail
+
+
+class DesktopWorker:
+    def __init__(self, python: str, *, action_timeout: float = 20.0):
+        self.python, self.action_timeout = python, action_timeout
+        self._proc = None
+        self._id = 0
+        self._lock = asyncio.Lock()
+
+    async def _spawn(self):
+        # Run by path, not -m: -I would drop the engine's PYTHONPATH. Big limit: replies carry base64 images.
+        self._proc = await asyncio.create_subprocess_exec(
+            self.python, str(_WORKER), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, limit=64 * 1024 * 1024)
+
+    def _kill(self):
+        p, self._proc = self._proc, None
+        if p and p.returncode is None:
+            p.kill()
+        if p:
+            p.stdin.close()
+
+    async def call(self, op: str, **args) -> dict:
+        async with self._lock:
+            if self._proc is None or self._proc.returncode is not None:
+                await self._spawn()
+            self._id += 1
+            rid, t0 = self._id, asyncio.get_running_loop().time()
+            try:
+                self._proc.stdin.write((json.dumps({"id": rid, "op": op, "args": args}) + "\n").encode())
+                await self._proc.stdin.drain()
+                while True:
+                    raw = await asyncio.wait_for(self._proc.stdout.readline(), self.action_timeout)
+                    if not raw:
+                        raise EOFError
+                    reply = json.loads(raw)
+                    if reply.get("id") == rid:
+                        break
+            except asyncio.TimeoutError:
+                self._kill()
+                log.warning("desktop worker op=%s timeout", op)
+                raise WorkerError("worker_failed", "timeout") from None
+            except (EOFError, OSError, ValueError):
+                self._kill()
+                log.warning("desktop worker op=%s died", op)
+                raise WorkerError("worker_failed", "worker exited") from None
+            log.info("desktop worker op=%s ok=%s %.2fs", op, reply.get("ok"), asyncio.get_running_loop().time() - t0)
+            if not reply.get("ok"):
+                e = reply.get("error") or {}
+                raise WorkerError(e.get("code", "error"), e.get("detail", ""))
+            return reply["result"]
+
+    async def close(self) -> None:
+        if self._proc is not None and self._proc.returncode is None:
+            try:
+                await self.call("close")
+            except WorkerError:
+                pass
+        self._kill()
