@@ -187,3 +187,6 @@ def test_targets_skip_summaries_and_keep_names(desktop_worker):
     assert t["2"]["role"] == "unknown" and "Delete" in t["2"]["name"]
     t = desktop_worker._targets("\tToolbar: 1 toolbar Tools")
     assert t["1"]["name"] == "Tools"
+    t = desktop_worker._targets("\t3 button Delete\nFocus flags: 3 (node reports; not confirmed input focus).")
+    assert t["3"] == {"role": "button", "name": "Delete", "identifier": ""}
+    assert desktop_worker._targets("Something new: 4 row X") == {}

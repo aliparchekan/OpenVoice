@@ -50,13 +50,6 @@ def _segments(line):
     return out + [cur]
 
 
-# Top-level summary lines the engine writes around the tree (render/lines.rs: heading ~1816-1860,
-# Selected/Selected menus/Menus unexpanded/Tree partial ~2141-2185, "\nReported focus:" ~1729). They name refs
-# but are not tree entries; indented labels like "Toolbar: 1 toolbar Tools" are real and stay.
-_SUMMARY = ("Window:", "App:", "Tree:", "Tree partial:", "Window title omitted:", "Interaction:", "Selected:",
-            "Selected menus:", "Menus unexpanded:", "Reported focus:")
-
-
 def _merge(old, new):
     # Same ref twice in one read: secure wins, conflicting roles become unknown, else keep the first.
     if "AXSecureTextField" in (old["role"], new["role"]):
@@ -71,7 +64,9 @@ def _merge(old, new):
 def _targets(text):
     out = {}
     for line in text.splitlines():
-        if line.startswith(_SUMMARY):  # summary line, never defines a target
+        # Tree lines start with a ref (root, column 0) or a tab (render/lines.rs node_line/text_block); any other
+        # line is a summary (App:, Selected:, Focus flags:, Reported focus:, ...) and never defines a target.
+        if not line.startswith("\t") and not line[:1].isdigit():
             continue
         for seg in _segments(line.strip()):
             m = _REF.match(seg)
