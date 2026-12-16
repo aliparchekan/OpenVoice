@@ -164,3 +164,15 @@ def test_spawn_failure_and_non_dict_reply(worker, tmp_path, monkeypatch):
             await w.call("list_apps")
         assert e.value.code == "worker_failed" and w._proc is None
     asyncio.run(go2())
+
+
+def test_targets_repeats_and_escapes(desktop_worker):
+    f = desktop_worker._targets("\t7 secure text field PIN, Protected: true\n\n"
+                                "Reported focus: 7 secure text field PIN; text selection: empty at UTF-16 offset 0")
+    assert f["7"]["role"] == "AXSecureTextField"
+    e = desktop_worker._targets('\t\t2 button "5\\" screen" | 3 button X')
+    assert e["2"]["name"] == '5" screen' and e["3"]["name"] == "X"
+    assert desktop_worker._targets("1 button A\n1 link B")["1"]["role"] == "unknown"
+    assert desktop_worker._targets("1 button A\n1 button B")["1"]["name"] == "A"
+    p = desktop_worker._targets("2 button Next\n3 text Page | 2 of 5")
+    assert p["2"]["role"] == "unknown"

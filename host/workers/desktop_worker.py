@@ -21,7 +21,7 @@ _S = {"computer": None, "input": "background", "apps": {}, "last": {}, "shot": {
 # and path steps with " > ", may prefix "Toolbar: ", and prints AXIdentifier as "ID: value".
 _REF = re.compile(r'^(?:[A-Z][\w ]*: )?(\d+)\s+(\S+)(.*)$')
 _STATES = re.compile(r'^\s*(?:[a-z_-]+\s+)?\([^)]*\)')
-_IDENT = re.compile(r'(?:^|[,\s])ID: ("[^"]*"|[^,]+)')
+_IDENT = re.compile(r'(?:^|[,\s])ID: ("(?:[^"\\]|\\.)*"|[^,]+)')
 _FIELD = re.compile(r', [A-Z][\w ]*: ')
 _UNKNOWN = {"role": "unknown", "name": "", "identifier": ""}
 
@@ -35,6 +35,10 @@ def _segments(line):
     """Split on " | " and " > " outside double quotes."""
     out, cur, q, i = [], "", False, 0
     while i < len(line):
+        if q and line[i] == "\\":  # the engine quotes names as JSON strings
+            cur += line[i:i + 2]
+            i += 2
+            continue
         if line[i] == '"':
             q = not q
         if not q and line[i:i + 3] in (" | ", " > "):
@@ -46,15 +50,24 @@ def _segments(line):
     return out + [cur]
 
 
+def _merge(old, new):
+    # Same ref twice in one read: secure wins, conflicting roles become unknown, else keep the first.
+    if "AXSecureTextField" in (old["role"], new["role"]):
+        return old if old["role"] == "AXSecureTextField" else new
+    return old if old["role"] == new["role"] else dict(_UNKNOWN)
+
+
 def _targets(text):
     out = {}
     for line in text.splitlines():
+        if line.strip().startswith("Reported focus:"):  # summary line, never defines a target
+            continue
         for seg in _segments(line.strip()):
             m = _REF.match(seg)
             if not m:
                 m = re.match(r"^(?:[A-Z][\w ]*: )?(\d+)(?:\s|$)", seg)  # a ref we cannot parse: keep it, as unknown
                 if m:
-                    out.setdefault(m.group(1), dict(_UNKNOWN))
+                    out[m.group(1)] = _merge(out[m.group(1)], _UNKNOWN) if m.group(1) in out else dict(_UNKNOWN)
                 continue
             ref, role, rest = m.groups()
             rest = _STATES.sub("", rest, count=1)
@@ -63,11 +76,15 @@ def _targets(text):
             cut = min([x.start() for x in (f, ident) if x] + [len(rest)])
             name = rest[:cut].strip()
             if name.startswith('"') and name.endswith('"') and len(name) > 1:
-                name = name[1:-1]
+                try:
+                    name = json.loads(name)
+                except ValueError:
+                    name = name[1:-1]
             # macOS renders AXSecureTextField as role_detail "password" / state "protected"; the policy keys on the AX name.
             if re.search("password|protected", seg, re.I):
                 role = "AXSecureTextField"
-            out[ref] = {"role": role, "name": name, "identifier": ident.group(1).strip('"') if ident else ""}
+            new = {"role": role, "name": name, "identifier": ident.group(1).strip('"') if ident else ""}
+            out[ref] = _merge(out[ref], new) if ref in out else new
     return out
 
 
