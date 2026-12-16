@@ -17,20 +17,21 @@ TARGETS = {"1": {"role": "button", "name": "Send", "identifier": ""},
 
 
 class FakeWorker:
-    def __init__(self, text=TEXT, on_click=None):
-        self.calls, self.text, self.on_click = [], text, on_click
+    def __init__(self, text=TEXT, on_click=None, diff=None):
+        self.calls, self.text, self.on_click, self.diff = [], text, on_click, diff
 
     async def call(self, op, **args):
         self.calls.append(op)
         if op == "click" and self.on_click:
             await self.on_click()
         if op == "read":
-            return {"bundle_id": "com.apple.mail", "text": self.text, "diff": "+" + self.text, "image_b64": None,
+            return {"bundle_id": "com.apple.mail", "text": self.text, "diff": "+" + self.text if self.diff is None else self.diff, "image_b64": None,
                     "targets": TARGETS}
         if op == "feed_wait":
             return {"sequence": 1, "changed": True}
         if op == "list_apps":
-            return [{"id": 1, "name": "Mail", "bundle_id": "com.apple.mail", "running": True}]
+            return [{"id": 1, "name": "Mail", "bundle_id": "com.apple.mail", "running": True},
+                    {"id": 2, "name": "Keychain Access", "bundle_id": "com.apple.keychainaccess", "running": False}]
         return {}
 
 
@@ -46,7 +47,8 @@ def model(*replies):
     return httpx.MockTransport(serve), bodies
 
 
-def run(replies, *, worker=None, approval="task", apps=(), answer="session", task_hook=None, inp="background"):
+def run(replies, *, worker=None, approval="task", apps=(), answer="session", task_hook=None, inp="background",
+        events=None):
     transport, bodies = model(*replies)
     worker = worker or FakeWorker()
     asked = []
@@ -56,7 +58,8 @@ def run(replies, *, worker=None, approval="task", apps=(), answer="session", tas
         return answer(kind) if callable(answer) else answer
 
     async def emit(kind, data):
-        pass
+        if events is not None:
+            events.append((kind, data))
 
     async def go():
         async with httpx.AsyncClient(transport=transport) as client:
@@ -100,7 +103,7 @@ def test_limit_steps():
 def test_unapproved_app_no_ends_task():
     out, w, _, asked = run([CLICK], answer=lambda k: "yes" if k == "plan" else "no")
     assert out["status"] == "refused" and "app" in asked
-    assert "click" not in w.calls
+    assert "click" not in w.calls and "read" not in w.calls  # nothing of an unapproved app is read
 
 
 def test_auto_never_calls_ask():
@@ -189,10 +192,61 @@ def test_no_feed_is_skipped():
 
 def test_open_app_resolves_name_and_checks():
     open_ = {"actions": [{"op": "open_app", "app": "Mail"}, {"op": "open_app", "app": "Nope"}]}
-    out, w, bodies, asked = run([open_, {"done": "ok"}], answer="no")
-    assert out["status"] == "refused" and "open_app" not in w.calls  # the plan was declined
+    out, w, bodies, asked = run([open_, {"done": "ok"}], answer=lambda k: "yes" if k == "plan" else "no")
+    assert out["status"] == "refused" and asked == ["plan", "app"] and "open_app" not in w.calls
     out, w, bodies, _ = run([open_, {"done": "ok"}], approval="auto")
     assert w.calls.count("open_app") == 1 and "not found" in bodies[1]["messages"][-1]["content"]
+
+
+def test_never_list_app_is_not_read():
+    acts = {"actions": [{"op": "click", "app": "com.apple.keychainaccess", "ref": "1"},
+                        {"op": "open_app", "app": "Keychain Access"},
+                        {"op": "read", "app": "Keychain Access", "view": "both"}]}
+    out, w, bodies, asked = run([acts, {"done": "ok"}], approval="auto")
+    assert w.calls == ["list_apps", "list_apps"] and asked == []  # the name lookups only: no read, no action
+    assert bodies[1]["messages"][-1]["content"].count("refused: app off limits") == 3
+
+
+def test_model_mistake_is_told_not_fatal():
+    class Stale(FakeWorker):
+        async def call(self, op, **args):
+            if op == "click":
+                self.calls.append(op)
+                raise WorkerError("error", "ElementNotFound")
+            return await super().call(op, **args)
+    out, _, bodies, _ = run([CLICK, {"done": "ok"}], worker=Stale(), approval="auto")
+    assert out["status"] == "done" and "click: failed: error" in bodies[1]["messages"][-1]["content"]
+
+
+def test_step_text_never_carries_typed_text():
+    typ = {"say": "typing secret-xyz into Subject",
+           "actions": [{"op": "type_text", "app": "com.apple.mail", "ref": "3", "text": "secret-xyz"}]}
+    events = []
+    _, w, _, _ = run([typ, {"done": "ok"}], approval="auto", events=events)
+    assert "type_text" in w.calls and events
+    assert all(k == "step" and "secret-xyz" not in json.dumps(d) for k, d in events)
+    assert events[0][1]["text"] == "type_text Subject"
+
+
+def test_screen_text_capped_per_message():
+    keys = {"actions": [{"op": "press_key", "app": "com.apple.mail", "key": "down"}] * 3}
+    w = FakeWorker(text="1 button OK\n" + "a" * 5000, diff="b" * 5000)
+    _, _, bodies, _ = run([keys, {"done": "ok"}], worker=w, approval="auto")
+    last = bodies[1]["messages"][-1]["content"]
+    inside = "".join(p.split("</screen>", 1)[0].split("\n", 1)[1] for p in last.split("<screen")[1:])
+    assert len(inside) <= desktop.CUA_OBSERVATION_CHARS + 20  # one newline and the cut marker
+    assert "(earlier change omitted)" in last and last.rstrip().endswith("</screen>")
+
+
+def test_later_ref_skipped_after_screen_change():
+    two = {"actions": [{"op": "click", "app": "com.apple.mail", "ref": "3"},
+                       {"op": "press_key", "app": "com.apple.mail", "key": "down"},
+                       {"op": "click_point", "app": "com.apple.mail", "x": 1, "y": 2}]}
+    _, w, bodies, _ = run([two, {"done": "ok"}], approval="auto")
+    assert w.calls.count("click") == 1 and "press_key" in w.calls and "click_point" not in w.calls
+    assert "click_point: skipped: the screen changed; read again" in bodies[1]["messages"][-1]["content"]
+    _, w, _, _ = run([two, {"done": "ok"}], worker=FakeWorker(diff=""), approval="auto")
+    assert "click_point" in w.calls  # nothing changed: the refs still hold
 
 
 def test_constants():

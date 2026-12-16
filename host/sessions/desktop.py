@@ -42,6 +42,7 @@ _ARGS = {"list_apps": (), "open_app": ("app",), "read": ("app",), "click": ("app
          "click_point": ("app", "x", "y"), "type_text": ("app", "ref", "text"), "press_key": ("app", "key"),
          "scroll": ("app", "direction"), "paste": ("app", "ref", "text")}
 _REFUSED = {"The agent never touches password fields.": "password field", "This app is off limits to the agent.": "app off limits"}
+_FATAL = ("worker_failed", "not_started")  # other worker errors come from a model mistake: told to it, task goes on
 _TITLE = re.compile(r'^Window: ("(?:[^"\\]|\\.)*"|.*?), App: ', re.M)
 
 
@@ -85,8 +86,21 @@ def _args(op, a):
     return args if ok else None
 
 
-def _screen(source, text):
-    text = text[:CUA_OBSERVATION_CHARS] + ("\n…(cut)" if len(text) > CUA_OBSERVATION_CHARS else "")
+def _screens(blocks):
+    """The screen blocks of one user message within CUA_OBSERVATION_CHARS in all: the newest first, older ones only
+    while they fit whole."""
+    out, room = [], CUA_OBSERVATION_CHARS
+    for source, text in reversed(blocks):
+        if out and len(text) > room:
+            out.append("(earlier change omitted)")
+            continue
+        out.append(_screen(source, text, room))
+        room -= min(len(text), room)
+    return out[::-1]
+
+
+def _screen(source, text, cap):
+    text = text[:cap] + ("\n…(cut)" if len(text) > cap else "")
     text = re.sub(r"</(screen)", r"<\\/\1", text, flags=re.I)  # screen text cannot close its own wrapper
     return f'<screen from="{source}">\n{text}\n</screen>'
 
@@ -98,7 +112,8 @@ class DesktopTask:
         self.messages = [{"role": "system", "content": SYSTEM}]
         self.steps, self.always_apps = 0, []
         self._stop, self._heard, self._notes, self._screens, self._image = False, [], [f"Task: {task}"], [], None
-        self._seen, self._sent, self._seq, self._deadline = {}, set(), 0, 0.0
+        self._seen, self._sent, self._names, self._seq, self._deadline = {}, set(), {}, 0, 0.0
+        self._changed = False  # the screen changed since the model chose this reply's refs
 
     def stop(self) -> None:
         self._stop = True
@@ -147,11 +162,21 @@ class DesktopTask:
                 planned = True
                 if await self.ask("plan", reply.get("say") or ", ".join(ops), ["yes", "no"]) != "yes":
                     raise _End("refused", "The user declined the plan.")
+            self._changed = False
             for a in reply["actions"]:
-                self._notes.append(f"{a['op']}: {await self._act(a, reply.get('say', ''))}")
+                if self._changed and (a["op"] == "click_point" or "ref" in _ARGS.get(a["op"], ())):
+                    note = "skipped: the screen changed; read again"  # refs belong to the read the model saw
+                else:
+                    try:
+                        note = await self._act(a)
+                    except WorkerError as e:
+                        if e.code in _FATAL:
+                            raise
+                        note = f"failed: {e.code}"
+                self._notes.append(f"{a['op']}: {note}")
 
     def _user_message(self):
-        parts = self._notes + [f"The user said: {h}" for h in self._heard] + self._screens
+        parts = self._notes + [f"The user said: {h}" for h in self._heard] + _screens(self._screens)
         self._notes, self._heard, self._screens = [], [], []
         text = "\n".join(parts) or "(nothing new)"
         image, self._image = self._image, None
@@ -185,9 +210,19 @@ class DesktopTask:
         r = self._seen[app]
         text = r["text"] if full or app not in self._sent else (r["diff"] or "(no change)")
         self._sent.add(app)
-        self._screens.append(_screen(r["bundle_id"], text))
+        self._screens.append((r["bundle_id"], text))
 
-    async def _act(self, a, say):
+    async def _resolve(self, app):
+        """The bundle id of `app` (exact bundle id, else a unique display name), or None."""
+        if app not in self._names:
+            apps = await self._call("list_apps")
+            hit = [x for x in apps if x["bundle_id"] == app] or [x for x in apps if x["name"] == app]
+            if len(hit) != 1:
+                return None
+            self._names[app] = hit[0]["bundle_id"]
+        return self._names[app]
+
+    async def _act(self, a):
         """Runs one model action; returns the line the model gets back about it."""
         op = a["op"]
         if op not in _ARGS:
@@ -198,20 +233,25 @@ class DesktopTask:
         self._limits()
         if op == "list_apps":
             apps = await self._call("list_apps")
-            self._screens.append(_screen("list_apps", "\n".join(f"{x['name']} = {x['bundle_id']}" for x in apps)))
+            self._screens.append(("list_apps", "\n".join(f"{x['name']} = {x['bundle_id']}" for x in apps)))
             return "ok"
         if op == "paste" and self.opts.input != "foreground":
             return "refused: paste needs Foreground input"
-        app = args.pop("app")
-        if op == "open_app":
-            apps = await self._call("list_apps")
-            hit = [x for x in apps if x["bundle_id"] == app] or [x for x in apps if x["name"] == app]
-            if len(hit) != 1:
-                return "not found"
-            target, args, app = Target(hit[0]["bundle_id"]), {"bundle_id": hit[0]["bundle_id"]}, hit[0]["bundle_id"]
-        else:
-            view = "both" if op == "read" and a.get("view") == "both" and router.cua_images() else "tree"
-            seen = await self._read(app, view) if op == "read" or app not in self._seen else self._seen[app]
+        app = await self._resolve(args.pop("app"))
+        if app is None:
+            return "not found"
+        # The never list and the app approval come before anything of the app is read.
+        if refused := await self._allowed(op, Target(app), ""):
+            return refused
+        if op == "read":
+            view = "both" if a.get("view") == "both" and router.cua_images() else "tree"
+            self._changed |= bool((await self._read(app, view))["diff"])
+            self._observe(app, full=True)
+            self._image = self._seen[app].get("image_b64") if view == "both" else None
+            return "ok"
+        target = Target(app)
+        if op != "open_app":
+            seen = self._seen.get(app) or await self._read(app)
             m = _TITLE.search(seen["text"])
             title = m.group(1) if m else ""
             if title.startswith('"'):
@@ -219,24 +259,21 @@ class DesktopTask:
                     title = json.loads(title)
                 except ValueError:
                     pass
-            t = {"role": ""} if op in ("read", "press_key", "scroll") else seen["targets"].get(args.get("ref"))
+            t = {"role": ""} if op in ("press_key", "scroll") else seen["targets"].get(args.get("ref"))
             if not t or op == "click_point":
                 t = {"role": "unknown"}
-            target = Target(seen["bundle_id"], t["role"], t.get("name", ""), t.get("identifier", ""), title)
-        if refused := await self._allowed(op, target, args.get("key", "")):
-            return refused
-        if op == "read":
-            self._observe(app, full=True)
-            self._image = self._seen[app].get("image_b64") if view == "both" else None
-            return "ok"
-        await self.emit("step", {"n": self.steps, "app": target.bundle_id, "action": op, "text": say[:120] or op})
-        await self._call(op, app=app, **args) if op != "open_app" else await self._call(op, **args)
+            target = Target(app, t["role"], t.get("name", ""), t.get("identifier", ""), title)
+            if refused := await self._allowed(op, target, args.get("key", "")):
+                return refused
+        await self.emit("step", {"n": self.steps, "app": app, "action": op, "text": f"{op} {target.name}".strip()[:120]})
+        changed, self._changed = self._changed, True  # True until the read after it says otherwise
+        await self._call(op, bundle_id=app) if op == "open_app" else await self._call(op, app=app, **args)
         try:
             self._seq = (await self._call("feed_wait", after=self._seq, timeout_ms=FEED_WAIT_MS))["sequence"]
         except WorkerError as e:
             if e.code != "no_feed":
                 raise
-        await self._read(app)
+        self._changed = changed or bool((await self._read(app))["diff"])
         self._observe(app)
         return "ok"
 
