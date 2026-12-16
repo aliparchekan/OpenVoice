@@ -321,3 +321,18 @@ def test_app_question_names_the_app():
     labels = []
     run([CLICK, {"done": "ok"}], answer=lambda k: "yes" if k == "plan" else "session", labels=labels)
     assert "Let the agent use Mail?" in labels
+
+
+def test_bare_action_runs_and_bad_reply_gets_an_example():
+    # A small local model often answers with one action object, or a list of words: the first is taken as one action,
+    # the second is told the exact shape (a vague "expected ..." made Qwen3-4B repeat itself to the step limit).
+    out, w, bodies, _ = run([{"op": "list_apps"}, {"actions": ["open_app", "Mail"]}, {"done": "ok"}], approval="auto")
+    assert out["status"] == "done" and w.calls == ["list_apps"]
+    assert '{"actions": [{"op": ' in bodies[2]["messages"][-1]["content"]
+
+
+def test_more_than_three_actions_runs_the_first_three():
+    four = {"actions": [{"op": "list_apps"}] * 4, "say": "x"}
+    out, w, bodies, _ = run([four, {"done": "ok"}], approval="auto")
+    assert out["status"] == "done" and w.calls == ["list_apps"] * 3
+    assert "Only the first 3" in bodies[1]["messages"][-1]["content"]

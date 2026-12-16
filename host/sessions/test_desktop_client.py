@@ -287,3 +287,12 @@ def test_feed_wait_waits_for_a_frame_after_the_action(desktop_worker, frame_at, 
     r, took = asyncio.run(go())
     assert r["ok"] and r["result"]["changed"] is changed
     assert took >= 0.35 if not changed else took < 0.35
+
+
+def test_open_app_launches_a_closed_app(desktop_worker, monkeypatch):
+    # The engine's reopen() refuses an app that isn't running ("input_unavailable"); a read launches it.
+    calls = []
+    app = types.SimpleNamespace(read=lambda: calls.append("read"), reopen=lambda: calls.append("reopen"))
+    monkeypatch.setattr(desktop_worker, "_app", lambda sel: app)
+    r = asyncio.run(desktop_worker.handle({"id": 1, "op": "open_app", "args": {"bundle_id": "com.apple.calculator"}}))
+    assert r["ok"] and calls == ["read", "reopen"]

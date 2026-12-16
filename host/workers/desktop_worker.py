@@ -212,7 +212,8 @@ _SYNC = {
     "start": _start,
     "list_apps": lambda a: [{"id": x.id, "name": x.display_name, "bundle_id": x.identifier, "running": x.is_running}
                             for x in _comp().list_apps()],
-    "open_app": lambda a: (_app(a["bundle_id"]).reopen(), {})[1],
+    # reopen() refuses an app that isn't running; a read launches it first.
+    "open_app": lambda a: (_app(a["bundle_id"]).read(), _app(a["bundle_id"]).reopen(), {})[2],
     "read": _read,
     "click": lambda a: (_app(a["app"]).element(int(a["ref"])).click(), {})[1],
     "type_text": lambda a: (_app(a["app"]).element(int(a["ref"])).type_text(a["text"]), {})[1],
