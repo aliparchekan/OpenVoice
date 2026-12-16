@@ -1104,6 +1104,41 @@ def test_spoken_stop_during_a_task_question_stops_the_task(monkeypatch, question
     assert w.calls[len(before):] == ["feed_close", "close"] and "click" not in w.calls
 
 
+def test_stop_button_wakes_a_waiting_plan_question(monkeypatch):
+    w = MacWorker()
+    with mac_host(mac_backend(), monkeypatch, w) as c:
+        ev, stopped_at = [], None
+        with c.stream("POST", "/v1/respond?stream=1", json={"text": "reply to Dana", "computer": {"enabled": True}}) as r:
+            for line in r.iter_lines():
+                if not line.startswith("data: "):
+                    continue
+                ev.append(json.loads(line[6:]))
+                if ev[-1].get("kind") == "plan":
+                    stopped_at = time.monotonic()
+                    assert c.post("/v1/task/stop").json() == {"stopped": True}
+    assert time.monotonic() - stopped_at < 5  # not the 120 s question timeout
+    ended = next(e for e in ev if e.get("state") == "ended")
+    assert ended["status"] == "stopped" and ev[-1]["text"] == "Result: Stopped." and "click" not in w.calls
+
+
+def test_task_stop_message_wakes_a_waiting_action_question(monkeypatch):
+    w = MacWorker(button="Send")
+    with mac_host(mac_backend(), monkeypatch, w) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        listen_mac(ws, approval="task")
+        speak(ws)
+        for choice in ("yes", "session"):  # the plan, then Mail
+            ws.send_json({"type": "confirm", "id": until(ws, lambda e: e["type"] == "confirm")[-1]["id"], "choice": choice})
+        assert until(ws, lambda e: e["type"] == "confirm")[-1]["kind"] == "action"
+        t = time.monotonic()
+        ws.send_json({"type": "task_stop"})
+        got = listen_events(ws, "final")
+        assert time.monotonic() - t < 5
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    ended = next(e for e in got if e["type"] == "task")
+    assert ended["status"] == "stopped" and got[-1]["result"]["text"] == "Result: Stopped." and "click" not in w.calls
+
+
 def test_spoken_stop_during_an_mcp_confirm_is_still_a_no():
     mcp = FakeMCP()
     app = create_app(mcp_backend("open_url", asr=("open example.com", "Stop.")), vad_factory=FakeVAD, mcp=mcp)

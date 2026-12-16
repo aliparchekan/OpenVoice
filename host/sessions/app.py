@@ -335,7 +335,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
             warming.add(task)  # a task nobody holds can be collected before it runs
             task.add_done_callback(warming.discard)
 
-    confirmations = {}  # confirm id -> Future[bool], while an action waits for the user
+    confirmations = {}  # confirm id -> (Future, choices: None for an MCP action), while it waits for the user
     speaker_jobs = set()  # labelling threads in flight, across sessions; they can outlive a disconnect
 
     @asynccontextmanager
@@ -654,6 +654,17 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                 lost(e)
                 if e.code == "worker_failed":
                     raise
+
+    def stop_task():
+        """Stops the running task and answers its waiting question no, so it ends now, stopped. MCP confirms (no
+        choices) are left alone. Returns whether a task was running."""
+        if desk["task"] is None:
+            return False
+        desk["task"].stop()  # first, so the "no" wakes a stopped task
+        for cid, (_, choices) in list(confirmations.items()):
+            if choices:
+                resolve(cid, "no")
+        return True
 
     async def feed_off():
         """One user of the window feed is done; the last one closes it (capture runs only while Agent does)."""
@@ -1171,9 +1182,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
     async def task_stop(request: Request):
         """Stops the running computer-use task before its next action (the Stop button)."""
         auth(request)
-        if task := desk["task"]:
-            task.stop()
-        return dict(stopped=task is not None)
+        return dict(stopped=stop_task())
 
     @app.websocket("/v1/listen")
     async def listen(ws: WebSocket):
@@ -1311,8 +1320,6 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                     if not heard:
                         return  # a cough, or nothing recognised: the action keeps waiting
                     if desk["owner"] is worker and is_stop(heard):  # stops this session's task, not just its question
-                        desk["task"].stop()  # first, so the question's "no" wakes a stopped task
-                        resolve(cid, False)
                         await to_task(n, job, heard)
                         return
                     said = prompts.yes_or_no(heard)
@@ -1326,7 +1333,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                 async def to_task(n, job, heard):
                     """Speech while this session's task runs: a stop word stops it, anything else goes to its next step."""
                     if stop := is_stop(heard):
-                        desk["task"].stop()
+                        stop_task()
                     else:
                         desk["task"].say(heard)
                     await send(dict(type="transcript", utterance=n, raw=heard, task="stop" if stop else "said",
@@ -1405,13 +1412,12 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                             resolve(msg.get("id"), choice if choice in CHOICES else msg.get("approve") is True)
                             continue
                         if msg == {"type": "task_stop"}:
-                            if desk["task"]:
-                                desk["task"].stop()
+                            stop_task()
                             continue
                         if msg != {"type": "stop"}:
                             raise invalid()
                         if desk["owner"] is worker:
-                            desk["task"].stop()  # the session ends: its task stops, then is answered
+                            stop_task()  # the session ends: its task stops, then is answered
                         if buf:  # the last piece, under 32 ms: scored padded, kept at its real length
                             await step(bytes(buf), vad(bytes(buf).ljust(vad_module.CHUNK_BYTES, b"\0")))
                         event = seg.flush()
@@ -1438,7 +1444,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
             await ws_fail(ws, exc)
         finally:
             if worker is not None and desk["owner"] is worker:
-                desk["task"].stop()  # before its next action; the cancel below ends the wait for this one
+                stop_task()  # before its next action; the cancel below ends the wait for this one
             for task in tasks:
                 task.cancel()
             if labeller:
