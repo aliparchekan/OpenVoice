@@ -10,6 +10,12 @@ enum HostRespond {
         case delta(String)
         /// An action waits for the user's OK (`POST /v1/confirm`).
         case confirm(id: String, label: String)
+        /// Labs: a computer-use task began / is about to act / ended (see HostListenSession.Event).
+        case taskStarted(String)
+        case step(String)
+        case taskEnded(status: String, text: String, alwaysApps: [String])
+        /// A task's question with `choices` (`POST /v1/confirm` with a `choice`).
+        case choice(id: String, kind: String, label: String, choices: [String])
         /// The whole answer, and the notes it came from.
         case final(text: String, notes: [String])
         case failed(String)
@@ -58,12 +64,22 @@ enum HostRespond {
         }
     }
 
-    /// Answers an action's `confirm` event.
-    static func confirm(id: String, approve: Bool, hostBaseURL: URL) async {
+    /// Answers an action's `confirm` event: `approve`, or the `choice` of a task question.
+    static func confirm(id: String, approve: Bool? = nil, choice: String? = nil, hostBaseURL: URL) async {
         var request = URLRequest(url: HostAddress.httpURL(hostBaseURL).appending(path: "v1/confirm"), timeoutInterval: 10)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: ["id": id, "approve": approve])
+        var body: [String: Any] = ["id": id]
+        if let approve { body["approve"] = approve }
+        if let choice { body["choice"] = choice }
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        _ = try? await URLSession.shared.data(for: request)
+    }
+
+    /// Stops the computer-use task of a typed question (`POST /v1/task/stop`).
+    static func stopTask(hostBaseURL: URL) async {
+        var request = URLRequest(url: HostAddress.httpURL(hostBaseURL).appending(path: "v1/task/stop"), timeoutInterval: 10)
+        request.httpMethod = "POST"
         _ = try? await URLSession.shared.data(for: request)
     }
 
@@ -74,8 +90,18 @@ enum HostRespond {
         switch name {
         case "delta":
             return (object["text"] as? String).map(Event.delta)
-        case "confirm":
-            guard let id = object["id"] as? String else { return nil }
+        case "task", "step", "confirm":
+            // The same shapes as on the socket.
+            var object = object
+            object["type"] = name
+            switch HostListenSession.taskEvent(object) {
+            case .taskStarted(let text): return .taskStarted(text)
+            case .taskStep(let text): return .step(text)
+            case .taskEnded(let status, let text, let apps): return .taskEnded(status: status, text: text, alwaysApps: apps)
+            case .choiceRequest(let id, let kind, let label, let choices, _): return .choice(id: id, kind: kind, label: label, choices: choices)
+            default: break
+            }
+            guard name == "confirm", let id = object["id"] as? String else { return nil }
             return .confirm(id: id, label: object["label"] as? String ?? object["name"] as? String ?? id)
         case "final":
             return .final(text: object["text"] as? String ?? "", notes: object["notes"] as? [String] ?? [])

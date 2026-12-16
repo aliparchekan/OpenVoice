@@ -10,7 +10,7 @@ import os
 /// Events arrive on the main actor, in the order the host sent them.
 /// `sendAudio` may be called from any thread.
 final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
-    enum Event: Sendable {
+    enum Event: Sendable, Equatable {
         case ready
         case speechStart
         /// The sentence being spoken so far, about every 0.6 s.
@@ -38,6 +38,14 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         case confirmRequest(id: String, label: String, timeoutSeconds: Int)
         /// Agent: the user's spoken yes or no to a `confirmRequest`.
         case confirmAnswered
+        /// Labs: a computer-use task began (its text) / is about to take an action (the step's text).
+        case taskStarted(String)
+        case taskStep(String)
+        /// The task ended: `status` (done, stopped, limit, refused, failed), the result line, and the
+        /// bundle ids the user approved "Always" during it.
+        case taskEnded(status: String, text: String, alwaysApps: [String])
+        /// A task's question with `choices` (kind: plan, app or action). Answer with `choose(id:choice:)`.
+        case choiceRequest(id: String, kind: String, label: String, choices: [String], timeoutSeconds: Int)
         /// One sentence failed; the session goes on. `retry`: its audio, to
         /// send again, when the host says trying again may help.
         case sentenceFailed(String, retry: SentenceAudio?)
@@ -188,6 +196,16 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         send(["type": "confirm", "id": id, "approve": approve])
     }
 
+    /// Answers a `choiceRequest`.
+    func choose(id: String, choice: String) {
+        send(["type": "confirm", "id": id, "choice": choice])
+    }
+
+    /// Stops the computer-use task running in this session, before its next action.
+    func stopTask() {
+        send(["type": "task_stop"])
+    }
+
     /// Agent: the host forgets this session's exchanges, after answering
     /// what was already asked.
     func reset() {
@@ -258,7 +276,10 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
             deliver(.speechDropped)
         case "delta":
             deliver(.answerDelta(object["text"] as? String ?? ""))
+        case "task", "step":
+            if let event = Self.taskEvent(object) { deliver(event) }
         case "confirm":
+            if let event = Self.taskEvent(object) { deliver(event); break }
             guard let id = object["id"] as? String else { break }
             deliver(.confirmRequest(id: id, label: Self.actionLabel(object),
                                     timeoutSeconds: object["timeout_s"] as? Int ?? 60))
@@ -283,6 +304,27 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
             finish(.done)
         default:
             break  // transcript: not used yet
+        }
+    }
+
+    /// The event for a computer-use `task`, `step` or task-question `confirm` (one with `choices`);
+    /// nil for anything else, an MCP confirm included.
+    static func taskEvent(_ object: [String: Any]) -> Event? {
+        let text = object["text"] as? String ?? ""
+        switch object["type"] as? String {
+        case "task":
+            if object["state"] as? String == "started" { return .taskStarted(text) }
+            guard object["state"] as? String == "ended" else { return nil }
+            return .taskEnded(status: object["status"] as? String ?? "", text: text,
+                              alwaysApps: object["always_apps"] as? [String] ?? [])
+        case "step":
+            return .taskStep(text)
+        case "confirm":
+            guard let id = object["id"] as? String, let choices = object["choices"] as? [String], !choices.isEmpty else { return nil }
+            return .choiceRequest(id: id, kind: object["kind"] as? String ?? "", label: object["label"] as? String ?? "",
+                                  choices: choices, timeoutSeconds: object["timeout_s"] as? Int ?? 60)
+        default:
+            return nil
         }
     }
 

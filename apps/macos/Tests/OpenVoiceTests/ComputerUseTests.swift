@@ -69,4 +69,46 @@ struct ComputerUseTests {
             [.cua: StageEndpoint(url: "http://127.0.0.1:9000", model: "m", consentedHost: "127.0.0.1")], keys: { _ in nil })
         #expect(env["OPENVOICE_CUA_URL"] == "http://127.0.0.1:9000")
     }
+
+    @Test @MainActor func parsesTaskAndStepEvents() {
+        func event(_ json: String) -> HostListenSession.Event? {
+            let object = try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
+            return HostListenSession.taskEvent(object)
+        }
+        #expect(event(#"{"type":"task","state":"started","text":"Open Mail"}"#) == .taskStarted("Open Mail"))
+        #expect(event(#"{"type":"step","n":2,"app":"Mail","action":"click","text":"Click Compose"}"#) == .taskStep("Click Compose"))
+        #expect(event(#"{"type":"task","state":"ended","text":"Done","status":"done","always_apps":["com.apple.mail"]}"#)
+                == .taskEnded(status: "done", text: "Done", alwaysApps: ["com.apple.mail"]))
+        #expect(event(#"{"type":"confirm","id":"c1","label":"Use Mail?","kind":"app","choices":["session","always","no"],"timeout_s":120}"#)
+                == .choiceRequest(id: "c1", kind: "app", label: "Use Mail?", choices: ["session", "always", "no"], timeoutSeconds: 120))
+        // An MCP confirm has neither kind nor choices: it stays a confirmRequest.
+        #expect(event(#"{"type":"confirm","id":"c2","label":"mac: open_url","timeout_s":60}"#) == nil)
+        // The typed-ask stream carries the same events by name.
+        #expect(HostRespond.event("step", data: #"{"text":"Click Compose"}"#) == .step("Click Compose"))
+    }
+
+    @Test @MainActor func choiceCardOffersHostChoices() {
+        func labels(_ kind: String, _ choices: [String]) -> [String] {
+            AgentChat.choiceButtons(kind: kind, choices: choices).map(\.label)
+        }
+        #expect(labels("app", ["session", "always", "no"]) == ["This session", "Always", "No"])
+        #expect(labels("plan", ["yes", "no"]) == ["Do it", "Don't"])
+        #expect(labels("action", ["yes", "no"]) == ["Do it", "Don't"])
+        #expect(AgentChat.choiceButtons(kind: "app", choices: ["session", "always", "no"]).map(\.choice) == ["session", "always", "no"])
+    }
+
+    @Test func alwaysAppsSavedOnTaskEnd() {
+        var settings = ComputerUseSettings()
+        settings.alwaysApps = ["com.apple.mail"]
+        settings.merge(alwaysApps: ["com.apple.notes", "com.apple.mail", "com.apple.notes"])
+        #expect(settings.alwaysApps == ["com.apple.mail", "com.apple.notes"])
+    }
+
+    @Test func silenceTimerOffWhileTaskRuns() {
+        for cue in [DictationController.SilenceCue.start, .speechEnd, .speechDropped, .confirmAnswered, .answerDelta, .answerDone] {
+            #expect(DictationController.silenceDelay(after: cue, mode: .respond, taskRunning: true) == nil)
+        }
+        #expect(DictationController.silenceDelay(after: .taskEnded, mode: .respond) == .seconds(30))
+        #expect(DictationController.silenceDelay(after: .speechEnd, mode: .respond) == .seconds(90))
+    }
 }

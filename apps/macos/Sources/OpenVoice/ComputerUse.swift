@@ -34,6 +34,11 @@ struct ComputerUseSettings: Codable, Equatable {
         enginePython = try c.decodeIfPresent(String.self, forKey: .enginePython) ?? ""
     }
 
+    /// Adds the bundle ids a task's "Always" answers approved, once each.
+    mutating func merge(alwaysApps added: [String]) {
+        for app in added where !alwaysApps.contains(app) { alwaysApps.append(app) }
+    }
+
     /// The host's switches: both only when on and the engine's python exists.
     var hostEnvironment: [String: String] {
         var isDirectory: ObjCBool = false
