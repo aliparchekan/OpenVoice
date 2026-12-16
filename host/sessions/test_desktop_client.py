@@ -176,3 +176,14 @@ def test_targets_repeats_and_escapes(desktop_worker):
     assert desktop_worker._targets("1 button A\n1 button B")["1"]["name"] == "A"
     p = desktop_worker._targets("2 button Next\n3 text Page | 2 of 5")
     assert p["2"]["role"] == "unknown"
+
+
+def test_targets_skip_summaries_and_keep_names(desktop_worker):
+    t = desktop_worker._targets("\t3 dialog Save changes\nInteraction: 3 modal in window 0")
+    assert t["3"]["role"] == "dialog" and t["3"]["name"] == "Save changes"
+    t = desktop_worker._targets("Selected: 4 row Foo; 5 row Delete all\n\t4 row Foo")
+    assert t["4"]["role"] == "row" and t["4"]["name"] == "Foo" and "5" not in t
+    t = desktop_worker._targets("\t2 button Delete\n\t3 text Page | 2 of 5")
+    assert t["2"]["role"] == "unknown" and "Delete" in t["2"]["name"]
+    t = desktop_worker._targets("\tToolbar: 1 toolbar Tools")
+    assert t["1"]["name"] == "Tools"

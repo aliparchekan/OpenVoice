@@ -50,17 +50,28 @@ def _segments(line):
     return out + [cur]
 
 
+# Top-level summary lines the engine writes around the tree (render/lines.rs: heading ~1816-1860,
+# Selected/Selected menus/Menus unexpanded/Tree partial ~2141-2185, "\nReported focus:" ~1729). They name refs
+# but are not tree entries; indented labels like "Toolbar: 1 toolbar Tools" are real and stay.
+_SUMMARY = ("Window:", "App:", "Tree:", "Tree partial:", "Window title omitted:", "Interaction:", "Selected:",
+            "Selected menus:", "Menus unexpanded:", "Reported focus:")
+
+
 def _merge(old, new):
     # Same ref twice in one read: secure wins, conflicting roles become unknown, else keep the first.
     if "AXSecureTextField" in (old["role"], new["role"]):
         return old if old["role"] == "AXSecureTextField" else new
-    return old if old["role"] == new["role"] else dict(_UNKNOWN)
+    if old["role"] == new["role"]:
+        return old
+    # Keep both names/identifiers so the policy's risky-word check still sees them.
+    join = lambda k: " / ".join(dict.fromkeys(v for v in (old[k], new[k]) if v))  # noqa: E731
+    return {"role": "unknown", "name": join("name"), "identifier": join("identifier")}
 
 
 def _targets(text):
     out = {}
     for line in text.splitlines():
-        if line.strip().startswith("Reported focus:"):  # summary line, never defines a target
+        if line.startswith(_SUMMARY):  # summary line, never defines a target
             continue
         for seg in _segments(line.strip()):
             m = _REF.match(seg)
