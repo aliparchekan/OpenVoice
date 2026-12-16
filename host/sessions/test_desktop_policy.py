@@ -8,6 +8,8 @@ from .options import Options, RespondRequest
 def test_password_field_refused_even_in_auto():
     t = Target("com.apple.Safari", role="AXSecureTextField")
     assert check("type_text", t, approval="auto", approved={"com.apple.Safari"})[0] == "refuse"
+    assert check("type_text", Target("com.apple.Safari", role="axsecuretextfield"), approval="auto",
+                 approved={"com.apple.Safari"})[0] == "refuse"
     t = Target("com.apple.Safari", name="Your Password")
     assert check("type_text", t, approval="auto", approved={"com.apple.Safari"})[0] == "refuse"
 
@@ -40,6 +42,17 @@ def test_risky_click_asks_in_task_mode():
     assert verdict("发送") == "ask_action"
     assert verdict("Empty Trash") == "ask_action"
     assert verdict("Sending options") == "allow"
+
+
+def test_risky_words_are_found_inside_identifiers():
+    ok = {"com.apple.mail"}
+    def verdict(**kw):
+        return check("click", Target("com.apple.mail", **kw), approval="task", approved=ok)[0]
+    assert verdict(identifier="send_button") == "ask_action"
+    assert verdict(identifier="sendButton") == "ask_action"
+    assert verdict(identifier="signOutButton") == "ask_action"
+    assert verdict(identifier="sendingOptions") == "allow"
+    assert verdict(identifier="resendCount") == "allow"
 
 
 def test_return_in_a_compose_window_asks():

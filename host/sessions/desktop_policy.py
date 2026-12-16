@@ -18,9 +18,16 @@ _NEVER_PROCESSES = ("usernotificationcenter", "universalaccessauthwarn")  # macO
 _COMPOSE = ("compose", "reply", "new message", "写邮件", "回复", "新邮件")
 _RETURN_KEYS = ("return", "enter")
 
-# English entries match whole words; CJK entries match as substrings (no spaces between words).
-_RISKY_RE = re.compile("|".join(rf"\b{re.escape(w)}\b" if w.isascii() else re.escape(w) for w in sorted(RISKY_WORDS)),
-                       re.IGNORECASE)
+# English entries match whole tokens (identifiers like send_button or sendButton are split first); CJK entries match as
+# substrings (no spaces between words).
+_ENGLISH = tuple(w for w in RISKY_WORDS if w.isascii())
+_CJK = tuple(w for w in RISKY_WORDS if not w.isascii())
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def _tokens(label: str) -> str:
+    """Lowercase words of a label, space-padded so a phrase like " sign out " matches consecutive tokens."""
+    return " " + " ".join(re.findall(r"[a-z0-9]+", _CAMEL.sub(" ", label).lower())) + " "
 
 
 @dataclass(frozen=True)
@@ -36,14 +43,16 @@ def _never(target: Target) -> str:
     bundle = target.bundle_id.lower()
     if bundle.startswith(_NEVER_PREFIXES) or bundle in _NEVER_BUNDLES or bundle.endswith(_NEVER_PROCESSES):
         return "This app is off limits to the agent."
-    if target.role == "AXSecureTextField" or "password" in f"{target.role} {target.name} {target.identifier}".lower():
+    if target.role.lower() == "axsecuretextfield" or "password" in f"{target.role} {target.name} {target.identifier}".lower():
         return "The agent never touches password fields."
     return ""
 
 
 def _risky(action: str, target: Target, text: str) -> bool:
     if "click" in action:
-        return bool(_RISKY_RE.search(f"{target.name} {target.identifier}"))
+        labels = (target.name, target.identifier)
+        return any(w in _tokens(x) for x in labels for w in map(" {} ".format, _ENGLISH)) or any(
+            w in x for x in labels for w in _CJK)
     if action == "press_key":  # text carries the key, e.g. "return" or "cmd+return"
         key = text.lower().rsplit("+", 1)[-1].strip()
         where = f"{target.window_title} {target.role}".lower()
