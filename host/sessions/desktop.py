@@ -160,7 +160,7 @@ class DesktopTask:
             log.info("desktop task step=%d ops=%s", self.steps, [o if o in _ARGS else "?" for o in ops])
             if not planned:
                 planned = True
-                if await self.ask("plan", reply.get("say") or ", ".join(ops), ["yes", "no"]) != "yes":
+                if await self._ask("plan", reply.get("say") or ", ".join(ops), ["yes", "no"]) != "yes":
                     raise _End("refused", "The user declined the plan.")
             self._changed = False
             for a in reply["actions"]:
@@ -196,6 +196,11 @@ class DesktopTask:
             raise _End("limit", f"Stopped at the {MAX_SECONDS}-second limit.") from None
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
             raise _End("failed", "Failed: model_error") from None
+
+    async def _ask(self, kind, label, choices):
+        answer = await self.ask(kind, label, choices)
+        self._limits()  # stopped while the user was asked: the task ends stopped, whatever the answer
+        return answer
 
     async def _call(self, op, **args):
         self._limits()  # the stop flag is checked before every worker call
@@ -287,7 +292,7 @@ class DesktopTask:
         if target.role == "unknown" and op in ("type_text", "paste"):
             return "refused: unknown field"  # the worker could not see what this field is
         if verdict == "ask_app":
-            answer = await self.ask("app", f"Let the agent use {target.bundle_id}?", ["session", "always", "no"])
+            answer = await self._ask("app", f"Let the agent use {target.bundle_id}?", ["session", "always", "no"])
             if answer not in ("session", "always"):
                 raise _End("refused", f"The user did not allow {target.bundle_id}.")
             self.session_apps.add(target.bundle_id)
@@ -296,7 +301,7 @@ class DesktopTask:
             verdict, reason = check(op, target, approval=self.opts.approval, approved={target.bundle_id}, text=key)
         if verdict == "allow" and target.role == "unknown" and "click" in op and self.opts.approval != "auto":
             verdict, reason = "ask_action", "Click a control the agent cannot identify?"
-        if verdict == "ask_action" and await self.ask(
+        if verdict == "ask_action" and await self._ask(
                 "action", f"{reason} ({target.name or op} in {target.bundle_id})", ["yes", "no"]) != "yes":
             return "refused: the user said no"
         return ""

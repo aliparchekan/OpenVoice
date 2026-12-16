@@ -1310,6 +1310,11 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                         heard = ""
                     if not heard:
                         return  # a cough, or nothing recognised: the action keeps waiting
+                    if desk["owner"] is worker and is_stop(heard):  # stops this session's task, not just its question
+                        desk["task"].stop()  # first, so the question's "no" wakes a stopped task
+                        resolve(cid, False)
+                        await to_task(n, job, heard)
+                        return
                     said = prompts.yes_or_no(heard)
                     resolve(cid, said is True)
                     if said is None:

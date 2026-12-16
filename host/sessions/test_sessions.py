@@ -870,9 +870,9 @@ def test_listen_session_declines_by_message():
 
 
 class MacWorker:
-    """A fake computer-use worker: records each op; `click` waits until `release` is set."""
-    def __init__(self, block=False):
-        self.calls, self.clicked, self.release = [], threading.Event(), threading.Event()
+    """A fake computer-use worker: records each op; `click` waits until `release` is set. Its one button is `button`."""
+    def __init__(self, block=False, button="Reply"):
+        self.calls, self.clicked, self.release, self.button = [], threading.Event(), threading.Event(), button
         if not block:
             self.release.set()
 
@@ -885,8 +885,8 @@ class MacWorker:
         if op == "list_apps":
             return [{"id": 1, "name": "Mail", "bundle_id": "com.apple.mail", "running": True}]
         if op == "read":
-            return {"bundle_id": "com.apple.mail", "text": "1 button Reply", "diff": "", "image_b64": None,
-                    "targets": {"1": {"role": "button", "name": "Reply", "identifier": ""}}}
+            return {"bundle_id": "com.apple.mail", "text": "1 button " + self.button, "diff": "", "image_b64": None,
+                    "targets": {"1": {"role": "button", "name": self.button, "identifier": ""}}}
         if op == "feed_wait":
             return {"sequence": 1, "changed": True}
         return {}
@@ -1075,6 +1075,48 @@ def test_confirm_choice_always_reported(monkeypatch):
     ended = next(e for e in got if e["type"] == "task")
     assert ended["status"] == "done" and ended["always_apps"] == ["com.apple.mail"]
     assert got[-1]["result"]["text"] == "Result: Replied to Dana."
+
+
+@pytest.mark.parametrize("question", ["plan", "action"])
+def test_spoken_stop_during_a_task_question_stops_the_task(monkeypatch, question):
+    """"Stop" is also a no to yes_or_no: while a task's question waits, it stops the task, not just the question."""
+    w = MacWorker(button="Send")  # clicking Send asks first
+    with mac_host(mac_backend(asr=("reply to Dana", "Stop.")), monkeypatch, w) as c, \
+            c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        listen_mac(ws, approval="task")
+        speak(ws)
+        asked = until(ws, lambda e: e["type"] == "confirm")[-1]
+        if question == "action":
+            ws.send_json({"type": "confirm", "id": asked["id"], "choice": "yes"})  # the plan
+            asked = until(ws, lambda e: e["type"] == "confirm")[-1]
+            ws.send_json({"type": "confirm", "id": asked["id"], "choice": "session"})  # Mail
+            asked = until(ws, lambda e: e["type"] == "confirm")[-1]
+        assert asked["kind"] == question
+        before = list(w.calls)
+        speak(ws)
+        said = until(ws, lambda e: e["type"] == "transcript" and "utterance" in e and e["utterance"] == 2)[-1]
+        got = listen_events(ws, "final")
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    assert said["task"] == "stop" and "answer" not in said
+    ended = next(e for e in got if e["type"] == "task")
+    assert ended["status"] == "stopped" and got[-1]["result"]["text"] == "Result: Stopped."
+    assert w.calls[len(before):] == ["feed_close", "close"] and "click" not in w.calls
+
+
+def test_spoken_stop_during_an_mcp_confirm_is_still_a_no():
+    mcp = FakeMCP()
+    app = create_app(mcp_backend("open_url", asr=("open example.com", "Stop.")), vad_factory=FakeVAD, mcp=mcp)
+    with TestClient(app, base_url="http://127.0.0.1") as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        listen_respond(ws)
+        speak(ws)
+        listen_events(ws, "confirm")
+        speak(ws)
+        got = listen_events(ws, "final")
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    assert {"type": "transcript", "utterance": 2, "raw": "Stop.", "answer": "no"} in got
+    assert mcp.ran == [] and got[-1]["result"]["tool_calls"][0]["approved"] is False
 
 
 def test_confirm_choice_over_http(monkeypatch):
