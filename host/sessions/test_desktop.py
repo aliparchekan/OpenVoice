@@ -332,11 +332,26 @@ def test_bare_action_runs_and_bad_reply_gets_an_example():
     assert '{"actions": [{"op": ' in bodies[2]["messages"][-1]["content"]
 
 
-def test_more_than_three_actions_runs_the_first_three():
-    four = {"actions": [{"op": "list_apps"}] * 4, "say": "x"}
-    out, w, bodies, _ = run([four, {"done": "ok"}], approval="auto")
-    assert out["status"] == "done" and w.calls == ["list_apps"] * 3
-    assert "Only the first 3" in bodies[1]["messages"][-1]["content"]
+def test_more_than_six_actions_runs_the_first_six():
+    # A sum on Calculator is six clicks: one reply does it, instead of two model rounds.
+    seven = {"actions": [{"op": "list_apps"}] * 7, "say": "x"}
+    out, w, bodies, _ = run([seven, {"done": "ok"}], approval="auto")
+    assert out["status"] == "done" and w.calls == ["list_apps"] * 6
+    assert "Only the first 6" in bodies[1]["messages"][-1]["content"]
+
+
+def test_a_missing_name_made_of_buttons_gets_a_hint():
+    digits = dict(TARGETS, **{"7": {"role": "button", "name": "2", "identifier": ""},
+                              "8": {"role": "button", "name": "3", "identifier": ""}})
+
+    class Keypad(FakeWorker):
+        async def call(self, op, **args):
+            r = await super().call(op, **args)
+            return {**r, "targets": digits} if op == "read" else r
+    reply = {"actions": [{"op": "click", "app": "com.apple.mail", "name": "23"}]}
+    _, w, bodies, _ = run([reply, {"done": "ok"}], approval="auto", worker=Keypad())
+    assert "click" not in w.calls
+    assert "click them one at a time: '2', '3'" in bodies[1]["messages"][-1]["content"]
 
 
 def test_click_by_name_runs_every_action_and_keeps_the_checks():
@@ -488,3 +503,11 @@ def test_type_text_without_a_ref_prefers_the_focused_text_input():
     typed = {"actions": [{"op": "type_text", "app": "com.apple.mail", "text": "Receipts", "replace": True}]}
     _, w, _, _ = run([typed, {"done": "ok"}], approval="auto", worker=FocusWorker())
     assert ("type_text", {"app": "com.apple.mail", "ref": "3", "text": "Receipts", "replace": True}) in w.args
+
+
+def test_every_action_is_followed_by_its_own_read():
+    # `changed or read()` skipped the read once anything had changed: the model saw the first click's diff six times.
+    keys = {"actions": [{"op": "press_key", "app": "com.apple.mail", "key": "down"}] * 3}
+    _, w, _, _ = run([keys, {"done": "ok"}], approval="auto")
+    after = w.calls[w.calls.index("press_key"):]
+    assert after == ["press_key", "feed_wait", "read"] * 3
