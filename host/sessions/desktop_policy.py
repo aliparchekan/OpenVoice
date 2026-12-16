@@ -13,13 +13,24 @@ RISKY_WORDS = frozenset({
     "sign out", "log out", "发送", "提交", "发布", "购买", "支付", "下单", "删除", "移除", "退出登录"})
 
 _NEVER_PREFIXES = ("com.apple.systempreferences", "com.apple.keychainaccess")
-_NEVER_BUNDLES = ("dev.openvoice.app", "com.openjiuwen.cua")
+# Password managers, system authentication prompts, and apps that run what is typed into them (a model must never
+# run code). shortcut: named list, not a category check; extend when a new password manager/terminal shows up.
+_NEVER_BUNDLES = ("dev.openvoice.app", "com.openjiuwen.cua", "com.apple.passwords", "com.1password.1password",
+                  "com.agilebits.onepassword7", "com.agilebits.onepassword-osx", "com.bitwarden.desktop",
+                  "com.apple.securityagent", "com.apple.coreservices.uiagent", "com.apple.terminal",
+                  "com.googlecode.iterm2", "com.apple.scripteditor2")
 _NEVER_PROCESSES = ("usernotificationcenter", "universalaccessauthwarn")  # macOS permission dialogs
-_COMPOSE = ("compose", "reply", "new message", "写邮件", "回复", "新邮件")
+# Where Return or a ⌘/⌃ shortcut can send a message. shortcut: named apps, extend when another messaging app shows up.
+_MESSAGING = ("com.apple.mobilesms", "com.apple.mail", "com.microsoft.outlook", "com.tinyspeck.slackmacgap",
+              "com.microsoft.teams2", "net.whatsapp.whatsapp", "ru.keepcoder.telegram", "com.tencent.xinwechat")
+# shortcut: a compose window is recognised by its title only; misses one titled after its subject alone.
+_COMPOSE = re.compile(r"compose|reply|new message|(?<![a-z])(?:re|fwd?):|写邮件|回复|新邮件", re.I)
 _RETURN_KEYS = ("return", "enter")
+_MODIFIERS = {"⌘": "cmd+", "⌃": "ctrl+", "⌥": "alt+", "⇧": "shift+"}
 
 # English entries match whole tokens (identifiers like send_button or sendButton are split first); CJK entries match as
-# substrings (no spaces between words).
+# substrings (no spaces between words). shortcut: matches the control's name and identifier, not what it does; a
+# button labelled with an icon only passes, so extend the words when one is found.
 _ENGLISH = tuple(w for w in RISKY_WORDS if w.isascii())
 _CJK = tuple(w for w in RISKY_WORDS if not w.isascii())
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
@@ -53,11 +64,26 @@ def _risky(action: str, target: Target, text: str) -> bool:
         labels = (target.name, target.identifier)
         return any(w in _tokens(x) for x in labels for w in map(" {} ".format, _ENGLISH)) or any(
             w in x for x in labels for w in _CJK)
-    if action == "press_key":  # text carries the key, e.g. "return" or "cmd+return"
-        key = text.lower().rsplit("+", 1)[-1].strip()
-        where = f"{target.window_title} {target.role}".lower()
-        return key in _RETURN_KEYS and any(w in where for w in _COMPOSE)
+    if action == "press_key":  # text carries the key, e.g. "return", "cmd+return" or "⇧⌘D"
+        mods, key = _key(text)
+        sends = key in _RETURN_KEYS or bool(mods & {"cmd", "command", "ctrl", "control"})
+        return sends and (target.bundle_id.lower() in _MESSAGING or bool(_COMPOSE.search(target.window_title)))
     return False
+
+
+def _key(text: str) -> tuple[set[str], str]:
+    """The modifiers and the key of a press_key key, written "cmd+shift+d" or "⇧⌘D"."""
+    s = text.lower()
+    for symbol, word in _MODIFIERS.items():
+        s = s.replace(symbol, word)
+    *mods, key = [p.strip() for p in s.split("+")]
+    return set(mods), key
+
+
+def _types_text(text: str) -> bool:
+    """A key that types a character: text belongs in type_text, which is checked against its field."""
+    mods, key = _key(text)
+    return len(text) == 1 and text.isprintable() or len(key) == 1 and key.isprintable() and mods <= {"shift", ""}
 
 
 def check(action: str, target: Target, *, approval: str, approved: set[str], text: str = "") -> tuple[Verdict, str]:
@@ -65,6 +91,8 @@ def check(action: str, target: Target, *, approval: str, approved: set[str], tex
     inspected here."""
     if reason := _never(target):
         return "refuse", reason
+    if action == "press_key" and _types_text(text):
+        return "refuse", "type text with type_text"
     auto = approval == "auto"
     if target.bundle_id not in approved and not auto:
         return "ask_app", "Allow the agent to use this app?"

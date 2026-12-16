@@ -56,11 +56,44 @@ def test_risky_words_are_found_inside_identifiers():
 
 
 def test_return_in_a_compose_window_asks():
-    ok = {"com.apple.mail"}
-    t = Target("com.apple.mail", window_title="New Message")
+    ok = {"com.example.editor"}
+    t = Target("com.example.editor", window_title="New Message")
     assert check("press_key", t, approval="task", approved=ok, text="cmd+return")[0] == "ask_action"
-    assert check("press_key", Target("com.apple.mail", window_title="Inbox"), approval="task", approved=ok,
+    assert check("press_key", Target("com.example.editor", window_title="Inbox"), approval="task", approved=ok,
                  text="return")[0] == "allow"
+
+
+def test_sending_keys_ask_in_messaging_apps_and_compose_windows():
+    def verdict(bundle, key, title=""):
+        return check("press_key", Target(bundle, window_title=title), approval="task", approved={bundle}, text=key)[0]
+    assert verdict("com.apple.MobileSMS", "return") == "ask_action"
+    assert verdict("com.apple.mail", "⇧⌘D", "Re: lunch") == "ask_action"
+    assert verdict("com.apple.mail", "⌘Return", "Re: lunch") == "ask_action"
+    assert verdict("com.example.editor", "⇧⌘D", "Re: lunch") == "ask_action"  # the title alone
+    assert verdict("com.example.editor", "ctrl+s", "FWD: notes") == "ask_action"
+    assert verdict("com.example.editor", "enter", "回复 Dana") == "ask_action"
+    assert verdict("com.example.editor", "return", "Score: 5") == "allow"  # "re:" inside a word is no reply
+    assert verdict("com.example.editor", "cmd+a", "Notes") == "allow"
+    assert verdict("com.apple.MobileSMS", "down") == "allow"
+    t = Target("com.apple.MobileSMS")
+    assert check("press_key", t, approval="auto", approved=set(), text="return")[0] == "allow"  # auto never asks
+
+
+@pytest.mark.parametrize("approval", ["task", "auto"])
+def test_a_single_character_key_is_refused(approval):
+    ok, t = {"com.example.editor"}, Target("com.example.editor")
+    assert check("press_key", t, approval=approval, approved=ok, text="a") == ("refuse", "type text with type_text")
+    assert check("press_key", t, approval=approval, approved=ok, text="shift+A")[0] == "refuse"
+    for key in ("cmd+a", "space", "down", "escape"):
+        assert check("press_key", t, approval=approval, approved=ok, text=key)[0] == "allow"
+
+
+@pytest.mark.parametrize("bundle", ["com.apple.Passwords", "com.1password.1password", "com.agilebits.onepassword7",
+                                    "com.bitwarden.desktop", "com.apple.SecurityAgent", "com.apple.coreservices.uiagent",
+                                    "com.apple.Terminal", "com.googlecode.iterm2", "com.apple.ScriptEditor2"])
+def test_password_managers_terminals_and_system_prompts_refused_in_auto(bundle):
+    assert check("click", Target(bundle), approval="auto", approved={bundle}) == (
+        "refuse", "This app is off limits to the agent.")
 
 
 def test_risky_click_runs_in_auto():
