@@ -581,6 +581,11 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                         messages.append({"role": "tool", "tool_call_id": c["id"],
                                          "content": f"There is no {c['name']} tool. Answer without it."})
                         continue
+                    if c["name"] == "do_on_mac" and any(x["name"] == "do_on_mac" for x in calls):
+                        # a retried task doubles the wait and repeats what just failed
+                        messages.append({"role": "tool", "tool_call_id": c["id"], "content":
+                                         "Not done: a task already ran for this request. Tell the user its result."})
+                        continue
                     approved = None
                     if c["name"] in mcp_tools and mcp_tools.needs_confirm(c["name"]):
                         # An action asks the user first (AGENTS.md safety rules); a plain request cannot ask.

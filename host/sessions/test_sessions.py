@@ -2420,3 +2420,26 @@ def test_without_stutter_the_clean_up_is_unchanged():
     r, chats = styled("My name is Joe, Joe, John.", {})
     assert "The speaker stutters." not in chats[0][0]["content"]
     assert json.loads(chats[0][1]["content"])["transcript"] == "My name is Joe, Joe, John."
+
+
+def test_one_mac_task_per_request(monkeypatch):
+    """A model that calls do_on_mac again after a task ended doubles the wait; the second call runs nothing."""
+    tasks, tool_results = [], []
+
+    def serve(req):
+        body = json.loads(req.read())
+        if not body.get("stream"):
+            n = sum(m["role"] == "assistant" for m in body["messages"])
+            if n == 0:
+                tasks.append(1)
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(MAC_STEPS[min(n, 1)])}}]})
+        msgs = body["messages"]
+        tool_results[:] = [m["content"] for m in msgs if m["role"] == "tool"]
+        if sum(m["role"] == "tool" for m in msgs) < 2:
+            return sse_chat(tool_calls=[{"id": f"c{len(msgs)}", "function": {
+                "name": "do_on_mac", "arguments": "{\"task\": \"reply to Dana\"}"}}])
+        return sse_chat("Result: " + msgs[-1]["content"])
+    with mac_host(httpx.MockTransport(serve), monkeypatch, MacWorker()) as c:
+        c.post("/v1/respond", json={"text": "reply to Dana", "computer": {"enabled": True, "approval": "auto"}})
+    assert len(tasks) == 1 and tool_results[0] == "Replied to Dana."
+    assert "already ran" in tool_results[1]
