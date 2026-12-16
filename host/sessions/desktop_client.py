@@ -27,17 +27,26 @@ class DesktopWorker:
             self.python, str(_WORKER), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, limit=64 * 1024 * 1024)
 
-    def _kill(self):
+    async def _kill(self):
         p, self._proc = self._proc, None
-        if p and p.returncode is None:
+        if p is None:
+            return
+        if p.returncode is None:
             p.kill()
-        if p:
-            p.stdin.close()
+        p.stdin.close()
+        try:
+            await asyncio.wait_for(p.wait(), 2)  # reap, so the pipes and transport close
+        except asyncio.TimeoutError:
+            pass
 
     async def call(self, op: str, **args) -> dict:
         async with self._lock:
             if self._proc is None or self._proc.returncode is not None:
-                await self._spawn()
+                try:
+                    await self._spawn()
+                except OSError:
+                    log.warning("desktop worker op=%s spawn failed", op)
+                    raise WorkerError("worker_failed", "cannot start worker") from None
             self._id += 1
             rid, t0 = self._id, asyncio.get_running_loop().time()
             try:
@@ -48,14 +57,16 @@ class DesktopWorker:
                     if not raw:
                         raise EOFError
                     reply = json.loads(raw)
+                    if not isinstance(reply, dict):
+                        raise ValueError
                     if reply.get("id") == rid:
                         break
             except asyncio.TimeoutError:
-                self._kill()
+                await self._kill()
                 log.warning("desktop worker op=%s timeout", op)
                 raise WorkerError("worker_failed", "timeout") from None
             except (EOFError, OSError, ValueError):
-                self._kill()
+                await self._kill()
                 log.warning("desktop worker op=%s died", op)
                 raise WorkerError("worker_failed", "worker exited") from None
             log.info("desktop worker op=%s ok=%s %.2fs", op, reply.get("ok"), asyncio.get_running_loop().time() - t0)
@@ -70,4 +81,4 @@ class DesktopWorker:
                 await self.call("close")
             except WorkerError:
                 pass
-        self._kill()
+        await self._kill()

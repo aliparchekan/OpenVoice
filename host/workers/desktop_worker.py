@@ -17,9 +17,13 @@ import time
 
 _S = {"computer": None, "input": "background", "apps": {}, "last": {}, "shot": {},
       "preview": None, "stream": None}
-# `<ref> <role> "<name>" ...` on each tree line of an observation.
-_LINE = re.compile(r'^\s*(\d+) (\w+)(?: "([^"]*)")?(.*)$')
-_IDENT = re.compile(r'(?:identifier|id)[=:] ?"?([^"\s,]+)')
+# One ref segment: `<ref> <role> [(states)] [name][, Field: v]`. The engine joins refs on a line with " | "
+# and path steps with " > ", may prefix "Toolbar: ", and prints AXIdentifier as "ID: value".
+_REF = re.compile(r'^(?:[A-Z][\w ]*: )?(\d+)\s+(\S+)(.*)$')
+_STATES = re.compile(r'^\s*(?:[a-z_-]+\s+)?\([^)]*\)')
+_IDENT = re.compile(r'(?:^|[,\s])ID: ("[^"]*"|[^,]+)')
+_FIELD = re.compile(r', [A-Z][\w ]*: ')
+_UNKNOWN = {"role": "unknown", "name": "", "identifier": ""}
 
 
 class Err(Exception):
@@ -27,18 +31,43 @@ class Err(Exception):
         self.code, self.detail = code, detail
 
 
+def _segments(line):
+    """Split on " | " and " > " outside double quotes."""
+    out, cur, q, i = [], "", False, 0
+    while i < len(line):
+        if line[i] == '"':
+            q = not q
+        if not q and line[i:i + 3] in (" | ", " > "):
+            out.append(cur)
+            cur, i = "", i + 3
+            continue
+        cur += line[i]
+        i += 1
+    return out + [cur]
+
+
 def _targets(text):
     out = {}
     for line in text.splitlines():
-        m = _LINE.match(line)
-        if not m:
-            continue
-        ref, role, name, rest = m.groups()
-        ident = _IDENT.search(rest)
-        # Policy keys on AXSecureTextField; the engine may print "secureTextField".
-        if "secure" in role.lower():
-            role = "AXSecureTextField"
-        out[ref] = {"role": role, "name": name or "", "identifier": ident.group(1) if ident else ""}
+        for seg in _segments(line.strip()):
+            m = _REF.match(seg)
+            if not m:
+                m = re.match(r"^(?:[A-Z][\w ]*: )?(\d+)(?:\s|$)", seg)  # a ref we cannot parse: keep it, as unknown
+                if m:
+                    out.setdefault(m.group(1), dict(_UNKNOWN))
+                continue
+            ref, role, rest = m.groups()
+            rest = _STATES.sub("", rest, count=1)
+            ident = _IDENT.search(rest)
+            f = _FIELD.search(rest)
+            cut = min([x.start() for x in (f, ident) if x] + [len(rest)])
+            name = rest[:cut].strip()
+            if name.startswith('"') and name.endswith('"') and len(name) > 1:
+                name = name[1:-1]
+            # macOS renders AXSecureTextField as role_detail "password" / state "protected"; the policy keys on the AX name.
+            if re.search("password|protected", seg, re.I):
+                role = "AXSecureTextField"
+            out[ref] = {"role": role, "name": name, "identifier": ident.group(1).strip('"') if ident else ""}
     return out
 
 
@@ -49,21 +78,19 @@ def _comp():
 
 
 def _app(sel):
+    """Resolve sel through list_apps (exact identifier, else a unique display name); act on that app only."""
     if sel not in _S["apps"]:
-        try:
-            _S["apps"][sel] = _comp().app(sel)
-        except Exception as e:
-            if type(e).__name__ == "ComputerUseError":
-                raise
-            raise Err("not_found", type(e).__name__)
-    return _S["apps"][sel]
+        infos = _comp().list_apps()
+        hit = [a for a in infos if a.identifier == sel] or [a for a in infos if a.display_name == sel]
+        if len(hit) != 1 or not hit[0].identifier:
+            raise Err("not_found", "no unique app")
+        _S["apps"][sel] = (_comp().app(hit[0].identifier), hit[0].identifier)
+    return _S["apps"][sel][0]
 
 
 def _bundle(sel):
-    for a in _comp().list_apps():
-        if sel in (a.identifier, a.display_name):
-            return a.identifier or sel
-    return sel
+    _app(sel)
+    return _S["apps"][sel][1]
 
 
 def _png_size(b):

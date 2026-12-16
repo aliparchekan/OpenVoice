@@ -89,7 +89,11 @@ def test_crash_restarts(worker):
 @pytest.fixture
 def desktop_worker(monkeypatch):
     mod = types.ModuleType("computer_use")
-    mod.Computer = lambda **kw: types.SimpleNamespace(close=lambda: None, kw=kw)
+    infos = [types.SimpleNamespace(id=1, display_name="Mail", identifier="com.apple.mail", is_running=True),
+             types.SimpleNamespace(id=2, display_name="Twin", identifier="com.a.twin", is_running=True),
+             types.SimpleNamespace(id=3, display_name="Twin", identifier="com.b.twin", is_running=True)]
+    mod.Computer = lambda **kw: types.SimpleNamespace(
+        close=lambda: None, kw=kw, list_apps=lambda: infos, app=lambda sel: types.SimpleNamespace(sel=sel))
     monkeypatch.setitem(sys.modules, "computer_use", mod)
     path = Path(__file__).resolve().parent.parent / "workers" / "desktop_worker.py"
     spec = importlib.util.spec_from_file_location("desktop_worker_under_test", path)
@@ -109,3 +113,54 @@ def test_worker_paste_needs_foreground(desktop_worker):
         return await desktop_worker.handle({"id": 2, "op": "paste", "args": {"app": "a", "ref": 1, "text": "t"}})
     r = asyncio.run(go())
     assert r["error"]["code"] == "foreground_only"
+
+
+def test_targets_real_line_shapes(desktop_worker):
+    text = "\n".join([
+        'Window: "Demo", App: Test.',
+        "0 window Demo",
+        "\t1 text field (text-input, focused) 名称, Focus flag: false",
+        "\t\t2 button Open | 3 button 保存",
+        '\tToolbar: 4 toolbar Tools',
+        '\t5 container "A > B" > 6 button Go, ID: com.x.go',
+        "\t7 text_field password (protected) Password",
+        "\t8",
+        "\t\t| a",
+    ])
+    t = desktop_worker._targets(text)
+    assert t["7"]["role"] == "AXSecureTextField" and t["7"]["name"] == "Password"
+    assert t["2"] == {"role": "button", "name": "Open", "identifier": ""} and t["3"]["name"] == "保存"
+    assert t["5"]["name"] == "A > B" and t["6"] == {"role": "button", "name": "Go", "identifier": "com.x.go"}
+    assert t["4"]["name"] == "Tools" and t["1"]["name"] == "名称"
+    assert t["8"] == {"role": "unknown", "name": "", "identifier": ""}
+    assert "id=1 valid=2" not in t and desktop_worker._targets("1 button X valid=2")["1"]["identifier"] == ""
+
+
+def test_worker_app_resolution(desktop_worker):
+    async def go():
+        await desktop_worker.handle({"id": 1, "op": "start", "args": {}})
+        return [await desktop_worker.handle({"id": 2, "op": "open_app", "args": {"bundle_id": s}})
+                for s in ("Twin", "Nope", "Mail", "com.b.twin")]
+    r = asyncio.run(go())
+    assert r[0]["error"]["code"] == "not_found" and r[1]["error"]["code"] == "not_found"
+    assert desktop_worker._bundle("Mail") == "com.apple.mail" and desktop_worker._bundle("com.b.twin") == "com.b.twin"
+
+
+def test_spawn_failure_and_non_dict_reply(worker, tmp_path, monkeypatch):
+    async def go():
+        w = DesktopWorker(str(tmp_path / "nope"))
+        with pytest.raises(WorkerError) as e:
+            await w.call("list_apps")
+        assert e.value.code == "worker_failed"
+    asyncio.run(go())
+    from . import desktop_client
+    bad = tmp_path / "bad.py"
+    bad.write_text("import sys\nfor l in sys.stdin:\n    print('[1]', flush=True)\n")
+    monkeypatch.setattr(desktop_client, "_WORKER", bad)
+
+    async def go2():
+        w = DesktopWorker(sys.executable)
+        with pytest.raises(WorkerError) as e:
+            await w.call("list_apps")
+        assert e.value.code == "worker_failed" and w._proc is None
+    asyncio.run(go2())
