@@ -1,7 +1,9 @@
 import asyncio
 import json
+import time
 
 import httpx
+import pytest
 
 from . import desktop
 from .desktop import MAX_STEPS, DesktopTask, is_stop
@@ -17,11 +19,12 @@ TARGETS = {"1": {"role": "button", "name": "Send", "identifier": ""},
 
 
 class FakeWorker:
-    def __init__(self, text=TEXT, on_click=None, diff=None):
-        self.calls, self.text, self.on_click, self.diff = [], text, on_click, diff
+    def __init__(self, text=TEXT, on_click=None, diff=None, apps=()):
+        self.calls, self.text, self.on_click, self.diff, self.args, self.apps = [], text, on_click, diff, [], list(apps)
 
     async def call(self, op, **args):
         self.calls.append(op)
+        self.args.append((op, args))
         if op == "click" and self.on_click:
             await self.on_click()
         if op == "read":
@@ -31,7 +34,8 @@ class FakeWorker:
             return {"sequence": 1, "changed": True}
         if op == "list_apps":
             return [{"id": 1, "name": "Mail", "bundle_id": "com.apple.mail", "running": True},
-                    {"id": 2, "name": "Keychain Access", "bundle_id": "com.apple.keychainaccess", "running": False}]
+                    {"id": 2, "name": "Keychain Access", "bundle_id": "com.apple.keychainaccess", "running": False}
+                    ] + self.apps
         return {}
 
 
@@ -48,13 +52,15 @@ def model(*replies):
 
 
 def run(replies, *, worker=None, approval="task", apps=(), answer="session", task_hook=None, inp="background",
-        events=None):
-    transport, bodies = model(*replies)
+        events=None, transport=None, labels=None):
+    transport, bodies = (transport, []) if transport else model(*replies)
     worker = worker or FakeWorker()
     asked = []
 
     async def ask(kind, label, choices):
         asked.append(kind)
+        if labels is not None:
+            labels.append(label)
         return answer(kind) if callable(answer) else answer
 
     async def emit(kind, data):
@@ -256,3 +262,62 @@ def test_constants():
 def test_is_stop():
     assert is_stop("stop") and is_stop("嗯 停") and is_stop("算了") and is_stop("Never mind.") and is_stop("um, cancel")
     assert not is_stop("stop the timer at five") and not is_stop("") and not is_stop("don't stop")
+
+
+@pytest.mark.parametrize("heard", ["stop it", "Please stop.", "Okay, stop.", "cancel that", "No, stop.", "停下", "停一下",
+                                   "stop now please", "OK stop", "nevermind"])
+def test_is_stop_with_softeners(heard):
+    assert is_stop(heard)
+
+
+@pytest.mark.parametrize("heard", ["no", "please", "okay now", "stop the timer at five", "stop by the shop", "不要停"])
+def test_is_stop_needs_only_stop_words(heard):
+    assert not is_stop(heard)
+
+
+def test_context_overflow_ends_at_the_limit():
+    def serve(req):
+        return httpx.Response(400, json={"error": {"message": "This model's maximum context length is 4096 tokens. "
+                                                              "However, you requested 4500 tokens."}})
+    out, _, _, _ = run([], transport=httpx.MockTransport(serve), approval="auto")
+    assert out["status"] == "limit" and out["result"] == "Stopped: context full."
+    out, _, _, _ = run([], transport=httpx.MockTransport(lambda req: httpx.Response(400, json={"error": "bad"})),
+                       approval="auto")
+    assert out["status"] == "failed" and out["result"] == "Failed: model_error"  # other 400s are not the context
+
+
+def test_stop_ends_a_model_call_in_flight():
+    async def serve(req):
+        await asyncio.sleep(10)
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"done": "late"}'}}]})
+    t0 = time.monotonic()
+    out, _, _, _ = run([], transport=httpx.MockTransport(serve), approval="auto",
+                       task_hook=lambda t: asyncio.get_running_loop().call_later(0.2, t.stop))
+    assert out["status"] == "stopped" and out["result"] == "Stopped." and time.monotonic() - t0 < 1.5
+
+
+def test_feed_wait_takes_only_a_timeout():
+    _, w, _, _ = run([CLICK, {"done": "ok"}], approval="auto")
+    assert [a for op, a in w.args if op == "feed_wait"] == [{"timeout_ms": desktop.FEED_WAIT_MS}]
+
+
+def test_single_character_key_refused_in_auto():
+    key = {"actions": [{"op": "press_key", "app": "com.apple.mail", "key": "a"}]}
+    _, w, bodies, _ = run([key, {"done": "ok"}], approval="auto")
+    assert "press_key" not in w.calls
+    assert "press_key: refused: type text with type_text" in bodies[1]["messages"][-1]["content"]
+
+
+def test_invalid_always_app_is_not_reported():
+    odd = {"id": 3, "name": "Odd", "bundle_id": "com.odd app/x", "running": True}
+    click = {"actions": [{"op": "click", "app": "Odd", "ref": "3"}]}
+    out, w, _, asked = run([click, {"done": "ok"}], worker=FakeWorker(apps=[odd]),
+                           answer=lambda k: "yes" if k == "plan" else "always")
+    assert "app" in asked and "click" in w.calls  # approved for this task, but never kept
+    assert out["status"] == "done" and out["always_apps"] == []
+
+
+def test_app_question_names_the_app():
+    labels = []
+    run([CLICK, {"done": "ok"}], answer=lambda k: "yes" if k == "plan" else "session", labels=labels)
+    assert "Let the agent use Mail?" in labels

@@ -1058,6 +1058,26 @@ def test_second_task_busy(monkeypatch):
     assert w.calls.count("start") == 1
 
 
+@pytest.mark.parametrize("cua_url,told", [(None, "Replied to Dana."), ("https://api.example.com", "Replied to Dana."),
+                                           ("http://127.0.0.1:8101", "Done.")])
+def test_a_cloud_text_model_gets_only_the_status_of_a_local_task(monkeypatch, cua_url, told):
+    """The text model on a cloud server never got the user's consent to see the screen: when the task ran on another
+    model, it is told only how the task ended. The user still sees the whole result."""
+    monkeypatch.setenv("OPENVOICE_LLM_URL", "https://api.example.com")
+    if cua_url:
+        monkeypatch.setenv("OPENVOICE_CUA_URL", cua_url)
+    else:
+        monkeypatch.delenv("OPENVOICE_CUA_URL", raising=False)
+    with mac_host(mac_backend(), monkeypatch, MacWorker()) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        listen_mac(ws)
+        speak(ws)
+        got = listen_events(ws, "final")
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    ended = next(e for e in got if e["type"] == "task" and e["state"] == "ended")
+    assert ended["text"] == "Replied to Dana." and got[-1]["result"]["text"] == "Result: " + told
+
+
 def test_confirm_choice_always_reported(monkeypatch):
     w = MacWorker()
     with mac_host(mac_backend(), monkeypatch, w) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
@@ -1067,7 +1087,8 @@ def test_confirm_choice_always_reported(monkeypatch):
         assert plan["kind"] == "plan" and plan["choices"] == ["yes", "no"] and plan["timeout_s"] == 120
         ws.send_json({"type": "confirm", "id": plan["id"], "choice": "yes"})
         app = until(ws, lambda e: e["type"] == "confirm")[-1]
-        assert app["kind"] == "app" and app["choices"] == ["session", "always", "no"] and "com.apple.mail" in app["label"]
+        assert app["kind"] == "app" and app["choices"] == ["session", "always", "no"]
+        assert app["label"] == "Let the agent use Mail?"  # the name the user knows, not the bundle id
         ws.send_json({"type": "confirm", "id": app["id"], "choice": "always"})
         got = listen_events(ws, "final")
         ws.send_json({"type": "stop"})
@@ -1078,10 +1099,11 @@ def test_confirm_choice_always_reported(monkeypatch):
 
 
 @pytest.mark.parametrize("question", ["plan", "action"])
-def test_spoken_stop_during_a_task_question_stops_the_task(monkeypatch, question):
+@pytest.mark.parametrize("spoken", ["Stop.", "No, stop."])
+def test_spoken_stop_during_a_task_question_stops_the_task(monkeypatch, question, spoken):
     """"Stop" is also a no to yes_or_no: while a task's question waits, it stops the task, not just the question."""
     w = MacWorker(button="Send")  # clicking Send asks first
-    with mac_host(mac_backend(asr=("reply to Dana", "Stop.")), monkeypatch, w) as c, \
+    with mac_host(mac_backend(asr=("reply to Dana", spoken)), monkeypatch, w) as c, \
             c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
         listen_mac(ws, approval="task")
         speak(ws)

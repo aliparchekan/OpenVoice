@@ -703,6 +703,10 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                 app.state.desktop_input = None  # run() reports worker errors as results: start afresh next time
             await emit("task", dict(state="ended", text=out["result"], status=out["status"],
                                     always_apps=out["always_apps"]))
+            # A done line is written from the screen. A text model off this device that isn't also the computer-use
+            # model has no consent to see it: it is told only that the task is done (other results are built by code).
+            if out["status"] == "done" and not routes["llm"].local and routes["cua"].url != routes["llm"].url:
+                return "Done."
             return out["result"]
         finally:
             desk.update(task=None, owner=None)

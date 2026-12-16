@@ -35,13 +35,16 @@ class Turn(Fields):
     content: str = Field(max_length=8000)
 
 
+BUNDLE_ID, MAX_APPS = r"^[A-Za-z0-9.\-]{1,200}$", 100  # the app checks "always" apps against the same rule
+
+
 class ComputerOptions(Fields):
     """Labs: let Agent mode operate Mac apps. Off unless the user turns it on."""
     enabled: bool = False
     input: Literal["background", "foreground"] = "background"
     approval: Literal["task", "auto"] = "task"
-    apps: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9.\-]{1,200}$")]] = Field(
-        default_factory=list, max_length=100)  # bundle ids approved "always"
+    apps: list[Annotated[str, StringConstraints(pattern=BUNDLE_ID)]] = Field(
+        default_factory=list, max_length=MAX_APPS)  # bundle ids approved "always"
 
 
 class Options(Fields):

@@ -13,11 +13,15 @@ import httpx
 from .. import router
 from .desktop_client import WorkerError
 from .desktop_policy import Target, check
+from .options import BUNDLE_ID, MAX_APPS
 
 log = logging.getLogger(__name__)
 
 MAX_STEPS, MAX_SECONDS, ACTION_SECONDS, CUA_OBSERVATION_CHARS = 30, 300, 20, 6000
-STOP_WORDS = frozenset({"stop", "cancel", "never mind", "停", "停止", "别做了", "算了", "取消"})
+# shortcut: a fixed word list, no model; extend it when a stop phrase users say is missed.
+STOP_WORDS = frozenset({"stop", "cancel", "never mind", "nevermind", "停", "停止", "停下", "停一下", "别做了", "算了", "取消"})
+_FILLERS = frozenset({"um", "uh", "umm", "uhm"})
+_SOFTENERS = frozenset({"it", "that", "please", "now", "okay", "ok", "no"})  # "No, stop" during a question is a stop
 FEED_WAIT_MS = 1500
 
 SYSTEM = """You operate apps on the user's Mac to do one task. Reply with one JSON object and nothing else, either
@@ -44,12 +48,18 @@ _ARGS = {"list_apps": (), "open_app": ("app",), "read": ("app",), "click": ("app
 _REFUSED = {"The agent never touches password fields.": "password field", "This app is off limits to the agent.": "app off limits"}
 _FATAL = ("worker_failed", "not_started")  # other worker errors come from a model mistake: told to it, task goes on
 _TITLE = re.compile(r'^Window: ("(?:[^"\\]|\\.)*"|.*?), App: ', re.M)
+# vLLM: "maximum context length is N tokens"; others name max_model_len or context_length_exceeded.
+_CONTEXT_FULL = re.compile(r"context.length|max_model_len|maximum context|context window", re.I)
+_BUNDLE = re.compile(BUNDLE_ID)
 
 
 def is_stop(heard: str) -> bool:
-    """A short utterance that is only a stop word, perhaps with um/uh/呃/嗯 around it."""
-    words = [w.strip("呃嗯") for w in re.sub(r"[^\w\s']|_", " ", heard.lower()).split()]
-    return " ".join(w for w in words if w and w not in ("um", "uh", "umm", "uhm")) in STOP_WORDS
+    """An utterance of stop words only, perhaps with fillers (um, 呃, 嗯) and softeners (please, it, now, no) around
+    them: "please stop it" stops, "stop the timer at five" doesn't."""
+    text = re.sub(r"\bnever\s+mind\b", "nevermind", re.sub(r"[^\w\s']|_", " ", heard.lower()))
+    words = [w for w in (w.strip("呃嗯") for w in text.split()) if w]
+    return any(w in STOP_WORDS for w in words) and all(w in STOP_WORDS or w in _FILLERS or w in _SOFTENERS
+                                                       for w in words)
 
 
 class _End(Exception):
@@ -111,12 +121,12 @@ class DesktopTask:
         self.emit, self.ask, self.session_apps = emit, ask, session_apps
         self.messages = [{"role": "system", "content": SYSTEM}]
         self.steps, self.always_apps = 0, []
-        self._stop, self._heard, self._notes, self._screens, self._image = False, [], [f"Task: {task}"], [], None
-        self._seen, self._sent, self._names, self._seq, self._deadline = {}, set(), {}, 0, 0.0
+        self._stop, self._heard, self._notes, self._screens, self._image = asyncio.Event(), [], [f"Task: {task}"], [], None
+        self._seen, self._sent, self._names, self._display, self._deadline = {}, set(), {}, {}, 0.0
         self._changed = False  # the screen changed since the model chose this reply's refs
 
     def stop(self) -> None:
-        self._stop = True
+        self._stop.set()
 
     def say(self, text: str) -> None:
         self._heard.append(text)
@@ -135,7 +145,7 @@ class DesktopTask:
         return {"status": status, "result": result, "steps": self.steps, "ms": ms, "always_apps": list(self.always_apps)}
 
     def _limits(self):
-        if self._stop:
+        if self._stop.is_set():
             raise _End("stopped", "Stopped.")
         if time.monotonic() >= self._deadline:
             raise _End("limit", f"Stopped at the {MAX_SECONDS}-second limit.")
@@ -186,10 +196,22 @@ class DesktopTask:
         return {"role": "user", "content": text}
 
     async def _model(self):
+        post = asyncio.ensure_future(asyncio.wait_for(self.client.post(self.route.url + "/v1/chat/completions", json={
+            "model": self.route.model, "messages": self.messages, "temperature": 0}),
+            max(0.0, self._deadline - time.monotonic())))
+        halt = asyncio.ensure_future(self._stop.wait())
         try:
-            r = await asyncio.wait_for(self.client.post(self.route.url + "/v1/chat/completions", json={
-                "model": self.route.model, "messages": self.messages, "temperature": 0}),
-                max(0.0, self._deadline - time.monotonic()))
+            # A stop ends the task now, not when a slow model answers: its reply would be thrown away anyway.
+            await asyncio.wait((post, halt), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            halt.cancel()
+            if not post.done():
+                post.cancel()
+        self._limits()
+        try:
+            r = post.result()
+            if r.status_code == 400 and _CONTEXT_FULL.search(r.text):
+                raise _End("limit", "Stopped: context full.")  # history is never pruned (prefix cache): it can fill up
             r.raise_for_status()
             return r.json()["choices"][0]["message"]["content"] or ""
         except TimeoutError:
@@ -225,6 +247,7 @@ class DesktopTask:
             if len(hit) != 1:
                 return None
             self._names[app] = hit[0]["bundle_id"]
+            self._display[hit[0]["bundle_id"]] = hit[0]["name"] or hit[0]["bundle_id"]
         return self._names[app]
 
     async def _act(self, a):
@@ -274,7 +297,7 @@ class DesktopTask:
         changed, self._changed = self._changed, True  # True until the read after it says otherwise
         await self._call(op, bundle_id=app) if op == "open_app" else await self._call(op, app=app, **args)
         try:
-            self._seq = (await self._call("feed_wait", after=self._seq, timeout_ms=FEED_WAIT_MS))["sequence"]
+            await self._call("feed_wait", timeout_ms=FEED_WAIT_MS)
         except WorkerError as e:
             if e.code != "no_feed":
                 raise
@@ -292,11 +315,15 @@ class DesktopTask:
         if target.role == "unknown" and op in ("type_text", "paste"):
             return "refused: unknown field"  # the worker could not see what this field is
         if verdict == "ask_app":
-            answer = await self._ask("app", f"Let the agent use {target.bundle_id}?", ["session", "always", "no"])
+            name = self._display.get(target.bundle_id, target.bundle_id)  # the name the user knows; approval keys on the id
+            answer = await self._ask("app", f"Let the agent use {name}?", ["session", "always", "no"])
             if answer not in ("session", "always"):
                 raise _End("refused", f"The user did not allow {target.bundle_id}.")
             self.session_apps.add(target.bundle_id)
-            if answer == "always" and target.bundle_id not in self.always_apps:
+            # One id the options would reject fails every later Agent start, so such an app is approved for this
+            # session only.
+            if answer == "always" and target.bundle_id not in self.always_apps and _BUNDLE.fullmatch(target.bundle_id) \
+                    and len(self.always_apps) < MAX_APPS:
                 self.always_apps.append(target.bundle_id)
             verdict, reason = check(op, target, approval=self.opts.approval, approved={target.bundle_id}, text=key)
         if verdict == "allow" and target.role == "unknown" and "click" in op and self.opts.approval != "auto":
