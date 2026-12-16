@@ -71,4 +71,13 @@ def load():
     # local default yet): with Labs off, its settings and key do nothing.
     if env("OPENVOICE_LABS") == "1" and env("OPENVOICE_TTS_URL", "none") not in ("", "none"):
         routes["tts"] = route("TTS", "", "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice")
+    # Computer use (Labs): the model that drives the Mac. Defaults to the text model; only with Labs on.
+    if env("OPENVOICE_LABS") == "1":
+        same_cua = env("OPENVOICE_CUA_URL", llm.url).rstrip("/") == llm.url
+        routes["cua"] = route("CUA", llm.url, llm.model, llm.key if same_cua else "")
     return routes
+
+
+def cua_images():
+    """The computer-use model accepts screenshots (OPENVOICE_CUA_IMAGES=1); otherwise it gets text only."""
+    return os.environ.get("OPENVOICE_CUA_IMAGES") == "1"

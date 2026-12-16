@@ -35,6 +35,15 @@ class Turn(Fields):
     content: str = Field(max_length=8000)
 
 
+class ComputerOptions(Fields):
+    """Labs: let Agent mode operate Mac apps. Off unless the user turns it on."""
+    enabled: bool = False
+    input: Literal["background", "foreground"] = "background"
+    approval: Literal["task", "auto"] = "task"
+    apps: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9.\-]{1,200}$")]] = Field(
+        default_factory=list, max_length=100)  # bundle ids approved "always"
+
+
 class Options(Fields):
     request_id: str = Field(default="", max_length=64)
     mode: Literal["transcribe", "polish", "translate", "respond", "summarize"] = "polish"
@@ -50,7 +59,7 @@ class Options(Fields):
     dictionary: list[Term] = Field(default_factory=list, max_length=500)
     replacements: list[Replacement] = Field(default_factory=list, max_length=500)  # not used in respond mode
     context: Context = Field(default_factory=Context)
-
+    computer: ComputerOptions = Field(default_factory=ComputerOptions)
 
 
 class TranslateRequest(Fields):
@@ -74,6 +83,7 @@ class RespondRequest(Fields):
     output_language: str = Field(default="", pattern=r"^([a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*)?$")
     history: list[Turn] = Field(default_factory=list, max_length=20)
     context: Context = Field(default_factory=Context)
+    computer: ComputerOptions = Field(default_factory=ComputerOptions)
 
 
 class SpeakRequest(Fields):
