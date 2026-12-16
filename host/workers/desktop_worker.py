@@ -13,14 +13,20 @@ import json
 import os
 import re
 import struct
+import subprocess
 import sys
 import time
+from pathlib import Path
 
 _S = {"computer": None, "input": "background", "apps": {}, "last": {}, "shot": {},
       "preview": None, "stream": None, "base": None}
 # One ref segment: `<ref> <role> [(states)] [name][, Field: v]`. The engine joins refs on a line with " | "
 # and path steps with " > ", may prefix "Toolbar: ", and prints AXIdentifier as "ID: value".
-_REF = re.compile(r'^(?:[A-Z][\w ]*: )?(\d+)\s+(\S+)(.*)$')
+_ROLES = ("menu bar item", "menu item", "menu button", "secure text field", "text field", "text area", "search field",
+          "radio button", "radio group", "pop up button", "check box", "combo box", "standard window", "scroll area",
+          "split group", "tab group", "disclosure triangle", "full screen button", "web area")
+_REF = re.compile(r'^(?:[A-Z][\w ]*: )?(\d+)\s+(' + "|".join(r + r"\b" for r in _ROLES) + r'|\S+)(.*)$')
+_TEXT_FOCUS = re.compile(r"(\d+) (?:secure text field|text field|text area|search field|combo box) \([^)]*reports focus")
 _STATES = re.compile(r'^\s*(?:[a-z_-]+\s+)?\([^)]*\)')
 _IDENT = re.compile(r'(?:^|[,\s])ID: ("(?:[^"\\]|\\.)*"|[^,]+)')
 _FIELD = re.compile(r', [A-Z][\w ]*: ')
@@ -126,6 +132,12 @@ def _read(a):
     view = a.get("view", "tree")
     if view not in ("tree", "both"):
         raise Err("bad_args", "view")
+    menu = a.get("menu_path")
+    if menu is not None:  # a menu's items: no window baseline, no image
+        if not (isinstance(menu, list) and 1 <= len(menu) <= 2 and all(isinstance(x, str) and x for x in menu)):
+            raise Err("bad_args", "menu_path")
+        text = app.read(view="tree", menu_path=menu).text or ""
+        return {"bundle_id": _bundle(a["app"]), "text": text, "diff": "", "image_b64": None, "targets": _targets(text)}
     obs = app.read(view=view)
     text = obs.text or ""
     old = _S["last"].get(a["app"], "")
@@ -135,9 +147,11 @@ def _read(a):
     shot = obs.screenshot
     if shot:
         _S["shot"][a["app"]] = bytes(shot)
+    # The focus summary line names the container (a list), not the rename field inside it that takes the text.
+    focus = _TEXT_FOCUS.findall(text)
     return {"bundle_id": _bundle(a["app"]), "text": text, "diff": diff,
             "image_b64": base64.b64encode(bytes(shot)).decode() if shot else None,
-            "targets": _targets(text)}
+            "targets": _targets(text), "focus": focus[-1] if focus else None}
 
 
 def _scroll(a):
@@ -207,6 +221,23 @@ async def _feed_wait(a):
         await asyncio.sleep(0.1)
 
 
+def _click(a):
+    from computer_use import ClickOption  # lazy: only exists in the engine venv
+    el = _app(a["app"]).element(int(a["ref"]))
+    el.click(ClickOption(count=2)) if a.get("count") == 2 else el.click()
+    return {}
+
+
+def _open_folder(a):
+    """Opens a folder in a Finder window without bringing Finder forward. Only a folder: opening a file could run it."""
+    p = Path(os.path.expanduser(a["path"]))
+    p = p if p.is_absolute() else Path.home() / p
+    if not p.is_dir():
+        raise Err("not_a_folder", "no folder at that path")
+    subprocess.run(["open", "-g", "-a", "Finder", str(p)], check=True, timeout=10)
+    return {}
+
+
 # Sync ops run in a thread (the SDK blocks); feed ops run on the loop.
 _SYNC = {
     "start": _start,
@@ -215,7 +246,8 @@ _SYNC = {
     # reopen() refuses an app that isn't running; a read launches it first.
     "open_app": lambda a: (_app(a["bundle_id"]).read(), _app(a["bundle_id"]).reopen(), {})[2],
     "read": _read,
-    "click": lambda a: (_app(a["app"]).element(int(a["ref"])).click(), {})[1],
+    "click": _click,
+    "open_folder": _open_folder,
     "type_text": lambda a: (_app(a["app"]).element(int(a["ref"])).type_text(a["text"], replace=a.get("replace") is True),
                             {})[1],
     "press_key": lambda a: (_app(a["app"]).press_key(a["key"]), {})[1],
@@ -224,7 +256,7 @@ _SYNC = {
     "paste": _paste,
 }
 _ASYNC = {"feed_open": _feed_open, "feed_wait": _feed_wait, "feed_close": _feed_close}
-_ACTIONS = ("open_app", "click", "type_text", "press_key", "scroll", "click_point", "paste")
+_ACTIONS = ("open_app", "open_folder", "click", "type_text", "press_key", "scroll", "click_point", "paste")
 
 
 async def handle(request):

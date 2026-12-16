@@ -402,3 +402,89 @@ def test_the_same_reply_three_times_ends_the_task():
     out, w, bodies, _ = run([same], approval="auto")
     assert out["status"] == "limit" and out["steps"] == 3 and "repeating" in out["result"]
     assert "same actions again" in bodies[2]["messages"][-1]["content"]
+
+
+FINDER = [{"id": 3, "name": "Finder", "bundle_id": "com.apple.finder", "running": True}]
+
+
+def test_open_folder_checks_finder_then_reads_it():
+    reply = {"actions": [{"op": "open_folder", "path": "~/Downloads"}]}
+    out, w, bodies, _ = run([reply, {"done": "ok"}], approval="auto", apps=["com.apple.finder"],
+                            worker=FakeWorker(apps=FINDER))
+    assert ("open_folder", {"path": "~/Downloads"}) in w.args and w.calls[-1] == "read"
+    assert "open_folder: ok" in bodies[1]["messages"][-1]["content"]
+    out, w, _, asked = run([reply, {"done": "ok"}], worker=FakeWorker(apps=FINDER),
+                           answer=lambda kind: "yes" if kind == "plan" else "no")
+    assert asked == ["plan", "app"] and "open_folder" not in w.calls and out["status"] == "refused"
+
+
+def test_double_click_reaches_the_worker():
+    reply = {"actions": [{"op": "click", "app": "com.apple.mail", "ref": "3", "count": 2}]}
+    _, w, _, _ = run([reply, {"done": "ok"}], approval="auto", apps=["com.apple.mail"])
+    assert ("click", {"app": "com.apple.mail", "ref": "3", "count": 2}) in w.args
+
+
+def test_context_full_drops_old_screens_once_and_goes_on():
+    bodies, step = [], {"actions": [{"op": "read", "app": "com.apple.mail"}]}
+
+    def serve(req):
+        body = json.loads(req.read())
+        bodies.append(body)
+        if len(bodies) == 3:  # the third call overflows; the retry with old screens dropped fits
+            return httpx.Response(400, json={"error": "maximum context length is 16384 tokens"})
+        content = step if len(bodies) < 3 else {"done": "ok"}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(content)}}]})
+    out, _, _, _ = run([], approval="auto", apps=["com.apple.mail"], transport=httpx.MockTransport(serve))
+    assert out["status"] == "done" and len(bodies) == 4
+    users = [m["content"] for m in bodies[3]["messages"] if m["role"] == "user"]
+    assert not any("<screen" in u for u in users[:-1]) and any("(old screen dropped)" in u for u in users[:-1])
+    assert "<screen" in users[-1]
+
+
+class MenuWorker(FakeWorker):
+    MENU = {"40": {"role": "menu item", "name": "New Folder", "identifier": ""},
+            "41": {"role": "menu item", "name": "Send", "identifier": ""}}
+
+    async def call(self, op, **args):
+        if op == "read" and args.get("menu_path"):
+            self.calls.append("read_menu")
+            self.args.append((op, args))
+            return {"bundle_id": "com.apple.mail", "text": "menu", "diff": "", "image_b64": None, "targets": self.MENU}
+        return await super().call(op, **args)
+
+
+def test_menu_clicks_the_named_item_after_its_check():
+    new = {"actions": [{"op": "menu", "app": "com.apple.mail", "path": ["File", "new folder"]}]}
+    _, w, bodies, _ = run([new, {"done": "ok"}], approval="auto", apps=["com.apple.mail"], worker=MenuWorker())
+    assert ("read", {"app": "com.apple.mail", "menu_path": ["File"]}) in w.args
+    assert ("click", {"app": "com.apple.mail", "ref": "40"}) in w.args
+    send = {"actions": [{"op": "menu", "app": "com.apple.mail", "path": ["Message", "Send"]}]}
+    _, w, _, asked = run([send, {"done": "ok"}], apps=["com.apple.mail"], worker=MenuWorker(),
+                         answer=lambda kind: "yes" if kind == "plan" else "no")
+    assert asked == ["plan", "action"] and "click" not in w.calls  # Send asks, from the menu too
+    nope = {"actions": [{"op": "menu", "app": "com.apple.mail", "path": ["File", "Nope"]}]}
+    _, w, bodies, _ = run([nope, {"done": "ok"}], approval="auto", apps=["com.apple.mail"], worker=MenuWorker())
+    assert "no menu item 'Nope' in File; it has: New Folder, Send" in bodies[1]["messages"][-1]["content"]
+    bad = {"actions": [{"op": "menu", "app": "com.apple.mail", "path": ["File"]}]}
+    _, w, bodies, _ = run([bad, {"done": "ok"}], approval="auto", apps=["com.apple.mail"], worker=MenuWorker())
+    assert "menu: bad arguments" in bodies[1]["messages"][-1]["content"] and "read_menu" not in w.calls
+
+
+def test_app_tips_come_with_the_apps_first_screen():
+    reply = {"actions": [{"op": "read", "app": "com.apple.finder"}]}
+    _, _, bodies, _ = run([reply, reply, {"done": "ok"}], approval="auto", apps=["com.apple.finder"],
+                          worker=FakeWorker(apps=FINDER))
+    assert "cmd+alt+v" in bodies[1]["messages"][-1]["content"]
+    assert "cmd+alt+v" not in bodies[2]["messages"][-1]["content"]
+
+
+class FocusWorker(FakeWorker):
+    async def call(self, op, **args):
+        r = await super().call(op, **args)
+        return {**r, "focus": "3"} if op == "read" else r
+
+
+def test_type_text_without_a_ref_prefers_the_focused_text_input():
+    typed = {"actions": [{"op": "type_text", "app": "com.apple.mail", "text": "Receipts", "replace": True}]}
+    _, w, _, _ = run([typed, {"done": "ok"}], approval="auto", worker=FocusWorker())
+    assert ("type_text", {"app": "com.apple.mail", "ref": "3", "text": "Receipts", "replace": True}) in w.args

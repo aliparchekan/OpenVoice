@@ -27,6 +27,9 @@ class DesktopWorker:
         # and OPENVOICE_* carries the host's token and API keys, which the engine never needs. Big limit: replies
         # carry base64 images.
         env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "OPENVOICE_"))}
+        # The engine reads the window after every action (up to 5 s; 2 s per click measured); the task reads after
+        # each reply anyway, so the engine's own read only costs time.
+        env.setdefault("COMPUTER_USE_POSTWRITE_OBSERVATION_MS", "1")
         self._proc = await asyncio.create_subprocess_exec(
             self.python, str(_WORKER), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, env=env, limit=64 * 1024 * 1024)

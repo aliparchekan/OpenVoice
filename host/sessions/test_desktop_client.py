@@ -234,6 +234,7 @@ def test_worker_env_drops_host_settings_and_keys(worker, monkeypatch):
     env = asyncio.run(go())
     assert not [k for k in env if k.startswith(("OPENVOICE_", "PYTHON"))]
     assert {"PATH", "HOME", "LANG"} <= env
+    assert "COMPUTER_USE_POSTWRITE_OBSERVATION_MS" in env  # the host reads after each reply; the engine's read cost 2 s
 
 
 def test_worker_survives_native_writes_to_stdout(tmp_path, monkeypatch):
@@ -305,3 +306,52 @@ def test_type_text_replace_reaches_the_engine(desktop_worker, monkeypatch):
     for args in ({"app": "a", "ref": "3", "text": "x"}, {"app": "a", "ref": "3", "text": "y", "replace": True}):
         assert asyncio.run(desktop_worker.handle({"id": 1, "op": "type_text", "args": args}))["ok"]
     assert got == [("x", False), ("y", True)]
+
+
+def test_double_click_and_open_folder(desktop_worker, monkeypatch, tmp_path):
+    got, ran = [], []
+    monkeypatch.setattr(sys.modules["computer_use"], "ClickOption", lambda count: ("option", count), raising=False)
+    el = types.SimpleNamespace(click=lambda *o: got.append(o))
+    monkeypatch.setattr(desktop_worker, "_app", lambda sel: types.SimpleNamespace(element=lambda ref: el))
+    for args in ({"app": "a", "ref": "3"}, {"app": "a", "ref": "3", "count": 2}):
+        assert asyncio.run(desktop_worker.handle({"id": 1, "op": "click", "args": args}))["ok"]
+    assert got == [(), (("option", 2),)]
+    monkeypatch.setattr(desktop_worker.subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    monkeypatch.setattr(desktop_worker.Path, "home", lambda: tmp_path)
+    (tmp_path / "Downloads").mkdir()
+    (tmp_path / "x.command").write_text("")
+    assert asyncio.run(desktop_worker.handle({"id": 2, "op": "open_folder", "args": {"path": "Downloads"}}))["ok"]
+    assert ran == [["open", "-g", "-a", "Finder", str(tmp_path / "Downloads")]]
+    for path in ("x.command", "nope", "~/x.command"):  # only a folder opens: a file could run something
+        r = asyncio.run(desktop_worker.handle({"id": 3, "op": "open_folder", "args": {"path": path}}))
+        assert r["error"]["code"] == "not_a_folder"
+    assert len(ran) == 1
+
+
+def test_menu_read_passes_the_path_and_keeps_the_diff_baseline(desktop_worker, monkeypatch):
+    seen = []
+    obs = lambda text: types.SimpleNamespace(text=text, screenshot=None)
+    app = types.SimpleNamespace(read=lambda view, menu_path=None: (seen.append(menu_path), obs("menu" if menu_path else "win"))[1])
+    monkeypatch.setattr(desktop_worker, "_app", lambda sel: app)
+    monkeypatch.setattr(desktop_worker, "_bundle", lambda sel: sel)
+    read = lambda **kw: asyncio.run(desktop_worker.handle({"id": 1, "op": "read", "args": {"app": "a", **kw}}))["result"]
+    read()
+    assert read(menu_path=["File"])["text"] == "menu"
+    assert read()["diff"] == ""  # the menu read is not the window's last text
+    assert seen == [None, ["File"], None]
+
+
+def test_targets_keep_multi_word_roles(desktop_worker):
+    t = desktop_worker._targets("\t224 menu item New Folder, Shortcut: x\n\t67 text field Value: Downloads\n\t13 button All Clear")
+    assert t["224"] == {"role": "menu item", "name": "New Folder", "identifier": ""}
+    assert t["67"]["role"] == "text field" and t["13"] == {"role": "button", "name": "All Clear", "identifier": ""}
+
+
+def test_read_reports_the_focused_text_input(desktop_worker, monkeypatch):
+    text = ("Reported AX focus in window 0 at capture: element 63.\n\t63 outline (focusable, reports focus) list view\n"
+            "\t\t273 text field (text-input, reports focus) Value: untitled folder")
+    app = types.SimpleNamespace(read=lambda view: types.SimpleNamespace(text=text, screenshot=None))
+    monkeypatch.setattr(desktop_worker, "_app", lambda sel: app)
+    monkeypatch.setattr(desktop_worker, "_bundle", lambda sel: sel)
+    r = asyncio.run(desktop_worker.handle({"id": 1, "op": "read", "args": {"app": "a"}}))["result"]
+    assert r["focus"] == "273"
