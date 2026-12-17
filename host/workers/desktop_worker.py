@@ -327,7 +327,16 @@ async def handle(request):
                 await _feed_close({})  # the feed belongs to the Computer that start replaces
             if op in _ACTIONS and _S["stream"] is not None:
                 _S["base"] = (await _S["stream"].snapshot())["sequence"]  # feed_wait waits for a frame after this
-            result = await asyncio.to_thread(_SYNC[op], args)
+            try:
+                result = await asyncio.to_thread(_SYNC[op], args)
+            except Exception as e:
+                sel = args.get("app") or args.get("bundle_id")
+                if getattr(e, "code", "") != "stale_target" or sel not in _S["apps"]:
+                    raise
+                del _S["apps"][sel]  # the app was quit (and maybe opened again): its cached handle is gone
+                if op not in ("open_app", "read"):  # an action's ref belongs to the old handle's read
+                    raise
+                result = await asyncio.to_thread(_SYNC[op], args)
         elif op in _ASYNC:
             result = await _ASYNC[op](args)
         else:

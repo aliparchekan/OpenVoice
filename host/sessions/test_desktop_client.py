@@ -383,3 +383,30 @@ def test_new_folder_and_move_files_stay_in_home_and_never_overwrite(desktop_work
                       (["demo/Downloads/c.txt"], "Library"), (["demo/Downloads/nope.pdf"], "demo/Receipts")):
         assert not call("move_files", files=files, to=to)["ok"]
     assert outside.exists() and (d / "c.txt").exists()
+
+
+def test_an_app_that_was_quit_and_reopened_gets_a_fresh_handle(desktop_worker, monkeypatch):
+    # After Calculator was quit, every call on its cached handle failed with stale_target until the host restarted.
+    class Stale(Exception):
+        code, detail = "stale_target", "gone"
+    made, calls = [], []
+
+    def app(ident):
+        n = len(made)
+        def reopen():
+            calls.append(("reopen", n))
+            if n == 0:
+                raise Stale()
+        h = types.SimpleNamespace(read=lambda **k: "x", reopen=reopen,
+                                  press_key=lambda k: (_ for _ in ()).throw(Stale()))
+        made.append(h)
+        return h
+    comp = types.SimpleNamespace(list_apps=lambda: [types.SimpleNamespace(identifier="com.apple.calculator",
+                                                                           display_name="Calculator")], app=app)
+    monkeypatch.setitem(desktop_worker._S, "computer", comp)
+    monkeypatch.setitem(desktop_worker._S, "apps", {})
+    call = lambda op, **a: asyncio.run(desktop_worker.handle({"id": 1, "op": op, "args": a}))
+    assert call("open_app", bundle_id="com.apple.calculator")["ok"]  # the stale handle was dropped and tried again
+    assert calls == [("reopen", 0), ("reopen", 1)]
+    r = call("press_key", app="com.apple.calculator", key="a")  # not retried: a key may need a new read first
+    assert r["error"]["code"] == "stale_target" and "com.apple.calculator" not in desktop_worker._S["apps"]

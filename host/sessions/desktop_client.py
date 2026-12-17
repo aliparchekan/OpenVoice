@@ -76,7 +76,8 @@ class DesktopWorker:
                 await self._kill()
                 log.warning("desktop worker op=%s died", op)
                 raise WorkerError("worker_failed", "worker exited") from None
-            log.info("desktop worker op=%s ok=%s %.2fs", op, reply.get("ok"), asyncio.get_running_loop().time() - t0)
+            log.info("desktop worker op=%s ok=%s %.2fs%s", op, reply.get("ok"), asyncio.get_running_loop().time() - t0,
+                     "" if reply.get("ok") else f" code={(reply.get('error') or {}).get('code')}")  # a fixed word
             if not reply.get("ok"):
                 e = reply.get("error") or {}
                 raise WorkerError(e.get("code", "error"), e.get("detail", ""))

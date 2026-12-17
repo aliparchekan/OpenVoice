@@ -2463,3 +2463,37 @@ def test_a_local_computer_use_model_is_kept_warm(backend, monkeypatch):
     with TestClient(create_app(warm_backend(seen), desktop=MacWorker()), base_url="http://127.0.0.1"):
         time.sleep(0.3)
     assert not any(m == "far" for _, m in seen)
+
+
+def test_the_agent_is_told_it_can_use_the_mac(monkeypatch):
+    # With do_on_mac offered but no MCP tools, the prompt still said "You have no tools that act on the computer",
+    # and the model answered "use calculator to work out 23 times 47" itself.
+    systems = []
+
+    def serve(req):
+        body = json.loads(req.read())
+        systems.append(body["messages"][0]["content"])
+        return sse_chat("1081")
+    with mac_host(httpx.MockTransport(serve), monkeypatch, MacWorker()) as c:
+        c.post("/v1/respond", json={"text": "use calculator to work out 23 times 47",
+                                    "computer": {"enabled": True, "approval": "auto"}})
+        c.post("/v1/respond", json={"text": "what is 23 times 47"})
+    assert "no tools that act on the computer" not in systems[0] and "do_on_mac" in systems[0]
+    assert "no tools that act on the computer" in systems[1] and "do_on_mac" not in systems[1]
+
+
+def test_a_request_naming_an_allowed_app_is_marked_for_the_mac(monkeypatch):
+    # After one Calculator task, "use calculator to work out 12 times 12" was answered in text: the history showed
+    # a plain answer. A request naming an app the user allowed now says to use the Mac.
+    users = []
+
+    def serve(req):
+        body = json.loads(req.read())
+        users.append(body["messages"][-1]["content"])
+        return sse_chat("144")
+    history = [{"role": "user", "content": "use calculator to work out 2 times 3"}, {"role": "assistant", "content": "6"}]
+    computer = {"enabled": True, "approval": "auto", "apps": ["com.apple.calculator"]}
+    with mac_host(httpx.MockTransport(serve), monkeypatch, MacWorker()) as c:
+        c.post("/v1/respond", json={"text": "use Calculator to work out 12 times 12", "history": history, "computer": computer})
+        c.post("/v1/respond", json={"text": "what is 12 times 12", "history": history, "computer": computer})
+    assert "call do_on_mac" in users[0] and "call do_on_mac" not in users[1]

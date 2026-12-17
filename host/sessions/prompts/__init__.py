@@ -512,11 +512,12 @@ def untag(text):
     return "" if start.startswith("[") and "]" not in start and len(start) < 72 else text
 
 
-def respond(raw, options, actions=False, speakers=False, notes=(), unmatched=False):
+def respond(raw, options, actions=False, speakers=False, notes=(), unmatched=False, mac=False):
     """Messages for respond mode: answer the request, or rewrite the selected text.
     actions: tools that act on the user's computer (MCP) are offered.
     notes: (label, heading, text) passages from the user's own notes that matched the request.
     unmatched: an earlier answer came from the notes, but nothing in them matched this request.
+    mac: do_on_mac (Labs computer use) is offered.
     speakers: user turns start with a voice tag ("[Speaker S1] ") because several people may be talking."""
     system = RESPOND
     # The model has no clock (asked the date, it said April 2025), but a date in the prompt also broke its arithmetic
@@ -540,6 +541,9 @@ def respond(raw, options, actions=False, speakers=False, notes=(), unmatched=Fal
                    # last on purpose: after a text-only turn in the history, the model claimed "reminder created"
                    # without calling the tool; the same hint in the user turn flipped Chinese answers to English
                    "For any action, call the tool; never say it is done unless a tool result says so.")
+        if mac:  # without it the model worked out "use Calculator to ..." itself
+            system += (" When the user names an app on their Mac or asks for something done in one, call do_on_mac "
+                       "with only that request, even if you could answer it yourself.")
     else:
         # No action tools (Mac actions off, or hidden after an answer from notes): the model then answered "Reminder
         # added" and made up a shortcut's output. Longer wordings broke its arithmetic ("15% of 80" -> 10.4, host/eval).

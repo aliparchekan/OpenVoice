@@ -1,4 +1,5 @@
 import asyncio
+import re
 import hmac
 import io
 import json
@@ -44,8 +45,11 @@ CHOICES = ("session", "always", "yes", "no")  # answers to a computer-use task's
 TASK_ASK_SECONDS = 120  # a computer-use task's plan and app questions; its action questions wait 60 s, as MCP ones do
 DO_ON_MAC = {"type": "function", "function": {
     "name": "do_on_mac",
+    # The 30B answered "use calculator to work out 23 times 47" itself, and a later task repeated an earlier one.
     "description": "Do a task in the apps on the user's Mac: open apps, click, type, for example reply to an email or "
-                   "make a folder. Give the whole task in the user's words. Returns what was done.",
+                   "make a folder. Use it whenever the user names an app or asks for something done in one, even "
+                   "when you could answer yourself. Give only the newest request, in the user's words; never repeat "
+                   "an earlier task. Returns what was done.",
     "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}}}
 
 
@@ -521,6 +525,11 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
         except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError, AttributeError):
             return None
 
+    def names_allowed_app(raw, opts):
+        """Whether the request names an app computer use may use ("calculator" for com.apple.calculator)."""
+        words = set(re.findall(r"[a-z]+", raw.lower()))
+        return any(b.rsplit(".", 1)[-1].lower() in words for b in {*opts.computer.apps, *app.state.session_apps})
+
     async def respond(raw, opts, emit=None, speakers=False, notes=()):
         """The answer to the spoken request (or the rewrite of the selected text), calling the built-in tools and MCP
         tools when it needs to. The model is streamed: each piece of the answer goes to `emit("delta", ...)` as it is written.
@@ -538,8 +547,12 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
         specs += [DO_ON_MAC] if cua_on and opts.computer.enabled and own else []
         offered = {t["function"]["name"] for t in specs}
         shown = [(index.label(h.path), h.heading, h.text) for h in notes]
-        messages, calls = prompts.respond(raw, opts, actions=bool(actions), speakers=speakers, notes=shown,
+        messages, calls = prompts.respond(raw, opts, actions=bool(actions) or "do_on_mac" in offered,
+                                          mac="do_on_mac" in offered, speakers=speakers, notes=shown,
                                           unmatched=carried and not notes and searches_notes(opts)), []
+        if "do_on_mac" in offered and names_allowed_app(raw, opts) and isinstance(messages[-1]["content"], str):
+            # the system rule alone lost to a history whose earlier Calculator answer read as plain text
+            messages[-1]["content"] += "\n(This names an app on the Mac: call do_on_mac.)"
         try:
             for turn in range(3):  # at most two tool rounds, then a final answer without tools
                 text, shown, pending, last, finish = "", 0, {}, turn == 2, None
