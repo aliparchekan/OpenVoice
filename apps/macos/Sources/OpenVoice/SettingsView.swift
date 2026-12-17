@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 
 /// The settings. Every change applies at once: the hotkey right away, the
@@ -6,6 +7,9 @@ struct SettingsView: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var supervisor = HostSupervisor.shared
     @Environment(\.openWindow) private var openWindow
+    /// macOS keeps this (System Settings → General → Login Items); read again on appear.
+    @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var loginProblem: String?
 
     var body: some View {
         Form {
@@ -17,13 +21,13 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                HotkeyField(mode: .transcribe, hotkey: $settings.transcribeHotkey, others: otherHotkeys(than: .transcribe))
+                HotkeyField(mode: .transcribe, hotkey: $settings.transcribeHotkey, others: settings.otherHotkeys(than: .transcribe))
                     .disabled(!settings.useHotkeys)
-                HotkeyField(mode: .translate, hotkey: $settings.translateHotkey, others: otherHotkeys(than: .translate))
+                HotkeyField(mode: .translate, hotkey: $settings.translateHotkey, others: settings.otherHotkeys(than: .translate))
                     .disabled(!settings.useHotkeys)
-                HotkeyField(mode: .respond, hotkey: $settings.respondHotkey, others: otherHotkeys(than: .respond))
+                HotkeyField(mode: .respond, hotkey: $settings.respondHotkey, others: settings.otherHotkeys(than: .respond))
                     .disabled(!settings.useHotkeys)
-                HotkeyField(mode: .summarize, hotkey: $settings.summaryHotkey, others: otherHotkeys(than: .summarize))
+                HotkeyField(mode: .summarize, hotkey: $settings.summaryHotkey, others: settings.otherHotkeys(than: .summarize))
                     .disabled(!settings.useHotkeys)
                 Text(tr("Tap a key to start listening hands-free — no need to hold it. It keeps transcribing sentence by sentence as you pause between them, until you tap the same key again (or press Esc) to stop. Transcribe pastes what you said, cleaned up unless you turn that off below. Translate always translates it (see below) before pasting. Agent answers what you said instead, in the Agent window, without pasting. Summary listens through pauses until you tap again, then pastes a summary of everything you said (see below). To change a hotkey, click it, then tap a modifier key on its own (as above) or press a shortcut such as ⌥Space, ⌃⇧D or F5; Esc cancels. A shortcut needs ⌘, ⌥ or ⌃ unless it is an F key, and the system no longer sends it to the app in front. No two can be the same.",
                         "按一下即可开始免提聆听，不需要按住。只要你停顿换气，它就会自动把刚说的那句识别并粘贴，然后继续听下一句，直到再按一次同一个键（或按 Esc）才停止。转写会粘贴你说的话（默认先做口语清理，可在下方关闭）；翻译会先翻译（见下方目标语言）再粘贴；Agent 会回答你说的内容，显示在 Agent 窗口里，不粘贴。摘要会一直听到你再按一次（停顿不会打断），然后粘贴你所说全部内容的摘要（见下方）。要更改热键，点一下它，然后单独轻按一个修饰键（如上），或按下快捷键，例如 ⌥Space、⌃⇧D 或 F5；按 Esc 取消。快捷键需要包含 ⌘、⌥ 或 ⌃（F 键除外），系统不会再把它发给前台应用。热键不能相同。"))
@@ -109,17 +113,36 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section(tr("Startup", "启动")) {
+                Toggle(tr("Open at login", "登录时打开"), isOn: $opensAtLogin)
+                    // Only the app itself can be a login item, not `swift run`.
+                    .disabled(Bundle.main.bundleURL.pathExtension != "app")
+                    .onChange(of: opensAtLogin) { _, on in setOpensAtLogin(on) }
+                if SMAppService.mainApp.status == .requiresApproval {
+                    Button(tr("Allow it in Login Items…", "在“登录项”中允许…")) { SMAppService.openSystemSettingsLoginItems() }
+                }
+                if let loginProblem {
+                    Text(loginProblem).font(.caption).foregroundStyle(.red)
+                }
+                Toggle(tr("Keep models loaded after quitting", "退出后保留已加载的模型"), isOn: $settings.keepModelsLoaded)
+                Text(tr("Opened at login, the models load in the background, usually before you need them. Kept loaded, they keep running when you quit OpenVoice, so it is ready at once when you open it again; they hold several GB of memory until you log out, or until you turn this off and quit.",
+                        "登录时打开，模型会在后台加载，通常在你需要之前就已就绪。保留加载后，退出 OpenVoice 时模型继续运行，再次打开即可立即使用；它们会一直占用数 GB 内存，直到注销，或关闭此项后再退出。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .onAppear { opensAtLogin = SMAppService.mainApp.status == .enabled }
+
             Section(tr("Host", "Host")) {
                 host
             }
 
             Section(tr("Permissions", "权限")) {
                 Button(tr("Check system permissions…", "检查系统权限…")) {
-                    openWindow(id: "onboarding")
+                    openWindow(id: "permissions")
                     NSApp.activate(ignoringOtherApps: true)
                 }
-                Text(tr("Opens the Microphone / Input Monitoring / Accessibility permission walkthrough.",
-                        "打开麦克风 / 输入监控 / 辅助功能权限引导。"))
+                Text(tr("Opens the Microphone / Input Monitoring / Accessibility permissions window.",
+                        "打开麦克风 / 输入监控 / 辅助功能权限窗口。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -147,6 +170,17 @@ struct SettingsView: View {
         let all: [DictationMode: HotkeyOption] = [.transcribe: settings.transcribeHotkey, .translate: settings.translateHotkey,
                                                   .respond: settings.respondHotkey, .summarize: settings.summaryHotkey]
         return Dictionary(uniqueKeysWithValues: all.filter { $0.key != mode }.map { ($0.key.label, $0.value) })
+    }
+
+    private func setOpensAtLogin(_ on: Bool) {
+        guard on != (SMAppService.mainApp.status == .enabled) else { return }
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            loginProblem = nil
+        } catch {
+            loginProblem = error.localizedDescription
+            opensAtLogin = SMAppService.mainApp.status == .enabled
+        }
     }
 
     @ViewBuilder private var host: some View {

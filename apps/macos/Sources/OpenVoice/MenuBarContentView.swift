@@ -34,7 +34,7 @@ struct MenuBarContentView: View {
             if !permissions.missing.isEmpty {
                 Divider()
                 MenuRow(title: "⚠︎ " + tr("Missing permission: ", "缺少权限：") + permissions.missing.joined(separator: ", ")) {
-                    openWindow(id: "onboarding")
+                    openWindow(id: "permissions")
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 .foregroundStyle(.orange)

@@ -11,4 +11,12 @@ import Testing
     @Test func quittingDoesntEndOnboarding() {
         #expect(!OnboardingRules.closingCompletesOnboarding(isTerminating: true))
     }
+
+    @Test func aFreshInstallStartsAtWelcome() {
+        #expect(OnboardingRules.firstStage(inputMonitoringRequested: false, completed: false) == .welcome)
+    }
+
+    @Test func afterReopeningItResumesAtPermissions() {
+        #expect(OnboardingRules.firstStage(inputMonitoringRequested: true, completed: false) == .permissions)
+    }
 }

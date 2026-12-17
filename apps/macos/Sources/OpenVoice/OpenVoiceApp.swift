@@ -25,8 +25,12 @@ struct OpenVoiceApp: App {
             MainWindowView()
         }
 
-        Window(tr("Welcome to OpenVoice", "欢迎使用 OpenVoice"), id: "onboarding") {
+        Window(tr("OpenVoice — Getting Started", "OpenVoice — 新手指南"), id: "onboarding") {
             OnboardingView()
+        }
+
+        Window(tr("OpenVoice — Permissions", "OpenVoice — 权限"), id: "permissions") {
+            PermissionsCheckView()
         }
     }
 

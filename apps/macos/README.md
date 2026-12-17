@@ -201,9 +201,21 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
   only from the menu bar dropdown and stop them with the card's Stop button
   or Esc), hold to talk and when to insert, whether Transcribe cleans up, the
   target language, paragraph or bullets for Summary, how long a pause ends a
-  sentence, whether the host is running (with its log), the permissions
-  walkthrough and the app's
-  language.
+  sentence, startup (below), whether the host is running (with its log),
+  the permissions check and the app's language.
+
+Loading the speech model takes a while (#212), so two Startup settings,
+both off by default, keep the wait out of the way:
+
+- **Open at login**: the app opens when you log in and loads the models in
+  the background, usually before you need them. macOS lists it in System
+  Settings → General → Login Items. Only the app itself can open at login,
+  not `swift run`.
+- **Keep models loaded after quitting**: when you quit, the model servers
+  keep running, and the next launch of the same version uses them instead
+  of loading them again; the host restarts in a few seconds. They hold
+  several GB of memory until you log out. A server still loading when you
+  quit is stopped, as before. Turn the setting off and quit to stop them.
 
 Each session tells the host which app was in front when it started (its
 bundle id, and whether a search field had focus), so the clean-up fits
@@ -228,30 +240,33 @@ the clipboard, so what it held before is not put back, and the card says so.
 
 ## Permissions
 
-On first launch OpenVoice opens a walkthrough: each permission, what it is
-for, and a dot that turns green once it is granted. **Allow** shows the
-system prompt or opens its page in System Settings → Privacy & Security; the
-window updates when you come back. If OpenVoice isn't in the list there,
-drag its icon into the list: for Input Monitoring and Accessibility,
-**Allow** shows the icon in a small window in front of System Settings, with
-an arrow, and the walkthrough shows it next to **Allow**. macOS asks for
-your password and adds OpenVoice a few seconds later; the small window
-closes once the permission is granted (for Input Monitoring, after
-reopening, so close it yourself). Open the walkthrough again from
-Settings → Permissions.
+On first launch OpenVoice opens a walkthrough in seven steps: Welcome (and
+the app's language), Permissions, AI Setup (download the speech and text
+models, with their progress and Ready once loaded), Shortcuts (the four
+hotkeys, each changed in place), a box to dictate into once, Personalize (a
+few settings), and Ready. It opens by itself only until it is finished:
+**Done**, **Skip** or closing the window ends it. Quitting OpenVoice doesn't:
+the walkthrough opens again at the next launch. A build without the bundled
+runtime says it can't download models instead of showing them, and the box
+needs the microphone and Accessibility.
+
+The Permissions step lists each permission and shows a checkmark once it is
+granted. **Enable** opens the permission's page in System Settings → Privacy &
+Security; the microphone asks with its own prompt first and opens its page
+after that. On the first click macOS may also show its own prompt for the
+other two.
+If OpenVoice isn't in the list there, drag its icon into the list, from the
+small window in front of System Settings or from beside the button. macOS
+asks for your password and adds OpenVoice a few seconds later; the small
+window closes once the permission is granted (for Input Monitoring, after
+reopening, so close it yourself).
+
 Permissions granted later, even after **Continue without granting**, work
 without a relaunch, except Input Monitoring: macOS applies it only once
-OpenVoice reopens, so the walkthrough offers **Reopen OpenVoice**. On first
-launch, quitting before the walkthrough is finished, that way or any other,
-doesn't end it: it opens again at the next launch. While one is missing, the
-menu says which and opens the walkthrough.
-
-**Continue** then shows **Get started**: Download beside the speech and
-text models, with their progress and Ready once loaded; what the three
-hotkeys do (or, with hotkeys off, where to start a mode instead); and,
-once the microphone and Accessibility are allowed, a box to click into and
-dictate once, to see the text arrive. A build without the bundled runtime
-says it can't download models instead of showing them.
+OpenVoice reopens, so the step offers **Reopen OpenVoice**, and the
+walkthrough resumes there afterwards. While one is missing, the menu says
+which. That warning and Settings → Permissions open the same list in a
+window of its own, without the walkthrough.
 
 | Permission | What for |
 | --- | --- |

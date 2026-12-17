@@ -63,16 +63,17 @@ final class Permissions: ObservableObject {
         }
     }
 
-    /// The first time, the request: it adds OpenVoice to the list and
-    /// shows the system prompt, which leads to the setting. After that
-    /// macOS shows nothing, so this opens the setting itself.
+    /// Unlike Microphone and Accessibility, macOS doesn't reliably show a
+    /// system prompt for this one — the first call can silently add OpenVoice
+    /// to the (unchecked) list with no visible feedback at all. So every
+    /// call, first or not, also opens the setting itself and shows the drag
+    /// helper: one click always gets you where you need to be.
     func requestInputMonitoring() {
         if firstRequest("inputMonitoring") {
             _ = CGRequestListenEventAccess()
-        } else {
-            openSettings("Privacy_ListenEvent")
-            DragHelper.show(tr("Input Monitoring", "输入监控"), granted: \.inputMonitoring)
         }
+        openSettings("Privacy_ListenEvent")
+        DragHelper.show(tr("Input Monitoring", "输入监控"), granted: \.inputMonitoring)
     }
 
     /// Whether the user has been sent to grant Input Monitoring. macOS applies
@@ -90,15 +91,18 @@ final class Permissions: ObservableObject {
         NSApp.terminate(nil)
     }
 
+    /// macOS's own prompt (with its "Open System Settings" button) isn't
+    /// reliably shown every time either, so — as with Input Monitoring —
+    /// every call also opens the setting directly and shows the drag
+    /// helper, instead of making the user click a second time.
     func requestAccessibility() {
         if firstRequest("accessibility") {
             // kAXTrustedCheckOptionPrompt's value; the C global itself is a
             // mutable var, which Swift 6 won't read from concurrent code.
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-        } else {
-            openSettings("Privacy_Accessibility")
-            DragHelper.show(tr("Accessibility", "辅助功能"), granted: \.accessibility)
         }
+        openSettings("Privacy_Accessibility")
+        DragHelper.show(tr("Accessibility", "辅助功能"), granted: \.accessibility)
     }
 
     /// True the first time it is called for `permission`, ever.

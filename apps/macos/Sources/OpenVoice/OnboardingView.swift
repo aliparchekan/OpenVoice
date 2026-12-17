@@ -1,35 +1,82 @@
 import SwiftUI
 
+/// Shown automatically on first launch only (see OpenVoiceApp's MenuBarIcon):
+/// once it's been finished or skipped once, it doesn't open itself again.
+/// Settings → Permissions and the menu's missing-permission warning instead
+/// open PermissionsCheckView, a separate, non-walkthrough window — see there.
+/// Seven stages: Welcome, Permissions, AI Setup, Shortcuts, a live Demo, a
+/// few settings to Personalize, and Ready to use. Permissions are checked
+/// every second while open, so granting one in System Settings and coming
+/// back updates the dots; Input Monitoring only after OpenVoice reopens,
+/// which it offers.
+///
+/// Skip (on any stage) ends onboarding immediately, same as Done on the
+/// last one.
+///
+/// Chrome (the dividers, step dots, Back/Skip/primary) is shared in one
+/// place here; each stage below is content only.
+enum OnboardingStage: Int, CaseIterable {
+    case welcome, permissions, aiSetup, shortcuts, demo, personalize, ready
+}
+
 /// What the onboarding window does, apart from the view so it can be tested.
 enum OnboardingRules {
     /// Closing the window ends onboarding, unless it closes because the app
     /// is quitting: Reopen OpenVoice, or macOS's own "Quit & Reopen" after
     /// granting Input Monitoring. Then it isn't done yet.
     static func closingCompletesOnboarding(isTerminating: Bool) -> Bool { !isTerminating }
+
+    /// Resume at Permissions instead of restarting from Welcome if the user
+    /// already started granting permissions but hasn't finished onboarding
+    /// yet, most commonly right after reopen() relaunches the app to pick up
+    /// a newly granted Input Monitoring.
+    static func firstStage(inputMonitoringRequested: Bool, completed: Bool) -> OnboardingStage {
+        inputMonitoringRequested && !completed ? .permissions : .welcome
+    }
 }
 
-/// Shown automatically on first launch (see OpenVoiceApp's MenuBarIcon),
-/// and again from Settings → Permissions in case one is revoked later.
-/// Checks every second while open, so granting a permission in System
-/// Settings and coming back updates the dots; Input Monitoring only after
-/// OpenVoice reopens, which it offers. Continue then shows Get started:
-/// the models to download, the hotkeys, and a box to try dictation in.
 struct OnboardingView: View {
     @ObservedObject private var permissions = Permissions.shared
     @ObservedObject private var settings = AppSettings.shared
     @Environment(\.dismissWindow) private var dismissWindow
-    @State private var gettingStarted = false
+    @State private var stage: OnboardingStage
+    // Window(_:id:)'s title argument only sets the NSWindow's title once, at
+    // creation: switching language while this window is already open needs
+    // this applied again by hand.
+    @State private var hostWindow: NSWindow?
+
+    init() {
+        _stage = State(initialValue: OnboardingRules.firstStage(
+            inputMonitoringRequested: Permissions.shared.inputMonitoringRequested,
+            completed: AppSettings.shared.hasCompletedOnboarding))
+    }
 
     var body: some View {
-        Group {
-            if gettingStarted {
-                GetStartedView(back: { gettingStarted = false }, done: finish)
-            } else {
-                permissionsStep
+        VStack(spacing: 0) {
+            Divider()
+            ScrollView {
+                stageContent
+                    .padding(32)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+            Divider()
+            StepFooter(
+                back: backAction,
+                skip: finish,
+                primaryTitle: primaryTitle,
+                primary: primary,
+                current: stage.rawValue,
+                total: OnboardingStage.allCases.count
+            )
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
         }
-        .padding(24)
-        .frame(width: 460)
+        // Most stage/row views below call tr() without observing AppSettings
+        // themselves (only the ones that also bind a setting do), so without
+        // this id() switching language wouldn't redraw their text until some
+        // other state change happened to force it.
+        .id(settings.appLanguage)
+        .frame(width: 680, height: 520)
         // Closing the window counts as Continue: it doesn't open again at
         // every launch. The menu warns about a missing permission instead.
         // Not when the app quits with the window open: onboarding isn't done,
@@ -39,6 +86,10 @@ struct OnboardingView: View {
                 settings.hasCompletedOnboarding = true
             }
         }
+        .background(WindowAccessor { hostWindow = $0 })
+        .onChange(of: settings.appLanguage) {
+            hostWindow?.title = tr("OpenVoice — Getting Started", "OpenVoice — 新手指南")
+        }
         .task {
             while !Task.isCancelled {
                 permissions.refresh()
@@ -47,29 +98,250 @@ struct OnboardingView: View {
         }
     }
 
+    @ViewBuilder private var stageContent: some View {
+        switch stage {
+        case .welcome: WelcomeStep()
+        case .permissions: PermissionsStep()
+        case .aiSetup: AISetupStep()
+        case .shortcuts: ShortcutsStep()
+        case .demo: DemoStep()
+        case .personalize: PersonalizeStep()
+        case .ready: ReadyStep()
+        }
+    }
+
+    private var primaryTitle: String {
+        switch stage {
+        case .welcome: tr("Get Started", "开始")
+        case .permissions: permissions.allGranted ? tr("Continue", "继续") : tr("Continue without granting", "暂不授权，继续")
+        case .ready: tr("Done", "完成")
+        default: tr("Continue", "继续")
+        }
+    }
+
+    /// nil on the first stage, so StepFooter hides the Back button there.
+    private var backAction: (() -> Void)? {
+        if stage == .welcome { return nil }
+        return { self.back() }
+    }
+
+    private func back() {
+        if let previous = OnboardingStage(rawValue: stage.rawValue - 1) { stage = previous }
+    }
+
+    private func primary() {
+        if let next = OnboardingStage(rawValue: stage.rawValue + 1) { stage = next } else { finish() }
+    }
+
     private func finish() {
         settings.hasCompletedOnboarding = true
         dismissWindow(id: "onboarding")
     }
+}
 
-    private var permissionsStep: some View {
+/// The standalone permissions check, opened by Settings' "Check system
+/// permissions…" and the menu's missing-permission warning — reuses
+/// PermissionsStep's content, but as its own plain window with a Done
+/// button, not a stage inside the full OnboardingView walkthrough (that
+/// window's dots/Back/Skip chrome made a quick re-check look like the
+/// whole first-run tutorial again).
+struct PermissionsCheckView: View {
+    @ObservedObject private var permissions = Permissions.shared
+    @ObservedObject private var settings = AppSettings.shared
+    @Environment(\.dismissWindow) private var dismissWindow
+    @State private var hostWindow: NSWindow?
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(tr("Welcome to OpenVoice", "欢迎使用 OpenVoice"))
-                .font(.title2).bold()
-            Text(tr("Three permissions are needed: to hear you, to detect the hotkey anywhere, and to paste the transcribed text at your cursor. If OpenVoice isn't in a list in System Settings, drag its icon into the list: Allow shows it in a small window in front of System Settings. macOS then asks for your password and adds OpenVoice a few seconds later.",
-                    "需要三项权限：听到你说话、在任何位置检测热键、把识别出的文字粘贴到光标位置。如果系统设置的列表里没有 OpenVoice，把它的图标拖进列表即可：点“允许”后，图标会显示在系统设置前面的小窗口里。macOS 会先要求输入密码，几秒后才把 OpenVoice 加进去。"))
+            PermissionsStep()
+            HStack {
+                Spacer()
+                Button(tr("Done", "完成")) { dismissWindow(id: "permissions") }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        // PermissionsStep calls tr() without observing AppSettings itself,
+        // so without this switching language wouldn't redraw its text.
+        .id(settings.appLanguage)
+        .padding(24)
+        .frame(width: 460)
+        .background(WindowAccessor { hostWindow = $0 })
+        .onChange(of: settings.appLanguage) {
+            hostWindow?.title = tr("OpenVoice — Permissions", "OpenVoice — 权限")
+        }
+        .task {
+            while !Task.isCancelled {
+                permissions.refresh()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+}
+
+/// The footer every stage shares: Back on the left, Skip and a primary pill on
+/// the right. The step dots are a layer of their own, centered in the window,
+/// so they stay put when the primary title's width changes.
+private struct StepFooter: View {
+    let back: (() -> Void)?
+    let skip: () -> Void
+    let primaryTitle: String
+    let primary: () -> Void
+    let current: Int
+    let total: Int
+
+    var body: some View {
+        HStack {
+            Button(tr("Back", "返回"), action: back ?? {})
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .opacity(back == nil ? 0 : 1)
+                .disabled(back == nil)
+            Spacer()
+            HStack(spacing: 16) {
+                Button(tr("Skip", "跳过"), action: skip)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                Button(primaryTitle, action: primary)
+                    .buttonStyle(PillButtonStyle())
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .overlay { StepDots(current: current, total: total) }
+    }
+}
+
+/// A filled capsule — the primary action, as in the reference mockup. Fixed
+/// black (as the mockup draws it) nearly disappears in a dark window, so this
+/// uses the accent color instead, which adapts to both appearances.
+private struct PillButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 9)
+            .background(Capsule().fill(Color.accentColor.opacity(configuration.isPressed ? 0.7 : 1)))
+    }
+}
+
+/// An outlined capsule — a secondary action inline with content, e.g. "Enable".
+private struct OutlinePillButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.callout.weight(.medium))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .background(Capsule().strokeBorder(Color.secondary.opacity(0.4)))
+            .opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
+/// 1. The brand mark, a one-line value prop, and three short feature pills.
+private struct WelcomeStep: View {
+    var body: some View {
+        VStack(spacing: 20) {
+            HStack {
+                Spacer()
+                LanguageToggle()
+            }
+
+            BrandIconView(size: 84)
+
+            VStack(spacing: 8) {
+                Text(tr("Your voice. Your words.", "开口即写，表达自如。"))
+                    .font(.largeTitle.bold())
+                Text(tr("Turn natural speech into clear, polished text — wherever you type on this Mac.",
+                        "随时随地，把自然的话语变成清晰得体的文字——就在你打字的地方。"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            HStack(spacing: 28) {
+                FeaturePill(icon: "lock.shield", label: tr("Local-first", "本地优先"))
+                FeaturePill(icon: "bolt.fill", label: tr("Fast", "快速"))
+                FeaturePill(icon: "mic.fill", label: tr("Effortless", "省心"))
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// Lets the user pick the onboarding's (and app's) language before reading
+/// any of it — same `AppSettings.appLanguage` the Settings picker uses.
+///
+/// The selected language is white on the accent color, as in
+/// PillButtonStyle, so it reads in both light and dark mode.
+private struct LanguageToggle: View {
+    @ObservedObject private var settings = AppSettings.shared
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(AppLanguage.allCases) { language in
+                Button(language.displayName) { settings.appLanguage = language }
+                    .buttonStyle(.plain)
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .foregroundStyle(settings.appLanguage == language ? Color.white : .secondary)
+                    .background(settings.appLanguage == language ? Capsule().fill(Color.accentColor) : nil)
+            }
+        }
+        .padding(2)
+        .background(Capsule().fill(Color.secondary.opacity(0.12)))
+    }
+}
+
+private struct FeaturePill: View {
+    let icon: String
+    let label: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+            Text(label)
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+    }
+}
+
+/// 2. Microphone, Input Monitoring and Accessibility.
+private struct PermissionsStep: View {
+    @ObservedObject private var permissions = Permissions.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(tr("Let's enable a few permissions", "开启几项权限"))
+                .font(.title.bold())
+            Text(tr("OpenVoice needs these to work across your Mac. If it isn't in a list in System Settings, drag its icon into the list.",
+                    "OpenVoice 需要这些权限才能在你的 Mac 上工作。如果系统设置的列表里没有它，把它的图标拖进列表即可。"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
             PermissionRow(
+                icon: "mic.fill",
                 title: tr("Microphone", "麦克风"),
-                detail: tr("Records what you say after you tap the hotkey.", "按一下热键后录制你说的话。"),
+                detail: tr("Capture your voice", "记录你说的话"),
                 granted: permissions.microphone,
                 action: permissions.requestMicrophone
             )
+            // Accessibility applies right away; Input Monitoring only after
+            // a reopen. Granting it last makes "Reopen OpenVoice" the one
+            // thing left to do, right below it, instead of a step in the
+            // middle of the list.
             PermissionRow(
+                icon: "accessibility",
+                title: tr("Accessibility", "辅助功能"),
+                detail: tr("Insert text into your active app", "把结果插入到你正在使用的应用"),
+                granted: permissions.accessibility,
+                action: permissions.requestAccessibility,
+                draggable: true
+            )
+            PermissionRow(
+                icon: "keyboard",
                 title: tr("Input Monitoring", "输入监控"),
-                detail: tr("Lets the app notice when the hotkey is pressed, system-wide.", "让应用能在系统范围内检测到热键被按下。"),
+                detail: tr("Detect your recording shortcut", "检测你的录音快捷键"),
                 granted: permissions.inputMonitoring,
                 action: permissions.requestInputMonitoring,
                 draggable: true
@@ -83,117 +355,278 @@ struct OnboardingView: View {
                     Spacer()
                     Button(tr("Reopen OpenVoice", "重新打开 OpenVoice"), action: permissions.reopen)
                 }
-                .padding(.leading, 22)
-            }
-            PermissionRow(
-                title: tr("Accessibility", "辅助功能"),
-                detail: tr("Lets the app paste the result at your cursor.", "让应用能把结果粘贴到光标所在位置。"),
-                granted: permissions.accessibility,
-                action: permissions.requestAccessibility,
-                draggable: true
-            )
-
-            HStack {
-                Spacer()
-                Button(permissions.allGranted ? tr("Continue", "继续") : tr("Continue without granting", "暂不授权，继续")) {
-                    gettingStarted = true
-                }
-                .keyboardShortcut(.defaultAction)
+                .padding(.leading, 54)
             }
         }
     }
 }
 
-/// After the permissions: download the two models, learn the hotkeys, and dictate once into a box here.
-private struct GetStartedView: View {
-    let back: () -> Void
-    let done: () -> Void
-    @ObservedObject private var supervisor = HostSupervisor.shared
+/// 3. Download the two models — the first half of the old GetStartedView.
+private struct AISetupStep: View {
+    @ObservedObject private var settings = AppSettings.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(tr("AI Setup", "模型设置"))
+                .font(.title.bold())
+            Text(tr("Everything runs on this Mac — Local First, by design: no voice data leaves it unless you opt in to a cloud provider for a stage.",
+                    "一切都在本机运行——本地优先是本项目的设计原则：除非你为某个环节主动选择云端服务，否则语音数据不会离开本机。"))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            if HostSupervisor.bundledRuntime != nil {
+                ModelDownloadRow(service: .asr, name: tr("Speech model", "语音模型"),
+                                 detail: "\(settings.speechModel.name) · \(settings.speechModel.download)")
+                ModelDownloadRow(service: .llm, name: tr("Text model", "文本模型"),
+                                 detail: tr("Qwen3 4B · 2.3 GB · cleans up, translates and answers", "Qwen3 4B · 2.3 GB · 清理、翻译和回答"))
+                Text(tr("Each loads as soon as it is downloaded, and at every launch (up to a minute). Other speech models: Model tab.",
+                        "每个模型下载完就会加载，之后每次启动也会加载（最多一分钟）。其他语音模型见“模型”标签页。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(tr("This build has no model runtime, so it can't download models: start the host and its models yourself (apps/macos/README.md).",
+                        "此版本没有模型运行环境，无法下载模型：请自行启动 host 和模型（见 apps/macos/README.md）。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// 4. The four hotkeys, each editable in place (the real HotkeyRecorder, as Settings' HotkeyField also uses).
+private struct ShortcutsStep: View {
+    @ObservedObject private var settings = AppSettings.shared
+    private let columns = [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(tr("Shortcuts", "快捷键"))
+                .font(.title.bold())
+            Text(tr("OpenVoice's four modes, each its own key. Click a key below to change it: tap a modifier on its own, or press a shortcut such as ⌥Space. Esc cancels.",
+                    "OpenVoice 的四种工作模式，各有自己的热键。点下方的键即可更改：单独轻按一个修饰键，或按下快捷键，例如 ⌥Space。按 Esc 取消。"))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            if settings.useHotkeys {
+                LazyVGrid(columns: columns, spacing: 16) {
+                    ModeCard(mode: .transcribe, hotkey: $settings.transcribeHotkey, others: settings.otherHotkeys(than: .transcribe), tint: .blue,
+                             detail: tr("Say it, and it's written.", "你说什么，就写什么。"))
+                    ModeCard(mode: .translate, hotkey: $settings.translateHotkey, others: settings.otherHotkeys(than: .translate), tint: .purple,
+                             detail: tr("Speak your language, get theirs.", "说熟悉的语言，写目标语言。"))
+                    ModeCard(mode: .respond, hotkey: $settings.respondHotkey, others: settings.otherHotkeys(than: .respond), tint: .green,
+                             detail: tr("Ask out loud, get an answer.", "开口提问，获取 AI 回答。"))
+                    ModeCard(mode: .summarize, hotkey: $settings.summaryHotkey, others: settings.otherHotkeys(than: .summarize), tint: .orange,
+                             detail: tr("Just talk — the key points write themselves.", "随意说，自动提炼重点。"))
+                }
+
+                Divider()
+                Toggle(tr("Hold a hotkey to talk", "按住热键说话"), isOn: $settings.holdToTalk)
+                Text(tr("Off: tap to start and stop. On: hold to talk, like a walkie-talkie.",
+                        "关闭：轻按开始和停止。开启：按住说话，像对讲机一样。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(tr("Hotkeys are off: start a mode from the menu bar dropdown, and stop it with Stop on the card (or Esc). Turn them back on in Settings → Hotkeys.",
+                        "热键已关闭：从菜单栏下拉菜单开始各模式，用卡片上的“停止”（或 Esc）停止。可在 设置 → 热键 中重新打开。"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// One of the four modes: its icon, an editable hotkey badge (the real
+/// HotkeyRecorder, same as Settings), name and a one-line example.
+private struct ModeCard: View {
+    let mode: DictationMode
+    @Binding var hotkey: HotkeyOption
+    let others: [String: HotkeyOption]
+    let tint: Color
+    let detail: String
+    @ObservedObject private var recorder = HotkeyRecorder.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: mode.iconName)
+                    .font(.title3)
+                    .foregroundStyle(tint)
+                Spacer()
+                Button(recorder.recording == mode ? tr("Press a key…", "按下按键…") : hotkey.displayName) {
+                    if recorder.recording == mode {
+                        recorder.end()
+                    } else {
+                        recorder.start(mode, current: hotkey, others: others) { hotkey = $0 }
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color.secondary.opacity(0.12)))
+            }
+            Text(mode.label).bold()
+            if let problem = recorder.problem, problem.mode == mode {
+                Text(problem.text).font(.caption).foregroundStyle(.red)
+            } else if recorder.unavailable.contains(hotkey) {
+                Text(tr("Another hotkey already uses this key.", "另一个热键已在使用此按键。"))
+                    .font(.caption).foregroundStyle(.red)
+            } else {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.secondary.opacity(0.2)))
+        .onDisappear { if recorder.recording == mode { recorder.end() } }
+    }
+}
+
+/// 5. The real try-it box: a global hotkey pastes into whatever has focus, same as production.
+private struct DemoStep: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var permissions = Permissions.shared
     @State private var tryIt = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(tr("Get started", "开始使用"))
-                .font(.title2).bold()
+            Text(tr("Try it", "试一试"))
+                .font(.title.bold())
 
-            step(1, tr("Download the models. Every stage runs on this Mac unless you send it to another server (Model tab).",
-                       "下载模型。除非你把某个环节交给其他服务器（见“模型”标签页），所有环节都在本机运行。"))
-            // A build without the bundled runtime can't download or start models, as in the Model tab.
-            if HostSupervisor.bundledRuntime != nil {
-                ModelDownloadRow(service: .asr, name: tr("Speech model", "语音模型"), detail: "\(settings.speechModel.name) · \(settings.speechModel.download)")
-                ModelDownloadRow(service: .llm, name: tr("Text model", "文本模型"),
-                                 detail: tr("Qwen3 4B · 2.3 GB · cleans up, translates and answers", "Qwen3 4B · 2.3 GB · 清理、翻译和回答"))
-                Text(tr("Each loads as soon as it is downloaded, and at every launch (up to a minute). Other models: Model tab.",
-                        "每个模型下载完就会加载，之后每次启动也会加载（最多一分钟）。其他模型见“模型”标签页。"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 22)
-            } else {
-                Text(tr("This build has no model runtime, so it can't download models: start the host and its models yourself (apps/macos/README.md).",
-                        "此版本没有模型运行环境，无法下载模型：请自行启动 host 和模型（见 apps/macos/README.md）。"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 22)
-            }
-
-            step(2, settings.useHotkeys
-                 ? tr("Tap a key in any app, speak, and tap it again (or press Esc) to stop:", "在任何应用中按一下按键，说话，再按一下（或按 Esc）停止：")
-                 : tr("Hotkeys are off: start a mode from the menu bar icon.", "热键已关闭：从菜单栏图标开始各模式。"))
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                mode(settings.transcribeHotkey, DictationMode.transcribe.label,
-                     tr("pastes what you say at the cursor", "把你说的话粘贴到光标处"))
-                mode(settings.translateHotkey, DictationMode.translate.label,
-                     tr("pastes it translated (Settings → Translation)", "翻译后粘贴（设置 → 翻译）"))
-                mode(settings.respondHotkey, DictationMode.respond.label,
-                     tr("answers in the Agent window, pasting nothing", "在 Agent 窗口中回答，不粘贴"))
-            }
-            .padding(.leading, 22)
-
-            step(3, settings.useHotkeys
-                 ? tr("Try it: click in the box, tap \(settings.transcribeHotkey.displayName), say a sentence, then tap it again.",
-                      "试一试：点一下下面的框，按一下 \(settings.transcribeHotkey.displayName)，说一句话，再按一下。")
-                 : tr("Try it: click in the box, choose Transcribe in the menu bar, and say a sentence.",
-                      "试一试：点一下下面的框，在菜单栏中选择“转写”，然后说一句话。"))
-            // Without these, the text is heard but never pasted into the box.
             if permissions.microphone && permissions.accessibility {
+                if settings.useHotkeys {
+                    Text(tr("Click in the box, tap \(settings.transcribeHotkey.displayName), say the sentence below, then tap it again:",
+                            "点一下下面的框，按一下 \(settings.transcribeHotkey.displayName)，说下面这句话，再按一下："))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(tr("Click in the box, choose Transcribe in the menu bar, and say the sentence below:",
+                            "点一下下面的框，在菜单栏中选择“转写”，然后说下面这句话："))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Text(tr("“Remind me to send the report by Friday.”", "“提醒我周五之前发送报告。”"))
+                    .italic()
+                    .foregroundStyle(.secondary)
+
                 TextEditor(text: $tryIt)
                     .font(.body)
                     .frame(height: 60)
                     .overlay(RoundedRectangle(cornerRadius: 4).stroke(.separator))
-                    .padding(.leading, 22)
+                Text(tr("Translate and Summary paste the same way; Agent answers in its own window instead of pasting — try its hotkey too if you like.",
+                        "翻译和摘要也是这样粘贴；Agent 会在自己的窗口里回答，不会粘贴——也可以试试它的热键。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } else {
-                Text(tr("This needs the Microphone and Accessibility permissions: go Back to allow them.",
-                        "这需要“麦克风”和“辅助功能”权限：点“返回”去允许。"))
+                Text(tr("This needs the Microphone and Accessibility permissions: go Back to the Permissions stage to allow them.",
+                        "这需要“麦克风”和“辅助功能”权限：返回“权限”步骤去允许。"))
                     .font(.caption)
                     .foregroundStyle(.orange)
-                    .padding(.leading, 22)
-            }
-
-            HStack {
-                Button(tr("Back", "返回"), action: back)
-                Spacer()
-                Button(tr("Done", "完成"), action: done)
-                    .keyboardShortcut(.defaultAction)
             }
         }
     }
+}
 
-    private func step(_ number: Int, _ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("\(number).").bold().frame(width: 14, alignment: .trailing)
-            Text(text)
+/// 6. A few settings worth knowing about, taught as what it does → an example → set it —
+/// using AppSettings.shared directly, the same bindings Settings itself uses.
+private struct PersonalizeStep: View {
+    @ObservedObject private var settings = AppSettings.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(tr("Personalize", "个性化设置"))
+                .font(.title.bold())
+            Text(tr("A few settings worth knowing about — all changeable later in Settings.",
+                    "有几个设置值得了解一下——之后也可以随时在“设置”里修改。"))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(tr("Clean up speech", "口语清理"), isOn: $settings.cleanUp)
+                Text(tr("Removes filler words, stutters, and false starts before pasting. For example, “Um, I think we should, uh, finish this by Friday” becomes “I think we should finish this by Friday.”",
+                        "粘贴前自动去掉语气词、结巴和说错重来的部分。例如，「嗯，我觉得我们应该，呃，周五之前完成这个」会变成「我觉得我们应该周五之前完成这个」。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Picker(tr("Translate to", "翻译目标语言"), selection: $settings.targetLanguage) {
+                    ForEach(LanguagePreset.all, id: \.code) { preset in
+                        Text(preset.label).tag(preset.code)
+                    }
+                }
+                Text(tr("When you use Translate, it pastes what you said translated into this target language — not the language you spoke.",
+                        "使用「翻译」模式时，粘贴的是翻译成这个目标语言的内容，而不是你说话的原文。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Picker(tr("Summary as", "摘要形式"), selection: $settings.summaryForm) {
+                    ForEach(SummaryForm.allCases) { form in
+                        Text(form.label).tag(form)
+                    }
+                }
+                Text(tr("What the Summary hotkey pastes: one paragraph, or a bulleted list.",
+                        "「摘要」热键会粘贴成一段话，还是一份要点列表。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(tr("Cutoff after pause", "停顿截断时长"))
+                    Spacer()
+                    Text("\(settings.endSilenceMs) ms")
+                        .foregroundStyle(.secondary)
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(settings.endSilenceMs) },
+                        set: { settings.endSilenceMs = Int($0) }
+                    ),
+                    in: Double(AppSettings.endSilenceRange.lowerBound)...Double(AppSettings.endSilenceRange.upperBound),
+                    step: 50
+                )
+                Text(tr("Sets how long a pause while speaking is allowed. Once a pause reaches this length, the current sentence is transcribed and pasted automatically, while listening continues for the next one. Shorter means a faster response, but may cut off a sentence you haven't finished; longer gives you more time to think, but text appears with a slight delay. Agent mode always waits at least 1,500 ms, so a brief pause doesn't submit an incomplete instruction.",
+                        "设置说话时允许的停顿时长。停顿达到该时长后，系统会自动转录并粘贴当前语句，同时继续聆听下一句。时长越短，响应越快，但可能将尚未说完的语句提前截断；时长越长，留给思考的时间越多，但文字上屏会略有延迟。Agent 模式始终至少等待 1,500 毫秒，避免因短暂停顿而提交不完整的指令。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
+}
 
-    /// With hotkeys off, a mode is listed without a key: no key starts it.
-    private func mode(_ key: HotkeyOption, _ name: String, _ what: String) -> some View {
-        GridRow {
-            if settings.useHotkeys { Text(key.displayName).bold() }
-            Text(name + ": " + what).foregroundStyle(.secondary)
+/// 7. Where the app lives, the main hotkey recap, and how to replay this later.
+private struct ReadyStep: View {
+    @ObservedObject private var settings = AppSettings.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(tr("You're all set", "一切就绪"))
+                .font(.title.bold())
+            Text(tr("OpenVoice lives in the menu bar — click its icon anytime for status, the Translate and Agent windows, and Settings.",
+                    "OpenVoice 常驻在菜单栏——随时点一下它的图标，就能看到状态、打开翻译和 Agent 窗口，以及设置。"))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            if settings.useHotkeys {
+                Text(tr("Tap \(settings.transcribeHotkey.displayName) anywhere to start Transcribe.",
+                        "在任何地方按一下 \(settings.transcribeHotkey.displayName) 即可开始“转写”。"))
+                    .font(.callout)
+            }
+            Text(tr("If a permission ever needs checking again, Settings → Permissions → “Check system permissions…” has it.",
+                    "如果以后需要再检查权限，去 设置 → 权限 → “检查系统权限…” 就能找到。"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
-        .font(.callout)
     }
 }
 
@@ -240,11 +673,13 @@ private struct ModelDownloadRow: View {
                 Text(why).font(.caption).foregroundStyle(.red)
             }
         }
-        .padding(.leading, 22)
     }
 }
 
+/// An icon in a rounded square, a title and subtitle, and either a checkmark
+/// (granted) or an "Enable" pill.
 private struct PermissionRow: View {
+    let icon: String
     let title: String
     let detail: String
     let granted: Bool
@@ -254,10 +689,11 @@ private struct PermissionRow: View {
     var draggable = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            Circle()
-                .fill(granted ? Color.green : Color.red)
-                .frame(width: 10, height: 10)
+        HStack(spacing: 14) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.06))
+                .frame(width: 40, height: 40)
+                .overlay(Image(systemName: icon))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).bold()
@@ -278,7 +714,26 @@ private struct PermissionRow: View {
                         .help(tr("Drag into the list in System Settings. macOS asks for your password, then adds OpenVoice.",
                                  "拖到系统设置的列表中。macOS 会要求输入密码，然后加入 OpenVoice。"))
                 }
-                Button(tr("Allow", "允许"), action: action)
+                Button(tr("Enable", "开启"), action: action)
+                    .buttonStyle(OutlinePillButtonStyle())
+            }
+        }
+    }
+}
+
+/// One dot per stage; the current one is a wider filled capsule.
+private struct StepDots: View {
+    let current: Int
+    let total: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<total, id: \.self) { step in
+                if step == current {
+                    Capsule().fill(Color.accentColor).frame(width: 18, height: 6)
+                } else {
+                    Circle().fill(Color.secondary.opacity(0.3)).frame(width: 6, height: 6)
+                }
             }
         }
     }
