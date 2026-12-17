@@ -1,4 +1,5 @@
 import asyncio
+import collections
 import re
 import hmac
 import io
@@ -41,6 +42,7 @@ def invalid():
 UPLOAD_SECONDS = 60  # longest a request body may take to arrive
 KEEP_SECONDS, KEEP_MAX = 600, 1000  # finished results kept for retries: how long, and at most how many
 QUEUED_UTTERANCES = 4  # per listening session, waiting for recognition
+HOLD_SECONDS = 3  # how long after the speech a request a pause cut off waits for the rest of it
 CHOICES = ("session", "always", "yes", "no")  # answers to a computer-use task's question
 TASK_ASK_SECONDS = 120  # a computer-use task's plan and app questions; its action questions wait 60 s, as MCP ones do
 DO_ON_MAC = {"type": "function", "function": {
@@ -361,6 +363,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
             # One worker and one "This session" approval set for the host's lifetime: approvals last until OpenVoice quits.
             app.state.desktop = (desktop or DesktopWorker(cua_python, action_timeout=ACTION_SECONDS)) if cua_on else None
             app.state.session_apps = set()
+            app.state.mac_answers = collections.deque(maxlen=50)  # answers a do_on_mac task gave, for follow-ups
             app.state.desktop_input = None  # the input the engine was last started with; None: start it before use
             if mcp is None and os.getenv("OPENVOICE_MCP"):
                 await mcp_tools.start(os.environ["OPENVOICE_MCP"], stack)
@@ -550,9 +553,14 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
         messages, calls = prompts.respond(raw, opts, actions=bool(actions) or "do_on_mac" in offered,
                                           mac="do_on_mac" in offered, speakers=speakers, notes=shown,
                                           unmatched=carried and not notes and searches_notes(opts)), []
-        if "do_on_mac" in offered and names_allowed_app(raw, opts) and isinstance(messages[-1]["content"], str):
-            # the system rule alone lost to a history whose earlier Calculator answer read as plain text
-            messages[-1]["content"] += "\n(This names an app on the Mac: call do_on_mac.)"
+        if "do_on_mac" in offered and isinstance(messages[-1]["content"], str):
+            last = opts.history[-1].content if opts.history and opts.history[-1].role == "assistant" else None
+            if names_allowed_app(raw, opts):
+                # the system rule alone lost to a history whose earlier Calculator answer read as plain text
+                messages[-1]["content"] += "\n(This names an app on the Mac: call do_on_mac.)"
+            elif last is not None and last in app.state.mac_answers:
+                # after "YouTube is open in Safari.", "search for cat videos" was answered "Searching..." with no task
+                messages[-1]["content"] += "\n(The last request was done on the Mac: if this one asks for more there, call do_on_mac.)"
         try:
             for turn in range(3):  # at most two tool rounds, then a final answer without tools
                 text, shown, pending, last, finish = "", 0, {}, turn == 2, None
@@ -592,6 +600,8 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                     answer = prompts.tidy(prompts.untag(text) if speakers else text) or None  # the deltas were a preview
                     if private and answer:
                         index.remember(answer)  # so a follow-up that matches no note still keeps it on the device
+                    if answer and any(c["name"] == "do_on_mac" for c in calls):
+                        app.state.mac_answers.append(answer)
                     return answer, calls
                 messages.append({"role": "assistant", "content": text, "tool_calls": [
                     {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
@@ -741,10 +751,12 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
             desk.update(task=None, owner=None)
             await feed_off()
 
-    async def process(opts, pcm, start, decode_ms, emit=None, speaker=None, session_terms=None):
+    async def process(opts, pcm, start, decode_ms, emit=None, speaker=None, session_terms=None, before="", hold=False):
         """speaker: in a labelled listen session, returns this utterance's label (or None) once the transcript is
         out, so the model is told who is talking. session_terms: in a listen session, terms from the user's notes
-        found in earlier utterances; the recognizer gets them after the user's own."""
+        found in earlier utterances; the recognizer gets them after the user's own.
+        before: the start of the request, heard before a pause cut it off. hold: a request that stops mid-sentence
+        is returned unanswered with the warning held_unfinished, its transcript in raw, to be joined to the next."""
         if opts.speed == "fast" and "asr_fast" not in urls:
             raise Fault(400, "unsupported_option", "This host has no fast speech model.")
         warnings, extra = [], {}
@@ -793,6 +805,12 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                 await emit("transcript", dict(raw=heard, language=language))
             if language == "auto":
                 warnings.append("language_uncertain")
+        if before:
+            heard, raw = f"{before} {heard}".strip(), f"{before} {raw}".strip()
+        if hold and raw and prompts.unfinished(raw):
+            warnings.append("held_unfinished")
+            return dict(request_id=opts.request_id, mode=opts.mode, raw=raw, text="", language=language,
+                        warnings=warnings, timings_ms=timings, models=used)
         text = raw
         asked = opts  # the clean-up gate sees the request as sent: an inferred style alone doesn't run the model
         if opts.mode == "polish" and "style" not in opts.model_fields_set:
@@ -1313,13 +1331,28 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                 history = list(opts.history)
                 session_terms = []  # spelling hints from the user's notes, for the recognizer's next utterances
 
+                async def rest():
+                    """The utterance after one a pause cut off, or "alone" when none starts within HOLD_SECONDS."""
+                    quiet = time.monotonic()
+                    while True:
+                        try:
+                            return await asyncio.wait_for(queue.get(), 0.25)
+                        except TimeoutError:
+                            if seg.active:
+                                quiet = time.monotonic()
+                            elif time.monotonic() - quiet > HOLD_SECONDS:
+                                return "alone"
+
                 async def utterances():
-                    while (item := await queue.get()) is not None:
+                    cut = ""  # a request a pause cut off ("calculate twenty three times, ah,"): it waits for the rest
+                    while (item := await (rest() if cut else queue.get())) is not None:
                         if item == "reset":  # queued, so it applies after the utterances spoken before it
                             history.clear()
+                            cut = ""
                             await send(dict(type="reset"))
                             continue
-                        n, pcm, job = item
+                        before, alone, cut = cut, item == "alone", ""
+                        n, pcm, job = (current[0], b"", None) if alone else item
                         fields = {}
                         async def emit(kind, data, n=n, job=job, fields=fields):
                             if kind == "transcript":
@@ -1330,10 +1363,15 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                         try:
                             result = await process(u, pcm, time.monotonic(), 0, emit,
                                                    speaker=(lambda: fields.get("speaker")) if labeller else None,
-                                                   session_terms=session_terms)
+                                                   session_terms=session_terms, before=before,
+                                                   hold=opts.mode == "respond" and not alone and not labeller)
                         except Fault as fault:
                             await send(dict(type="error", utterance=n, error=fault.detail))
                             continue
+                        if "held_unfinished" in result["warnings"]:
+                            cut = result["raw"]
+                            # nothing to show yet: the rest of the request comes with the next utterance's final
+                            result.update(raw="", text="")
                         await send(dict(type="final", utterance=n, result=result, **fields))
                         # In the background: the next utterance must not wait for the embedding server either.
                         tasks.append(asyncio.create_task(learn_terms(result["raw"], u, session_terms)))

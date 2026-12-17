@@ -9,7 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from . import app as app_module
+from . import app as app_module, prompts
 from .app import create_app, wav
 from .noise import without_noise
 
@@ -1663,6 +1663,59 @@ def test_listen_respond_streams_the_answer_and_keeps_the_conversation(backend):
     assert chat[-1]["messages"][2]["content"] == "Hi there."
 
 
+def cut_off(backend, *texts):
+    """The backend, with a speech model that hears `texts` in turn."""
+    transport, calls = backend
+    said = iter(texts)
+    def serve(req):
+        if req.url.path == "/v1/audio/transcriptions":
+            calls.append(req)
+            return httpx.Response(200, json={"text": "language English<asr_text>" + next(said)})
+        return transport.handle_request(req)
+    return httpx.MockTransport(serve), calls
+
+
+def test_listen_respond_joins_a_request_a_pause_cut_off_to_the_rest(backend):
+    transport, calls = cut_off(backend, "Calculate twenty three times, ah,", "fifty two.")
+    with listening(transport) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, "options": {"mode": "respond"}, "vad": {"partials": False}})
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws)
+        first = listen_events(ws, "final")[-1]["result"]
+        assert (first["raw"], first["text"], first["warnings"][-1]) == ("", "", "held_unfinished")
+        speak(ws)
+        second = listen_events(ws, "final")[-1]["result"]
+        assert second["text"] == "Hi there."
+        assert second["raw"].startswith("Calculate twenty three times") and second["raw"].endswith(" fifty two.")
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    chat = [json.loads(r.read()) for r in calls if r.url.path == "/v1/chat/completions"]
+    assert len(chat) == 1 and "fifty two" in chat[0]["messages"][-1]["content"]
+
+
+def test_listen_respond_answers_a_cut_off_request_when_nothing_follows(backend, monkeypatch):
+    monkeypatch.setattr(app_module, "HOLD_SECONDS", 0.3)
+    transport, calls = cut_off(backend, "Open the")
+    with listening(transport) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, "options": {"mode": "respond"}, "vad": {"partials": False}})
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws)
+        assert listen_events(ws, "final")[-1]["result"]["warnings"] == ["held_unfinished"]
+        last = listen_events(ws, "final")[-1]["result"]
+        assert (last["raw"], last["text"]) == ("Open the", "Hi there.")
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+
+
+@pytest.mark.parametrize("text, cut", [
+    ("Calculate twenty three times, ah,", True), ("twenty three times.", True), ("Open the", True),
+    ("Search for cats and", True), ("帮我算一下，", True), ("Um.", True),
+    ("Open Safari.", False), ("What is twenty three times fifty two?", False), ("Hey, how's it going?", False),
+    ("Thanks a lot.", False), ("帮我打开计算器。", False), ("I'm done", False)])
+def test_unfinished_requests_are_found_by_their_last_word(text, cut):
+    assert prompts.unfinished(text) is cut
+
+
 def test_listen_reset_forgets_the_conversation(backend):
     with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
         ws.send_json({**START, "options": {"mode": "respond", "history": [{"role": "user", "content": "Earlier."},
@@ -2497,3 +2550,22 @@ def test_a_request_naming_an_allowed_app_is_marked_for_the_mac(monkeypatch):
         c.post("/v1/respond", json={"text": "use Calculator to work out 12 times 12", "history": history, "computer": computer})
         c.post("/v1/respond", json={"text": "what is 12 times 12", "history": history, "computer": computer})
     assert "call do_on_mac" in users[0] and "call do_on_mac" not in users[1]
+
+
+def test_a_follow_up_to_a_mac_task_is_marked_for_the_mac(monkeypatch):
+    # After "YouTube is open in Safari.", "Good. Can you search for cat videos?" was answered "Searching for cat
+    # videos on YouTube." and nothing ran: no app was named. A follow-up to a Mac task's answer now says to use the Mac.
+    inner, users = mac_backend(), []
+
+    def serve(req):
+        body = json.loads(req.content)
+        if body.get("stream") and body["messages"][-1]["role"] == "user":
+            users.append(body["messages"][-1]["content"])
+        return inner.handle_request(req)
+    computer = {"enabled": True, "approval": "auto"}
+    with mac_host(httpx.MockTransport(serve), monkeypatch, MacWorker()) as c:
+        answer = c.post("/v1/respond", json={"text": "open YouTube", "computer": computer}).json()["text"]
+        for last in (answer, "Paris."):
+            c.post("/v1/respond", json={"text": "search for cat videos", "computer": computer, "history": [
+                {"role": "user", "content": "earlier"}, {"role": "assistant", "content": last}]})
+    assert answer and [("done on the Mac" in u) for u in users] == [False, True, False]

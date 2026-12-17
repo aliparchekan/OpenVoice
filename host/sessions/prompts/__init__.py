@@ -325,6 +325,17 @@ def translation(text, target, dictionary=()):
 FILLER = re.compile(r"(?:[,，、]\s*)?(?:\b(?:u+h+m*|u+m+|a+h+|e+r+m*|h+m+|m{2,})\b|[呃嗯]+)(?:\s*[,，、])?", re.I)
 
 
+# A request a pause cut off: it ends on a hesitation, a comma or dash, or a word that needs another after it
+# ("twenty three times, ah," made the computer-use model type the 23*47 from its Calculator tip).
+_CUT = re.compile(r"(?:[,，、:;—–-]|\.\.\.|…|\b(?:u+h+m*|u+m+|a+h+|e+r+m*|h+m+|times|plus|minus|divided|by|and|or|"
+                  r"the|a|an|my|of|then)|[呃嗯和]|那个|然后)$", re.I)
+
+
+def unfinished(text):
+    """Whether a transcript stops mid-request: "calculate twenty three times, ah," but not "open Safari."."""
+    return bool(_CUT.search(re.sub(r"[\s.。]+$", "", text)))
+
+
 def unfill(text):
     """The transcript without um, uh, ah, er, hmm, 呃, 嗯; the transcript itself when nothing else is left."""
     t = re.sub(r"([.!?。！？])(?: +\.|\s*。)", r"\1", FILLER.sub("", text))  # "again. Hmm. Can" left "again. . Can"
