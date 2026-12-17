@@ -130,6 +130,42 @@ def _args(op, a):
     return args if ok else None
 
 
+# What the model never acts on: engine notes, help, action lists, URLs, scroll-bar parts. About half of each screen.
+_DROP = re.compile(r"^(Interface source|Tree:|AX:|Index is 0-based|Window bounds|Native notes|Menus unexpanded|Help:|"
+                   r"Elements \[|Records:|Within cell|Children \[|Selection \[|More in captured details|Window \d+ tree partial|"
+                   r"Application menu:|\d+ menu bar$|\d+ column Index: \d+$|\d+ image$|\d+ row \(selectable\) Index: \d+$|"
+                   r"\d+ (value indicator|(in|de)crement (arrow|page) button)\b)")
+_CLAUSE = re.compile(r",?\s*(?:Secondary Actions|Actions|Activate|URL): .*?(?= \| |$)")
+
+
+def _compact(text):
+    """A screen as the model needs it: refs, roles, names and values; tabs become one space per level."""
+    out, menu, notes = [], [], False
+    for line in text.splitlines():
+        body = line.lstrip("\t")
+        depth = len(line) - len(body)
+        if notes and depth:
+            continue
+        notes = body.startswith("Native notes")
+        if not body.strip() or _DROP.match(body):
+            continue
+        if m := re.match(r"\d+ menu bar item (.+)$", body):
+            menu.append(m.group(1))
+            continue
+        body = re.sub(r"; computer\.app\(.*$", "", body)
+        body = _CLAUSE.sub("", body).replace("(focusable, ", "(").replace(" (focusable)", "")
+        out.append(" " * depth + re.sub(r"\s*\(details: element \d+\)", "", body).rstrip(" ,"))
+    if menu:
+        out.append("Menu bar (use the menu op): " + ", ".join(menu))
+    return "\n".join(out)
+
+
+def _delta(old, new):
+    """The lines that changed, "-" gone and "+" new, without diff headers or context."""
+    return "\n".join(x for x in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0)
+                     if x[:1] in "+-" and not x.startswith(("+++", "---")))
+
+
 def _plain(name):
     """A control's name as a person says it: a file row's "Value: a.pdf" is "a.pdf"."""
     name = name.strip()
@@ -167,7 +203,7 @@ class DesktopTask:
         self._changed = False  # the screen changed since the model chose this reply's refs
         self._shown, self._last, self._repeats, self._shown_focus = {}, None, 0, {}
         self._last_app, self._checked = None, False  # the app last acted on; whether a done was checked
-        self._trouble, self._wait_ms, self._fulls = False, FEED_WAIT_MS, set()  # last reply had a failed action  # targets the model saw; its last reply; repeats of it
+        self._trouble, self._wait_ms, self._fulls, self._sent_text = False, FEED_WAIT_MS, set(), {}  # last reply had a failed action  # targets the model saw; its last reply; repeats of it
 
     def stop(self) -> None:
         self._stop.set()
@@ -239,7 +275,7 @@ class DesktopTask:
                 if await self._ask("plan", reply.get("say") or ", ".join(ops), ["yes", "no"]) != "yes":
                     raise _End("refused", "The user declined the plan.")
             self._changed, self._trouble, self._fulls = False, False, set()
-            before, first = {app: r["text"] for app, r in self._seen.items() if app in self._sent}, len(self._screens)
+            before, first = dict(self._sent_text), len(self._screens)  # compact screens the model had
             for i, a in enumerate(reply["actions"]):
                 self._wait_ms = FEED_WAIT_MS if i == len(reply["actions"]) - 1 else MID_WAIT_MS
                 a = await self._to_new_focus(a)
@@ -267,13 +303,9 @@ class DesktopTask:
                 merged.append((src, text))
             elif src not in done:
                 done.add(src)
-                now = self._seen[src]["text"]
-                if src in self._fulls or src not in before:
-                    merged.append((src, now))
-                else:
-                    diff = "".join(difflib.unified_diff(before[src].splitlines(True), now.splitlines(True),
-                                                        "before", "after"))
-                    merged.append((src, diff or "(no change)"))
+                now = self._sent_text[src]
+                merged.append((src, now if src in self._fulls or src not in before else
+                               _delta(before[src], now) or "(no change)"))
         self._screens[first:] = merged
 
     def _user_message(self):
@@ -341,7 +373,9 @@ class DesktopTask:
         r = self._seen[app]
         if full or app not in self._sent:
             self._fulls.add(app)
-        text = r["text"] if full or app not in self._sent else (r["diff"] or "(no change)")
+        now = _compact(r["text"])
+        text = now if full or app not in self._sent else (_delta(self._sent_text.get(app, ""), now) or "(no change)")
+        self._sent_text[app] = now
         if app not in self._sent and app in APP_TIPS and app not in self._tipped:
             self._notes.append(APP_TIPS[app])
         self._sent.add(app)

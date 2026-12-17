@@ -626,3 +626,57 @@ def test_an_app_named_in_the_task_gets_its_tips_with_the_task():
     t._notes = []
     t._observe(calc)
     assert not any(n.startswith("Calculator tips") for n in t._notes)  # not again with its first screen
+
+
+CALC_SCREEN = """Window 0: "Calculator", App: "Calculator"; computer.app('instance:AEC3:34').read(window=0).
+Tree: full
+AX: collected; Image: not requested.
+Reported AX focus in window 0 at capture: element 62.
+0 standard window Calculator, Actions: "AXRaise"
+\tToolbar: 56 toolbar Actions: "AXShowMenu"
+\t\t58 button Mode, Activate: perform_action("AXPress"), Actions: "AXCancel", "AXShowMenu", 3 more actions (details: element 58)
+\t\t\tHelp: Change Calculator mode
+\tRegion: 4 scroll area Secondary Actions: "AXScrollDownByPage" ("scroll down by a page"), 3 more actions (details: element 4)
+\t\t5 text Description: Edit field, Value: 0
+\t\t42 button 1 | 43 button 2 | 45 button Add
+\t\t\tHelp: Generate a random number between 0 and 1
+\t\t147 text field Value: a.pdf, URL: file:///.file/id=65.12, Actions: "AXConfirm", "AXShowMenu", 1 more actions (details: element 147)
+\t\t165 column Index: 0
+\t\t86 row (selectable) Index: 0
+\t\t134 scroll bar Value: 0
+\t\t\t135 value indicator Value: 0
+\t\t\t136 increment arrow button
+Selection [147]: [0,0) UTF-16
+Native notes (original element references):
+\t57 button: Secondary Actions: "AXIncrement", "AXDecrement"
+
+Application menu:
+63 menu bar
+\t64 menu bar item Apple
+\t65 menu bar item Calculator
+Menus unexpanded: 64–65 (0/1 children). To list commands, use app.read(view="tree", menu_path=[title])."""
+
+
+def test_the_model_reads_a_compact_screen():
+    # What the model never acts on (help, action lists, URLs, engine notes) was over half of each screen's tokens.
+    small = desktop._compact(CALC_SCREEN)
+    for gone in ("Help:", "Actions:", "Activate:", "URL:", "computer.app", "Native notes", "Tree:", "AX:", "Selection [",
+                 "column Index", "row (selectable)", "value indicator", "increment arrow", "Menus unexpanded"):
+        assert gone not in small, gone
+    for kept in ('Window 0: "Calculator", App: "Calculator"', "Reported AX focus in window 0 at capture: element 62.",
+                 "58 button Mode", "5 text Description: Edit field, Value: 0", "42 button 1 | 43 button 2 | 45 button Add",
+                 "147 text field Value: a.pdf", "134 scroll bar Value: 0", "Menu bar (use the menu op): Apple, Calculator"):
+        assert kept in small, kept
+    assert len(small) < len(CALC_SCREEN) / 2
+
+
+def test_a_screen_change_is_sent_as_changed_lines_only():
+    t = DesktopTask("x", ComputerOptions(enabled=True, approval="auto"), worker=FakeWorker(), client=None,
+                    route=Route("http://m", "m"), emit=None, ask=None, session_apps=set())
+    app = "com.apple.mail"
+    t._seen[app] = {"bundle_id": app, "text": CALC_SCREEN, "diff": "", "targets": {}}
+    t._observe(app)
+    assert "Help:" not in t._screens[-1][1]  # the first screen is compact too
+    t._seen[app] = {**t._seen[app], "text": CALC_SCREEN.replace("Value: 0\n", "Value: 1,081\n", 1), "diff": "x"}
+    t._observe(app)
+    assert t._screens[-1][1] == "-  5 text Description: Edit field, Value: 0\n+  5 text Description: Edit field, Value: 1,081"
