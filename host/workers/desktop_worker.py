@@ -293,15 +293,66 @@ def _save_text(a):
     return {}
 
 
+# Links open_url takes: web pages, and links that open a Mail draft (never sent), Maps, Music, Spotify or a Zoom
+# meeting. Not shortcuts:// (run_shortcut asks first) or Settings links (Settings is off limits).
+LINK_SCHEMES = ("http", "https", "mailto", "maps", "music", "spotify", "zoommtg")
+
+
 def _open_url(a):
-    """Opens an http(s) address in a browser, in the background: one action instead of the address bar, which took
-    seconds a read and refused Return in the background."""
+    """Opens a link in an app, in the background: one action instead of the address bar, which took seconds a read
+    and refused Return in the background."""
     url, app = a.get("url"), a.get("app")
-    if not (isinstance(url, str) and len(url) <= 2000 and urlsplit(url).scheme in ("http", "https") and urlsplit(url).hostname):
-        raise Err("bad_args", "url must be a full https:// address")
+    url = url.strip().replace(" ", "%20") if isinstance(url, str) else url  # the model wrote maps://?q=CN Tower
+    parts = urlsplit(url) if isinstance(url, str) and len(url) <= 2000 else None
+    if not (parts and parts.scheme in LINK_SCHEMES and (parts.hostname or parts.scheme not in ("http", "https"))):
+        raise Err("bad_args", "url must be a full https:// address, or a mailto:, maps:, music:, spotify: or zoommtg: link")
     if not (isinstance(app, str) and re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", app)):
         raise Err("bad_args", "app must be a bundle id")
     subprocess.run(["open", "-g", "-b", app, url], check=False, timeout=10)  # -g: stays in the background
+    return {}
+
+
+def _shortcuts(*args, text=None, timeout=60):
+    done = subprocess.run(["shortcuts", *args], input=text, capture_output=True, text=True, timeout=timeout)
+    if done.returncode:
+        raise Err("failed", (done.stderr or done.stdout).strip()[:300] or "the shortcut failed")
+    return done.stdout.strip()
+
+
+def _run_shortcut(a):
+    """Runs one of the user's shortcuts by its exact name, with optional text input; returns what it printed."""
+    name, text = a.get("name"), a.get("input") or ""
+    if not (isinstance(name, str) and name.strip() and len(name) <= 200 and isinstance(text, str) and len(text) <= 10_000):
+        raise Err("bad_args", "name")
+    extra = ["--input-path", "-"] if text else []
+    return {"output": _shortcuts("run", name, *extra, text=text or None)[:2000]}
+
+
+def _find_files(a):
+    """Spotlight search of the home folder: up to 20 files, newest first, none in Library or hidden folders."""
+    query = a.get("query")
+    if not (isinstance(query, str) and query.strip() and len(query) <= 200):
+        raise Err("bad_args", "query")
+    home = Path.home().resolve()
+    out = subprocess.run(["mdfind", "-onlyin", str(home), query], capture_output=True, text=True, timeout=10).stdout
+    found = []
+    for line in out.splitlines():
+        try:
+            p = _home_path(line)
+        except Err:
+            continue
+        if p.is_file():
+            found.append(p)
+    found.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return {"files": ["~/" + str(p.relative_to(home)) for p in found[:20]]}
+
+
+def _open_file(a):
+    """Opens a file in the home folder in its usual app, in the background, as a double-click in Finder would."""
+    p = _home_path(a.get("path"))
+    if not p.is_file():
+        raise Err("not_found", "no file at that path")
+    subprocess.run(["open", "-g", str(p)], check=False, timeout=10)
     return {}
 
 
@@ -338,6 +389,10 @@ _SYNC = {
     "move_files": _move_files,
     "save_text": _save_text,
     "open_url": _open_url,
+    "list_shortcuts": lambda a: {"names": [n for n in _shortcuts("list", timeout=20).splitlines() if n][:200]},
+    "run_shortcut": _run_shortcut,
+    "find_files": _find_files,
+    "open_file": _open_file,
     # no ref: into the app's own input (Calculator takes "23*47=" as keys)
     "type_text": lambda a: (_app(a["app"]).element(int(a["ref"])).type_text(a["text"], replace=a.get("replace") is True)
                             if "ref" in a else _app(a["app"]).type_text(a["text"]),
@@ -348,7 +403,7 @@ _SYNC = {
     "paste": _paste,
 }
 _ASYNC = {"feed_open": _feed_open, "feed_wait": _feed_wait, "feed_close": _feed_close}
-_ACTIONS = ("open_app", "open_folder", "new_folder", "move_files", "save_text", "open_url", "click", "type_text", "press_key", "scroll", "click_point", "paste")
+_ACTIONS = ("open_app", "open_folder", "new_folder", "move_files", "save_text", "open_url", "run_shortcut", "open_file", "click", "type_text", "press_key", "scroll", "click_point", "paste")
 
 
 async def handle(request):

@@ -38,7 +38,10 @@ Actions; a ref is a number from your latest read of that app:
 {"op": "new_folder", "parent": "~/Documents", "name": "..."} (makes a folder, only when the task asks for one)
 {"op": "move_files", "files": ["~/Downloads/..."], "to": "~/Documents/..."} (moves files, only when the task asks to)
 {"op": "save_text", "path": "~/Documents/Notes.txt", "text": "..."} (saves a new text file and shows it in TextEdit)
-{"op": "open_url", "app": "com.apple.Safari", "url": "https://..."} (opens a web page in a browser)
+{"op": "open_url", "app": "com.apple.Safari", "url": "https://..."} (opens a web page in a browser; also mailto: (a
+draft in Mail, never sent), maps:, music:, spotify: and zoommtg: links, without "app")
+{"op": "list_shortcuts"} then {"op": "run_shortcut", "name": "exact name", "input": "optional text"} (the user's shortcuts)
+{"op": "find_files", "query": "words"} (Spotlight search of the home folder) and {"op": "open_file", "path": "~/..."}
 {"op": "read", "app": "bundle id", "view": "tree" or "both" (adds a screenshot when the model takes images)}
 {"op": "menu", "app": "...", "path": ["File", "New Folder"]} (clicks a menu bar command; most commands are there)
 {"op": "click", "app": "...", "name": "Save"} (a control's exact name: use this when the name is shown) or
@@ -62,7 +65,8 @@ EXAMPLE = '{"actions": [{"op": "open_app", "app": "com.apple.calculator"}], "say
 SYSTEM = SYSTEM.replace("EXAMPLE", EXAMPLE)
 
 _ARGS = {"list_apps": (), "open_app": ("app",), "open_folder": ("path",), "menu": ("app",),
-         "new_folder": ("parent", "name"), "move_files": ("to",), "save_text": ("path", "text"), "open_url": ("app", "url"), "read": ("app",), "click": ("app", "ref"),
+         "new_folder": ("parent", "name"), "move_files": ("to",), "save_text": ("path", "text"), "open_url": ("url",), "list_shortcuts": (), "run_shortcut": ("name",),
+         "find_files": ("query",), "open_file": ("path",), "read": ("app",), "click": ("app", "ref"),
          "click_point": ("app", "x", "y"), "type_text": ("app", "ref", "text"), "press_key": ("app", "key"),
          "scroll": ("app", "direction"), "paste": ("app", "ref", "text")}
 _REFUSED = {"The agent never touches password fields.": "password field", "This app is off limits to the agent.": "app off limits"}
@@ -83,11 +87,25 @@ TEXTEDIT = "com.apple.TextEdit"
 APP_TIPS[TEXTEDIT] = ("TextEdit tips: to write a document and save it, send one save_text with the full path (ending "
                       ".txt) and all the text; it saves the file and opens it in TextEdit. Never use the Save dialog.")
 SAFARI = "com.apple.Safari"
+SHORTCUTS = "com.apple.shortcuts"
+# The app each non-web link opens in: the app is what the user approves, so the model doesn't choose it.
+LINK_APPS = {"mailto": "com.apple.mail", "maps": "com.apple.Maps", "music": "com.apple.Music",
+             "spotify": "com.spotify.client", "zoommtg": "us.zoom.xos"}
 # By clicks, Safari took 13 s to open and 4-7 s a read, and refused Return in the address bar: 91 s, no YouTube.
 APP_TIPS[SAFARI] = ("Safari tips: to open a website or search one, send one open_url with the full address; for a "
                     "search, put the words in the site's search address with + between them (YouTube: "
                     "https://www.youtube.com/results?search_query=WORDS). Never type in the address bar.")
-_TIP_NAMES = {FINDER: "finder", "com.apple.calculator": "calculator", TEXTEDIT: "text", SAFARI: "safari"}  # an app named in the task gets its tips at once
+# Links do in one action what clicks took many for; the model opened these apps and clicked until told.
+APP_TIPS[LINK_APPS["mailto"]] = ("Mail tips: to write an email, send one open_url with mailto:ADDRESS?subject=SUBJECT&body=BODY "
+                                 "(spaces as %20, the body in the user's words); it opens a draft that the user sends. "
+                                 "ADDRESS only as the task writes it, never made up: without one, start mailto:?subject=. "
+                                 "Never click Send.")
+APP_TIPS[LINK_APPS["maps"]] = ("Maps tips: to find a place or the way there, send one open_url with maps://?q=PLACE or "
+                               "maps://?daddr=PLACE (spaces as +).")
+APP_TIPS[LINK_APPS["music"]] = ("Music tips: to find music, send one open_url with "
+                                "music://music.apple.com/search?term=WORDS (spaces as +), then click a result to play it.")
+_TIP_NAMES = {FINDER: "finder", "com.apple.calculator": "calculator", TEXTEDIT: "text", SAFARI: "safari",
+              LINK_APPS["mailto"]: "mail", LINK_APPS["maps"]: "maps", LINK_APPS["music"]: "music"}  # an app named in the task gets its tips at once
 _SCREEN_BLOCK = re.compile(r"<screen from=[^>]*>.*?\n</screen>", re.S)
 _FOCUS = re.compile(r"^Reported (?:AX )?focus in window \d+ at capture: element (\d+)", re.M)
 
@@ -209,6 +227,7 @@ class DesktopTask:
         self.messages = [{"role": "system", "content": SYSTEM}]
         self._tipped = {app for app, word in _TIP_NAMES.items() if word in task.lower()}
         self.steps, self.always_apps = 0, []
+        self._said = task  # everything the user said for this task: an email address must come from it
         self._stop, self._heard, self._notes, self._screens, self._image = asyncio.Event(), [], [f"Task: {task}", *(APP_TIPS[a] for a in sorted(self._tipped))], [], None
         self._seen, self._sent, self._names, self._display, self._deadline = {}, set(), {}, {}, 0.0
         self._changed = False  # the screen changed since the model chose this reply's refs
@@ -220,6 +239,7 @@ class DesktopTask:
         self._stop.set()
 
     def say(self, text: str) -> None:
+        self._said += "\n" + text
         self._heard.append(text)
 
     async def run(self) -> dict:
@@ -464,7 +484,15 @@ class DesktopTask:
             self._observe(TEXTEDIT)
             return "ok"
         if op == "open_url":
-            app = await self._resolve(args["app"])
+            scheme = args["url"].split(":", 1)[0].lower()
+            if scheme not in ("http", "https", *LINK_APPS):
+                return "refused: only https, mailto, maps, music, spotify and zoommtg links"
+            if scheme == "mailto":
+                # the model made up dana@example.com and boss@company.com: an address the user didn't say is left out
+                to, sep, rest = args["url"][7:].partition("?")
+                if to and to.lower() not in self._said.lower():
+                    args["url"] = "mailto:" + sep + rest
+            app = await self._resolve(LINK_APPS.get(scheme) or a.get("app") or SAFARI)
             if app is None:
                 return "not found"
             if refused := await self._allowed("open_app", Target(app), ""):
@@ -475,6 +503,19 @@ class DesktopTask:
             await self._read(app)
             self._observe(app)
             return "ok"
+        if op in ("list_shortcuts", "run_shortcut"):
+            return await self._shortcut(op, a, args)
+        if op in ("find_files", "open_file"):
+            if refused := await self._allowed("open_app", Target(FINDER), ""):
+                return refused
+            if op == "find_files":
+                files = (await self._call(op, **args)).get("files") or []
+                self._screens.append(("find_files", "\n".join(files) or "no files found"))
+                return "ok"
+            await self.emit("step", {"n": self.steps, "app": FINDER, "action": op, "text": f"open {args['path']}"[:120]})
+            await self._call(op, **args)
+            self._changed = True
+            return "ok: opened in its app"
         if op == "paste" and self.opts.input != "foreground":
             return "refused: paste needs Foreground input"
         app = await self._resolve(args.pop("app"))
@@ -522,6 +563,25 @@ class DesktopTask:
         diff = (await self._read(app))["diff"]  # read first: `changed or read()` would skip it
         self._changed = changed or bool(diff)
         self._observe(app)
+        return "ok"
+
+    async def _shortcut(self, op, a, args):
+        """Lists the user's shortcuts, or runs one: a shortcut can do anything, so Ask modes ask before each run."""
+        if refused := await self._allowed("open_app", Target(SHORTCUTS), ""):
+            return refused
+        if op == "list_shortcuts":
+            names = (await self._call(op)).get("names") or []
+            self._screens.append(("shortcuts", "\n".join(names) or "the user has no shortcuts"))
+            return "ok"
+        if self.opts.approval != "auto" and await self._ask(
+                "action", f"Run the shortcut \u201c{args['name']}\u201d?", ["yes", "no"]) != "yes":
+            return "refused: the user said no"
+        if isinstance(a.get("input"), str) and a["input"]:
+            args["input"] = a["input"]
+        await self.emit("step", {"n": self.steps, "app": SHORTCUTS, "action": op, "text": f"run {args['name']}"[:120]})
+        out = (await self._call(op, **args)).get("output") or ""
+        self._changed = True
+        self._screens.append(("shortcut", out or "(no output)"))
         return "ok"
 
     async def _files(self, op, a, args):

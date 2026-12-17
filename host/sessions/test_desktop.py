@@ -703,3 +703,52 @@ def test_a_web_page_is_opened_with_open_url():
     assert "open_url" in bodies[0]["messages"][-1]["content"]  # the Safari tip comes with the task
     out, w, _, asked = run([go, {"done": "ok"}], worker=FakeWorker(apps=SAFARI_APP), answer=lambda k: "yes" if k == "plan" else "no")
     assert asked == ["plan", "app"] and "open_url" not in w.calls and out["status"] == "refused"  # Safari: no
+
+
+class ToolWorker(FakeWorker):
+    """A worker whose shortcut and file searches return something."""
+    async def call(self, op, **args):
+        out = await super().call(op, **args)
+        return {"list_shortcuts": {"names": ["Lights off"]}, "run_shortcut": {"output": "Lights are off"},
+                "find_files": {"files": ["~/Documents/CV.pdf"]}}.get(op, out)
+
+
+def test_a_mail_link_opens_a_draft_in_mail_after_the_mail_question():
+    go = {"actions": [{"op": "open_url", "url": "mailto:dana@example.com?subject=Hi"}]}
+    _, w, _, asked = run([go, {"done": "ok"}], worker=FakeWorker(), answer=lambda k: "yes" if k == "plan" else "session",
+                         task="email dana@example.com saying hi")
+    assert asked == ["plan", "app"] and ("open_url", {"app": "com.apple.mail", "url": "mailto:dana@example.com?subject=Hi"}) in w.args
+    bad = {"actions": [{"op": "open_url", "url": "shortcuts://run-shortcut?name=x"}]}
+    _, w, bodies, _ = run([bad, {"done": "ok"}], approval="auto", worker=FakeWorker())
+    assert "open_url" not in w.calls and "links" in bodies[1]["messages"][-1]["content"]
+
+
+def test_a_shortcut_runs_only_after_a_yes_in_ask_modes():
+    acts = {"actions": [{"op": "list_shortcuts"}, {"op": "run_shortcut", "name": "Lights off"}]}
+    labels = []
+    _, w, bodies, asked = run([acts, {"done": "ok"}], worker=ToolWorker(), labels=labels,
+                              answer=lambda k: "yes" if k in ("plan", "action") else "session")
+    assert asked == ["plan", "app", "action"] and "Lights off" in labels[-1]
+    assert ("run_shortcut", {"name": "Lights off"}) in w.args
+    assert "Lights off" in bodies[1]["messages"][-1]["content"] and "Lights are off" in bodies[1]["messages"][-1]["content"]
+    _, w, _, _ = run([acts, {"done": "ok"}], worker=ToolWorker(), answer=lambda k: "no" if k == "action" else "yes")
+    assert "run_shortcut" not in w.calls
+    _, w, _, asked = run([acts, {"done": "ok"}], approval="auto", worker=ToolWorker())
+    assert "run_shortcut" in w.calls and asked == []
+
+
+def test_files_are_found_and_opened_as_finder():
+    acts = {"actions": [{"op": "find_files", "query": "CV"}, {"op": "open_file", "path": "~/Documents/CV.pdf"}]}
+    _, w, bodies, asked = run([acts, {"done": "ok"}], worker=ToolWorker(), answer=lambda k: "yes" if k == "plan" else "session")
+    assert asked == ["plan", "app"]  # Finder, once
+    assert ("find_files", {"query": "CV"}) in w.args and ("open_file", {"path": "~/Documents/CV.pdf"}) in w.args
+    assert "~/Documents/CV.pdf" in bodies[1]["messages"][-1]["content"]
+
+
+def test_an_email_address_the_user_did_not_say_is_left_out():
+    made_up = {"actions": [{"op": "open_url", "url": "mailto:boss@company.com?subject=Sick"}]}
+    said = {"actions": [{"op": "open_url", "url": "mailto:dana@example.com?subject=Hi"}]}
+    _, w, _, _ = run([made_up, {"done": "ok"}], approval="auto", task="email my boss that I'm sick")
+    assert ("open_url", {"app": "com.apple.mail", "url": "mailto:?subject=Sick"}) in w.args
+    _, w, _, _ = run([said, {"done": "ok"}], approval="auto", task="email Dana@example.com saying hi")
+    assert ("open_url", {"app": "com.apple.mail", "url": "mailto:dana@example.com?subject=Hi"}) in w.args

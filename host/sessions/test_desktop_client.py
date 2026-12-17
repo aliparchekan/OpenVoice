@@ -440,3 +440,53 @@ def test_open_url_opens_a_web_address_in_the_browser_in_the_background(desktop_w
         assert call("open_url", app="com.apple.Safari", url=url)["error"]["code"] == "bad_args"
     assert call("open_url", app="-a Terminal", url="https://a.b")["error"]["code"] == "bad_args"
     assert len(runs) == 1
+
+
+def test_open_url_takes_mail_maps_music_and_meeting_links(desktop_worker, monkeypatch):
+    runs = []
+    monkeypatch.setattr(desktop_worker.subprocess, "run", lambda cmd, **k: runs.append(cmd))
+    call = lambda op, **a: asyncio.run(desktop_worker.handle({"id": 1, "op": op, "args": a}))
+    for app, url in (("com.apple.mail", "mailto:dana@example.com?subject=Hi"), ("com.apple.Maps", "maps://?q=CN Tower"),
+                     ("com.apple.Music", "music://music.apple.com/search?term=jazz"), ("us.zoom.xos", "zoommtg://zoom.us/join?confno=1")):
+        assert call("open_url", app=app, url=url)["ok"]
+    assert [r[-1] for r in runs] == ["mailto:dana@example.com?subject=Hi", "maps://?q=CN%20Tower",
+                                     "music://music.apple.com/search?term=jazz", "zoommtg://zoom.us/join?confno=1"]
+    for url in ("shortcuts://run-shortcut?name=x", "x-apple.systempreferences:com.apple.preference.security", "ssh://a"):
+        assert call("open_url", app="com.apple.Safari", url=url)["error"]["code"] == "bad_args"
+
+
+def test_shortcuts_are_listed_and_run_by_name(desktop_worker, monkeypatch):
+    runs = []
+
+    def run(cmd, **k):
+        runs.append((cmd, k.get("input")))
+        out = "Focus on\nLights off\n" if cmd[1] == "list" else "done" if cmd[2] == "Lights off" else ""
+        return desktop_worker.subprocess.CompletedProcess(cmd, 0 if out else 1, out, "" if out else "no shortcut")
+    monkeypatch.setattr(desktop_worker.subprocess, "run", run)
+    call = lambda op, **a: asyncio.run(desktop_worker.handle({"id": 1, "op": op, "args": a}))
+    assert call("list_shortcuts")["result"] == {"names": ["Focus on", "Lights off"]}
+    assert call("run_shortcut", name="Lights off", input="kitchen")["result"] == {"output": "done"}
+    assert runs[-1] == (["shortcuts", "run", "Lights off", "--input-path", "-"], "kitchen")
+    assert call("run_shortcut", name="Nope")["error"]["code"] == "failed"
+    assert call("run_shortcut", name="")["error"]["code"] == "bad_args"
+
+
+def test_files_are_found_in_home_and_opened(desktop_worker, monkeypatch, tmp_path):
+    monkeypatch.setattr(desktop_worker.Path, "home", lambda: tmp_path)
+    for name in ("Documents/CV.pdf", "Library/Mail/CV.pdf", ".hidden/CV.pdf"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x")
+    found = "\n".join(str(tmp_path / n) for n in ("Library/Mail/CV.pdf", ".hidden/CV.pdf", "Documents/CV.pdf", "/etc/CV.pdf"))
+    runs = []
+
+    def run(cmd, **k):
+        runs.append(cmd)
+        return desktop_worker.subprocess.CompletedProcess(cmd, 0, found if cmd[0] == "mdfind" else "", "")
+    monkeypatch.setattr(desktop_worker.subprocess, "run", run)
+    call = lambda op, **a: asyncio.run(desktop_worker.handle({"id": 1, "op": op, "args": a}))
+    assert call("find_files", query="CV")["result"] == {"files": ["~/Documents/CV.pdf"]}
+    assert runs[0] == ["mdfind", "-onlyin", str(tmp_path), "CV"]
+    assert call("open_file", path="~/Documents/CV.pdf")["ok"] and runs[-1] == ["open", "-g", str(tmp_path / "Documents/CV.pdf")]
+    for path in ("~/Library/Mail/CV.pdf", "~/Documents/none.pdf", "/etc/hosts"):
+        assert not call("open_file", path=path)["ok"]
+    assert call("find_files", query=" ")["error"]["code"] == "bad_args"
