@@ -785,3 +785,78 @@ def test_an_opened_page_is_confirmed_by_its_window_title_not_a_full_read(monkeyp
     assert "read" not in w.calls and "cat videos - YouTube" in bodies[1]["messages"][-1]["content"]
     _, w, bodies, _ = run([go, {"done": "ok"}], approval="auto", worker=TitleWorker(after=None))
     assert "no sign" in bodies[1]["messages"][-1]["content"] and "read" in w.calls  # no sign: done is checked
+
+
+class FileWorker(FakeWorker):
+    """A worker whose file actions return paths and text."""
+    async def call(self, op, **args):
+        out = await super().call(op, **args)
+        return {"rename_file": {"path": "~/Downloads/report.pdf"}, "copy_file": {"path": "~/Downloads/copy.pdf"},
+                "zip_files": {"path": "~/Downloads/shots.zip"}, "read_file": {"text": "um so the notes"}}.get(op, out)
+
+
+def test_every_core_action_is_in_the_prompt():
+    for op in ("rename_file", "copy_file", "trash_files", "read_file", "zip_files", "mail_draft", "quit_app",
+               "hide_app", "copy_text"):
+        assert f'"op": "{op}"' in desktop.SYSTEM
+
+
+def test_file_actions_ask_for_finder_once_and_trash_asks_every_time():
+    acts = {"actions": [{"op": "rename_file", "path": "~/Downloads/a.pdf", "name": "report.pdf"},
+                        {"op": "copy_file", "path": "~/Downloads/report.pdf", "name": "copy.pdf"},
+                        {"op": "zip_files", "files": ["~/Downloads/a.png"], "name": "shots"},
+                        {"op": "read_file", "path": "~/Documents/n.txt"},
+                        {"op": "trash_files", "files": ["~/Downloads/copy.pdf"]}]}
+    _, w, bodies, asked = run([acts, {"done": "ok"}], worker=FileWorker(),
+                              answer=lambda k: "no" if k == "action" else "yes" if k == "plan" else "session")
+    assert asked == ["plan", "app", "action"] and "trash_files" not in w.calls
+    assert {"rename_file", "copy_file", "zip_files", "read_file"} <= set(w.calls)
+    prompt = bodies[1]["messages"][-1]["content"]
+    assert "~/Downloads/shots.zip" in prompt and '<screen from="~/Documents/n.txt">\num so the notes' in prompt
+    _, w, _, asked = run([acts, {"done": "ok"}], approval="auto", worker=FileWorker())
+    assert "trash_files" in w.calls and asked == []
+
+
+def test_a_mail_draft_needs_mail_and_keeps_only_addresses_the_user_said():
+    draft = {"actions": [{"op": "mail_draft", "to": "boss@company.com", "subject": "Report", "body": "Attached.",
+                          "attachments": ["~/Downloads/report.pdf"]}]}
+    _, w, _, _ = run([draft, {"done": "ok"}], approval="auto", task="email the report to my boss")
+    assert ("mail_draft", {"to": "", "subject": "Report", "body": "Attached.", "attachments": ["~/Downloads/report.pdf"]}) in w.args
+    _, w, _, _ = run([draft, {"done": "ok"}], approval="auto", task="email it to boss@company.com")
+    assert ("mail_draft", {"to": "boss@company.com", "subject": "Report", "body": "Attached.",
+                           "attachments": ["~/Downloads/report.pdf"]}) in w.args
+    out, w, _, asked = run([draft, {"done": "ok"}], answer=lambda k: "yes" if k == "plan" else "no")
+    assert asked == ["plan", "app"] and "mail_draft" not in w.calls and out["status"] == "refused"
+
+
+def test_quitting_asks_hiding_does_not_and_off_limits_apps_are_refused():
+    music = [{"id": 5, "name": "Music", "bundle_id": "com.apple.Music", "running": True},
+             {"id": 6, "name": "Terminal", "bundle_id": "com.apple.Terminal", "running": True}]
+    acts = {"actions": [{"op": "hide_app", "app": "Music"}, {"op": "quit_app", "app": "Music"}]}
+    _, w, _, asked = run([acts, {"done": "ok"}], worker=FakeWorker(apps=music),
+                         answer=lambda k: "no" if k == "action" else "yes" if k == "plan" else "session")
+    assert asked == ["plan", "app", "action"] and "hide_app" in w.calls and "quit_app" not in w.calls
+    term = {"actions": [{"op": "quit_app", "app": "com.apple.Terminal"}, {"op": "copy_text", "text": "hi"}]}
+    _, w, bodies, _ = run([term, {"done": "ok"}], approval="auto", worker=FakeWorker(apps=music))
+    assert "quit_app" not in w.calls and "off limits" in bodies[1]["messages"][-1]["content"]
+    assert ("copy_text", {"text": "hi"}) in w.args
+
+
+def test_a_folder_listing_reaches_the_model_as_finder():
+    class Lister(FakeWorker):
+        async def call(self, op, **args):
+            out = await super().call(op, **args)
+            return {"files": [{"path": "~/Downloads/new.pdf", "modified": "2026-12-17 13:02", "kb": 120}]} \
+                if op == "list_files" else out
+    _, w, bodies, asked = run([{"actions": [{"op": "list_files", "path": "~/Downloads"}]}, {"done": "ok"}],
+                              worker=Lister(), answer=lambda k: "yes" if k == "plan" else "session")
+    assert asked == ["plan", "app"] and "~/Downloads/new.pdf  2026-12-17 13:02  120 KB" in bodies[1]["messages"][-1]["content"]
+
+
+def test_a_finder_window_is_not_opened_before_a_file_action():
+    acts = {"actions": [{"op": "open_folder", "path": "~/Downloads"}, {"op": "trash_files", "files": ["~/Downloads/old.pdf"]}]}
+    _, w, bodies, _ = run([acts, {"done": "ok"}], approval="auto")
+    assert "open_folder" not in w.calls and "trash_files" in w.calls
+    assert "open_folder skipped" in bodies[1]["messages"][-1]["content"]
+    _, w, _, _ = run([{"actions": [{"op": "open_folder", "path": "~/Downloads"}]}, {"done": "ok"}], approval="auto")
+    assert "open_folder" in w.calls  # asked for on its own: shown

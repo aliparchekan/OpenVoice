@@ -35,7 +35,9 @@ In your first reply, "say" is your one-line plan. Example: EXAMPLE
 Actions; a ref is a number from your latest read of that app:
 {"op": "list_apps"}
 {"op": "open_app", "app": "bundle id or app name"}
-{"op": "open_folder", "path": "~/Downloads"} (opens a folder in a new Finder window: the way to go into any folder)
+{"op": "open_folder", "path": "~/Downloads"} (shows a folder in Finder, only when the task asks to see it)
+{"op": "list_files", "path": "~/Downloads"} (a folder's files, newest first, with dates and sizes; the file actions
+below take paths and need no Finder window)
 {"op": "new_folder", "parent": "~/Documents", "name": "..."} (makes a folder, only when the task asks for one)
 {"op": "move_files", "files": ["~/Downloads/..."], "to": "~/Documents/..."} (moves files, only when the task asks to)
 {"op": "save_text", "path": "~/Documents/Notes.txt", "text": "..."} (saves a new text file and shows it in TextEdit)
@@ -43,6 +45,17 @@ Actions; a ref is a number from your latest read of that app:
 draft in Mail, never sent), maps:, music:, spotify: and zoommtg: links, without "app")
 {"op": "list_shortcuts"} then {"op": "run_shortcut", "name": "exact name", "input": "optional text"} (the user's shortcuts)
 {"op": "find_files", "query": "words"} (Spotlight search of the home folder) and {"op": "open_file", "path": "~/..."}
+(shows a file in its app, only when the task asks to open it; to read, clean or summarise a file, use read_file)
+{"op": "rename_file", "path": "~/...", "name": "new name.pdf"} and {"op": "copy_file", "path": "~/...", "name": "..."}
+(same folder, never over another file)
+{"op": "read_file", "path": "~/..."} (the text of a .txt, .md, .docx, .rtf, .html or .pdf file; to clean or change a
+document, read_file it, then save_text the new text under a new name)
+{"op": "zip_files", "files": ["~/..."], "name": "..."} (a new .zip next to the first file)
+{"op": "trash_files", "files": ["~/..."]} (moves files to the Trash, only when the task asks to)
+{"op": "mail_draft", "to": "address", "subject": "...", "body": "...", "attachments": ["~/..."]} (a Mail draft with
+files attached; the user sends it)
+{"op": "quit_app", "app": "..."} and {"op": "hide_app", "app": "..."}
+{"op": "copy_text", "text": "..."} (puts text on the clipboard)
 {"op": "read", "app": "bundle id", "view": "tree" or "both" (adds a screenshot when the model takes images)}
 {"op": "menu", "app": "...", "path": ["File", "New Folder"]} (clicks a menu bar command; most commands are there)
 {"op": "click", "app": "...", "name": "Save"} (a control's exact name: use this when the name is shown) or
@@ -67,9 +80,13 @@ SYSTEM = SYSTEM.replace("EXAMPLE", EXAMPLE)
 
 _ARGS = {"list_apps": (), "open_app": ("app",), "open_folder": ("path",), "menu": ("app",),
          "new_folder": ("parent", "name"), "move_files": ("to",), "save_text": ("path", "text"), "open_url": ("url",), "list_shortcuts": (), "run_shortcut": ("name",),
-         "find_files": ("query",), "open_file": ("path",), "read": ("app",), "click": ("app", "ref"),
+         "find_files": ("query",), "open_file": ("path",), "rename_file": ("path", "name"), "copy_file": ("path", "name"),
+         "trash_files": (), "read_file": ("path",), "list_files": ("path",), "zip_files": ("name",), "mail_draft": (), "quit_app": ("app",),
+         "hide_app": ("app",), "copy_text": ("text",), "read": ("app",), "click": ("app", "ref"),
          "click_point": ("app", "x", "y"), "type_text": ("app", "ref", "text"), "press_key": ("app", "key"),
          "scroll": ("app", "direction"), "paste": ("app", "ref", "text")}
+_PATH_OPS = ("list_files", "rename_file", "copy_file", "trash_files", "read_file", "zip_files", "mail_draft",
+             "move_files", "new_folder", "find_files", "save_text")  # file actions that take paths: no Finder window
 _REFUSED = {"The agent never touches password fields.": "password field", "This app is off limits to the agent.": "app off limits"}
 _FATAL = ("worker_failed", "not_started")  # other worker errors come from a model mistake: told to it, task goes on
 _TITLE = re.compile(r'^Window: ("(?:[^"\\]|\\.)*"|.*?), App: ', re.M)
@@ -100,7 +117,7 @@ APP_TIPS[SAFARI] = ("Safari tips: to open a website or search one, send one open
 APP_TIPS[LINK_APPS["mailto"]] = ("Mail tips: to write an email, send one open_url with mailto:ADDRESS?subject=SUBJECT&body=BODY "
                                  "(spaces as %20, the body in the user's words); it opens a draft that the user sends. "
                                  "ADDRESS only as the task writes it, never made up: without one, start mailto:?subject=. "
-                                 "Never click Send.")
+                                 "To attach files, send one mail_draft instead. Never click Send.")
 APP_TIPS[LINK_APPS["maps"]] = ("Maps tips: to find a place or the way there, send one open_url with maps://?q=PLACE or "
                                "maps://?daddr=PLACE (spaces as +).")
 APP_TIPS[LINK_APPS["music"]] = ("Music tips: to find music, send one open_url with "
@@ -300,6 +317,10 @@ class DesktopTask:
             if len(reply["actions"]) > MAX_ACTIONS:  # rejecting the reply made a small model resend it to the step limit
                 reply["actions"] = reply["actions"][:MAX_ACTIONS]
                 self._notes.append(f"Only the first {MAX_ACTIONS} actions ran; send at most {MAX_ACTIONS}.")
+            if any(x["op"] in _PATH_OPS for x in reply["actions"]) and any(x["op"] == "open_folder" for x in reply["actions"]):
+                # the model opened a Finder window before every file action: seconds and a window nobody asked for
+                reply["actions"] = [x for x in reply["actions"] if x["op"] != "open_folder"]
+                self._notes.append("open_folder skipped: file actions take paths and need no Finder window.")
             ops = [a["op"] for a in reply["actions"]]
             log.info("desktop task step=%d ops=%s", self.steps, [o if o in _ARGS else "?" for o in ops])
             if not planned:
@@ -504,6 +525,28 @@ class DesktopTask:
             return await self._opened(app, before)
         if op in ("list_shortcuts", "run_shortcut"):
             return await self._shortcut(op, a, args)
+        if op in ("rename_file", "copy_file", "trash_files", "read_file", "zip_files", "list_files"):
+            return await self._file_op(op, a, args)
+        if op == "mail_draft":
+            return await self._mail_draft(a)
+        if op in ("quit_app", "hide_app"):
+            app = await self._resolve(args["app"])
+            if app is None:
+                return "not found"
+            if refused := await self._allowed("open_app", Target(app), ""):
+                return refused
+            name = self._display.get(app, app)
+            # a quit loses what the app was doing (it still shows its own "save changes?"): Ask modes ask
+            if op == "quit_app" and self.opts.approval != "auto" and await self._ask(
+                    "action", f"Quit {name}?", ["yes", "no"]) != "yes":
+                return "refused: the user said no"
+            await self.emit("step", {"n": self.steps, "app": app, "action": op, "text": f"{op[:4]} {name}"})
+            await self._call(op, app=app)
+            self._changed = True
+            return "ok"
+        if op == "copy_text":
+            await self._call(op, **args)
+            return "ok: on the clipboard"
         if op in ("find_files", "open_file"):
             if refused := await self._allowed("open_app", Target(FINDER), ""):
                 return refused
@@ -578,6 +621,55 @@ class DesktopTask:
         if titles != before:
             return f"ok: {name} now shows {shown}"
         return f"sent, but no sign yet that it opened: {name} still shows {shown}"
+
+    async def _file_op(self, op, a, args):
+        """Renames, copies, reads, zips or trashes files in the home folder, as Finder (the worker never overwrites
+        and never deletes: the Trash is a folder). Ask modes ask before each trash."""
+        files = a.get("files")
+        if op in ("trash_files", "zip_files"):
+            if not (isinstance(files, list) and 1 <= len(files) <= 50 and all(isinstance(f, str) and f.strip()
+                                                                             for f in files)):
+                return "bad arguments"
+            args["files"] = files
+        if refused := await self._allowed("open_app", Target(FINDER), ""):
+            return refused
+        names = ", ".join(f.rstrip("/").rsplit("/", 1)[-1] for f in files or [])
+        if op == "trash_files" and self.opts.approval != "auto" and await self._ask(
+                "action", f"Move {names} to the Trash?", ["yes", "no"]) != "yes":
+            return "refused: the user said no"
+        label = {"rename_file": f"rename {args.get('path')} to {args.get('name')}", "read_file": f"read {args.get('path')}",
+                 "list_files": f"list {args.get('path')}",
+                 "copy_file": f"copy {args.get('path')} as {args.get('name')}", "trash_files": f"move {names} to the Trash",
+                 "zip_files": f"zip {names} as {args.get('name')}"}[op]
+        await self.emit("step", {"n": self.steps, "app": FINDER, "action": op, "text": label[:120]})
+        out = await self._call(op, **args) or {}
+        if op == "read_file":
+            self._screens.append((args["path"], out.get("text") or "(no text)"))  # a file's text is data, like a screen
+            return "ok"
+        if op == "list_files":
+            self._screens.append((args["path"], "\n".join(f"{f['path']}  {f['modified']}  {f['kb']} KB"
+                                                          for f in out.get("files") or []) or "(empty folder)"))
+            return "ok"
+        self._changed = True
+        return f"ok: {out['path']}" if out.get("path") else "ok"
+
+    async def _mail_draft(self, a):
+        """A Mail draft with files attached, which the user sends; an address the user didn't say is left out."""
+        fields = {k: a.get(k) or "" for k in ("to", "subject", "body")}
+        files = a.get("attachments") or []
+        if not (all(isinstance(v, str) for v in fields.values()) and isinstance(files, list) and len(files) <= 10
+                and all(isinstance(f, str) and f.strip() for f in files)):
+            return "bad arguments"
+        if fields["to"] and fields["to"].lower() not in self._said.lower():
+            fields["to"] = ""
+        mail = LINK_APPS["mailto"]
+        if refused := await self._allowed("open_app", Target(mail), ""):
+            return refused
+        await self.emit("step", {"n": self.steps, "app": mail, "action": "mail_draft",
+                                 "text": f"draft to {fields['to'] or '(no address)'}: {fields['subject']}"[:120]})
+        await self._call("mail_draft", **fields, attachments=files)
+        self._changed, self._last_app = True, mail
+        return "ok: the draft is open in Mail for the user to send"
 
     async def _shortcut(self, op, a, args):
         """Lists the user's shortcuts, or runs one: a shortcut can do anything, so Ask modes ask before each run."""

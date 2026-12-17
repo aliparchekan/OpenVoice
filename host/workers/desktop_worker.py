@@ -356,6 +356,158 @@ def _open_file(a):
     return {}
 
 
+_BUNDLE_ID = re.compile(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
+READ_CHARS = 20_000  # of a file's text, for the model: a long PDF would fill its context
+_PLAIN = (".txt", ".md", ".csv", ".json", ".log")
+_TEXTUTIL = (".rtf", ".rtfd", ".doc", ".docx", ".odt", ".html", ".htm", ".webarchive")
+# PDFKit and NSRunningApplication through osascript's JavaScript bridge: no PyObjC in the engine venv, and unlike
+# AppleScript "tell application" they need no Automation permission.
+_PDF_TEXT = ("function run(argv) { ObjC.import('PDFKit'); "
+             "var d = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[0])); "
+             "return d.isNil() ? '' : ObjC.unwrap(d.string); }")
+_APP_DO = ("function run(argv) { ObjC.import('AppKit'); "
+           "var a = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0]); "
+           "if (a.count == 0) return 'not running'; var x = a.objectAtIndex(0); "
+           "return (argv[1] == 'quit' ? x.terminate : x.hide) ? 'ok' : 'refused'; }")
+# A visible draft: the user reads it and presses Send. Values come in as argv, never pasted into the script.
+_MAIL_DRAFT = """on run argv
+  tell application "Mail"
+    set m to make new outgoing message with properties {subject:(item 2 of argv), content:(item 3 of argv), visible:true}
+    if (item 1 of argv) is not "" then
+      tell m to make new to recipient at end of to recipients with properties {address:(item 1 of argv)}
+    end if
+    repeat with i from 4 to (count of argv)
+      tell content of m to make new attachment with properties {file name:(POSIX file (item i of argv))} at after last paragraph
+    end repeat
+  end tell
+end run"""
+
+
+def _tilde(p):
+    return "~/" + str(p.relative_to(Path.home().resolve()))
+
+
+def _name(raw):
+    """A new file name: one name, not a path, not hidden."""
+    if not (isinstance(raw, str) and raw.strip() and len(raw) <= 255 and "/" not in raw and ":" not in raw
+            and not raw.strip().startswith(".")):
+        raise Err("bad_args", "name must be a plain file name")
+    return raw.strip()
+
+
+def _file(raw):
+    p = _home_path(raw)
+    if not p.is_file():
+        raise Err("not_found", "no file at that path")
+    return p
+
+
+def _files(raw, most=50):
+    if not (isinstance(raw, list) and 1 <= len(raw) <= most):
+        raise Err("bad_args", "files")
+    return [_file(f) for f in raw]  # all checked before any is touched
+
+
+def _tool(cmd, text=None, timeout=20):
+    done = subprocess.run(cmd, input=text, capture_output=True, text=True, timeout=timeout)
+    if done.returncode:
+        raise Err("failed", (done.stderr or done.stdout).strip()[:300] or f"{cmd[0]} failed")
+    return done.stdout
+
+
+def _list_files(a):
+    """A folder's files and folders, newest first (50 at most), without hidden ones."""
+    d = _home_path(a.get("path"))
+    if not d.is_dir():
+        raise Err("not_a_folder", "no folder at that path")
+    items = sorted((p for p in d.iterdir() if not p.name.startswith(".")), key=lambda p: p.stat().st_mtime, reverse=True)
+    return {"files": [{"path": _tilde(p) + ("/" if p.is_dir() else ""), "kb": 0 if p.is_dir() else -(-p.stat().st_size // 1024),
+                       "modified": time.strftime("%Y-%m-%d %H:%M", time.localtime(p.stat().st_mtime))} for p in items[:50]]}
+
+
+def _rename_file(a):
+    p = _file(a.get("path"))
+    q = p.with_name(_name(a.get("name")))
+    if q.exists():
+        raise Err("exists", "a file of that name is already there")
+    p.rename(q)
+    return {"path": _tilde(q)}
+
+
+def _copy_file(a):
+    p = _file(a.get("path"))
+    q = p.with_name(_name(a.get("name")))
+    if q.exists():
+        raise Err("exists", "a file of that name is already there")
+    shutil.copy2(p, q)
+    return {"path": _tilde(q)}
+
+
+def _trash_files(a):
+    """Moves files into the Trash (~/.Trash), under a new name when one there has theirs. Never deletes."""
+    trash = Path.home().resolve() / ".Trash"
+    trash.mkdir(exist_ok=True)
+    for p in _files(a.get("files")):
+        q, n = trash / p.name, 1
+        while q.exists():
+            q, n = trash / f"{p.stem} {time.strftime('%H.%M.%S')}{' ' + str(n) if n > 1 else ''}{p.suffix}", n + 1
+        shutil.move(str(p), str(q))
+    return {}
+
+
+def _read_file(a):
+    p = _file(a.get("path"))
+    kind = p.suffix.lower()
+    if kind in _PLAIN:
+        text = p.read_text(encoding="utf-8", errors="replace")
+    elif kind in _TEXTUTIL:
+        text = _tool(["textutil", "-convert", "txt", "-stdout", str(p)])
+    elif kind == ".pdf":
+        text = _tool(["osascript", "-l", "JavaScript", "-e", _PDF_TEXT, str(p)], timeout=30)
+    else:
+        raise Err("bad_args", "only text, documents (.docx .rtf .html) and PDFs can be read")
+    return {"text": text[:READ_CHARS]}
+
+
+def _zip_files(a):
+    files = _files(a.get("files"))
+    raw = a.get("name")
+    out = files[0].parent / (_name(raw.removesuffix(".zip") if isinstance(raw, str) else raw) + ".zip")
+    if out.exists():
+        raise Err("exists", "a file of that name is already there")
+    _tool(["zip", "-j", "-q", str(out), *map(str, files)], timeout=60)
+    return {"path": _tilde(out)}
+
+
+def _mail_draft(a):
+    fields = [a.get(k) if a.get(k) is not None else "" for k in ("to", "subject", "body")]
+    if not all(isinstance(v, str) and len(v) <= 20_000 for v in fields):
+        raise Err("bad_args", "to, subject and body are text")
+    attached = _files(a.get("attachments"), most=10) if a.get("attachments") else []
+    _tool(["osascript", "-e", _MAIL_DRAFT, *fields, *map(str, attached)], timeout=30)
+    return {}
+
+
+def _app_do(action):
+    def do(a):
+        app = a.get("app")
+        if not (isinstance(app, str) and _BUNDLE_ID.fullmatch(app)):
+            raise Err("bad_args", "app must be a bundle id")
+        out = _tool(["osascript", "-l", "JavaScript", "-e", _APP_DO, app, action]).strip()
+        if out and out != "ok":
+            raise Err("failed", out)
+        return {}
+    return do
+
+
+def _copy_text(a):
+    text = a.get("text")
+    if not (isinstance(text, str) and len(text) <= 100_000):
+        raise Err("bad_args", "text")
+    _tool(["pbcopy"], text=text)
+    return {}
+
+
 def _move_files(a):
     """Moves files (not folders) into a folder; checks every one before moving any, and never overwrites."""
     files = a.get("files")
@@ -393,6 +545,16 @@ _SYNC = {
     "run_shortcut": _run_shortcut,
     "find_files": _find_files,
     "open_file": _open_file,
+    "list_files": _list_files,
+    "rename_file": _rename_file,
+    "copy_file": _copy_file,
+    "trash_files": _trash_files,
+    "read_file": _read_file,
+    "zip_files": _zip_files,
+    "mail_draft": _mail_draft,
+    "quit_app": _app_do("quit"),
+    "hide_app": _app_do("hide"),
+    "copy_text": _copy_text,
     # no ref: into the app's own input (Calculator takes "23*47=" as keys)
     "type_text": lambda a: (_app(a["app"]).element(int(a["ref"])).type_text(a["text"], replace=a.get("replace") is True)
                             if "ref" in a else _app(a["app"]).type_text(a["text"]),
@@ -403,7 +565,8 @@ _SYNC = {
     "paste": _paste,
 }
 _ASYNC = {"feed_open": _feed_open, "feed_wait": _feed_wait, "feed_close": _feed_close}
-_ACTIONS = ("open_app", "open_folder", "new_folder", "move_files", "save_text", "open_url", "run_shortcut", "open_file", "click", "type_text", "press_key", "scroll", "click_point", "paste")
+_ACTIONS = ("open_app", "open_folder", "new_folder", "move_files", "save_text", "open_url", "run_shortcut", "open_file", "rename_file", "copy_file", "trash_files", "zip_files",
+            "mail_draft", "quit_app", "hide_app", "click", "type_text", "press_key", "scroll", "click_point", "paste")
 
 
 async def handle(request):

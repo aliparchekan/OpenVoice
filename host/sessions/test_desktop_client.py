@@ -490,3 +490,106 @@ def test_files_are_found_in_home_and_opened(desktop_worker, monkeypatch, tmp_pat
     for path in ("~/Library/Mail/CV.pdf", "~/Documents/none.pdf", "/etc/hosts"):
         assert not call("open_file", path=path)["ok"]
     assert call("find_files", query=" ")["error"]["code"] == "bad_args"
+
+
+def _faked(desktop_worker, monkeypatch, tmp_path, stdout=""):
+    """The worker with home at tmp_path and every subprocess recorded (command, input) instead of run."""
+    monkeypatch.setattr(desktop_worker.Path, "home", lambda: tmp_path)
+    runs = []
+
+    def run(cmd, **k):
+        runs.append((cmd, k.get("input")))
+        if cmd[0] == "zip":  # zip -j -q out files...: make the archive so the result path exists
+            Path(cmd[3]).write_bytes(b"PK")
+        return desktop_worker.subprocess.CompletedProcess(cmd, 0, stdout, "")
+    monkeypatch.setattr(desktop_worker.subprocess, "run", run)
+    return runs, lambda op, **a: asyncio.run(desktop_worker.handle({"id": 1, "op": op, "args": a}))
+
+
+def test_files_are_renamed_and_copied_never_over_another(desktop_worker, monkeypatch, tmp_path):
+    _, call = _faked(desktop_worker, monkeypatch, tmp_path)
+    (tmp_path / "Downloads").mkdir()
+    (tmp_path / "Downloads/a.pdf").write_text("A")
+    (tmp_path / "Downloads/taken.pdf").write_text("T")
+    assert call("rename_file", path="~/Downloads/a.pdf", name="report.pdf")["result"] == {"path": "~/Downloads/report.pdf"}
+    assert call("copy_file", path="~/Downloads/report.pdf", name="report copy.pdf")["result"] == {"path": "~/Downloads/report copy.pdf"}
+    assert (tmp_path / "Downloads/report.pdf").read_text() == (tmp_path / "Downloads/report copy.pdf").read_text() == "A"
+    for op in ("rename_file", "copy_file"):
+        assert call(op, path="~/Downloads/report.pdf", name="taken.pdf")["error"]["code"] == "exists"
+        for name in ("x/y.pdf", ".hidden", "", ".."):
+            assert call(op, path="~/Downloads/report.pdf", name=name)["error"]["code"] == "bad_args"
+    assert (tmp_path / "Downloads/taken.pdf").read_text() == "T"
+
+
+def test_files_go_to_the_trash_never_deleted(desktop_worker, monkeypatch, tmp_path):
+    _, call = _faked(desktop_worker, monkeypatch, tmp_path)
+    (tmp_path / "Downloads").mkdir()
+    (tmp_path / ".Trash").mkdir()
+    (tmp_path / ".Trash/a.pdf").write_text("old")
+    (tmp_path / "Downloads/a.pdf").write_text("new")
+    assert call("trash_files", files=["~/Downloads/a.pdf"])["ok"]
+    assert not (tmp_path / "Downloads/a.pdf").exists() and (tmp_path / ".Trash/a.pdf").read_text() == "old"
+    assert [p.read_text() for p in (tmp_path / ".Trash").glob("a *.pdf")] == ["new"]
+    assert call("trash_files", files=["~/Library/x"])["error"]["code"] == "off_limits"
+
+
+def test_a_files_text_is_read_and_cut(desktop_worker, monkeypatch, tmp_path):
+    runs, call = _faked(desktop_worker, monkeypatch, tmp_path, stdout="from the tool")
+    (tmp_path / "Documents").mkdir()
+    for name in ("n.txt", "d.docx", "p.pdf"):
+        (tmp_path / "Documents" / name).write_text("x" * 30_000 if name == "n.txt" else "bin")
+    assert call("read_file", path="~/Documents/n.txt")["result"]["text"] == "x" * 20_000
+    assert call("read_file", path="~/Documents/d.docx")["result"]["text"] == "from the tool"
+    assert runs[-1][0] == ["textutil", "-convert", "txt", "-stdout", str(tmp_path / "Documents/d.docx")]
+    assert call("read_file", path="~/Documents/p.pdf")["result"]["text"] == "from the tool"
+    assert runs[-1][0][:3] == ["osascript", "-l", "JavaScript"] and runs[-1][0][-1] == str(tmp_path / "Documents/p.pdf")
+    assert call("read_file", path="~/Documents/missing.txt")["error"]["code"] == "not_found"
+
+
+def test_files_are_zipped_into_a_new_archive(desktop_worker, monkeypatch, tmp_path):
+    runs, call = _faked(desktop_worker, monkeypatch, tmp_path)
+    (tmp_path / "Downloads").mkdir()
+    for n in ("a.png", "b.png"):
+        (tmp_path / "Downloads" / n).write_text(n)
+    files = ["~/Downloads/a.png", "~/Downloads/b.png"]
+    assert call("zip_files", files=files, name="shots")["result"] == {"path": "~/Downloads/shots.zip"}
+    assert runs[-1][0] == ["zip", "-j", "-q", str(tmp_path / "Downloads/shots.zip"),
+                           str(tmp_path / "Downloads/a.png"), str(tmp_path / "Downloads/b.png")]
+    assert call("zip_files", files=files, name="shots")["error"]["code"] == "exists"
+    assert call("zip_files", files=files, name="../x")["error"]["code"] == "bad_args"
+
+
+def test_a_mail_draft_gets_its_attachments_and_is_never_sent(desktop_worker, monkeypatch, tmp_path):
+    runs, call = _faked(desktop_worker, monkeypatch, tmp_path)
+    (tmp_path / "Downloads").mkdir()
+    (tmp_path / "Downloads/r.pdf").write_text("r")
+    assert call("mail_draft", to="dana@example.com", subject="Report", body="Here it is",
+                attachments=["~/Downloads/r.pdf"])["ok"]
+    cmd = runs[-1][0]
+    assert cmd[:2] == ["osascript", "-e"] and "send" not in cmd[2].replace("sender", "")
+    assert cmd[3:] == ["dana@example.com", "Report", "Here it is", str(tmp_path / "Downloads/r.pdf")]  # argv, not the script
+    assert call("mail_draft", to="", subject="s", body="b", attachments=["~/Library/x.pdf"])["error"]["code"] == "off_limits"
+    assert len(runs) == 1
+
+
+def test_apps_are_quit_or_hidden_and_text_copied(desktop_worker, monkeypatch, tmp_path):
+    runs, call = _faked(desktop_worker, monkeypatch, tmp_path)
+    assert call("quit_app", app="com.apple.Music")["ok"] and call("hide_app", app="com.apple.Music")["ok"]
+    assert [r[0][:3] + r[0][-2:] for r in runs] == [["osascript", "-l", "JavaScript", "com.apple.Music", "quit"],
+                                                    ["osascript", "-l", "JavaScript", "com.apple.Music", "hide"]]
+    assert call("quit_app", app="-e x")["error"]["code"] == "bad_args"
+    assert call("copy_text", text="hello")["ok"] and runs[-1] == (["pbcopy"], "hello")
+
+
+def test_a_folders_files_are_listed_newest_first(desktop_worker, monkeypatch, tmp_path):
+    import os
+    _, call = _faked(desktop_worker, monkeypatch, tmp_path)
+    (tmp_path / "Downloads/sub").mkdir(parents=True)
+    for i, n in enumerate(("old.pdf", "new.pdf", ".hidden")):
+        (tmp_path / "Downloads" / n).write_text("x" * 2048)
+        os.utime(tmp_path / "Downloads" / n, (1_700_000_000 + i, 1_700_000_000 + i))
+    os.utime(tmp_path / "Downloads/sub", (1_600_000_000, 1_600_000_000))
+    files = call("list_files", path="~/Downloads")["result"]["files"]
+    assert [f["path"] for f in files] == ["~/Downloads/new.pdf", "~/Downloads/old.pdf", "~/Downloads/sub/"]
+    assert files[0]["kb"] == 2 and files[0]["modified"].startswith("2023-11-14")
+    assert call("list_files", path="~/Library")["error"]["code"] == "off_limits"
