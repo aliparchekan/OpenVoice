@@ -269,6 +269,29 @@ def _new_folder(a):
     return {}
 
 
+def _show_in_textedit(path):
+    subprocess.run(["open", "-g", "-a", "TextEdit", str(path)], check=False, timeout=10)  # -g: stays in the background
+
+
+def _save_text(a):
+    """Writes a new .txt or .md file in a home folder (never overwriting) and shows it in TextEdit."""
+    text = a.get("text")
+    if not isinstance(text, str) or len(text) > 100_000:
+        raise Err("bad_args", "text")
+    p = _home_path(a.get("path"))
+    if p.suffix.lower() not in (".txt", ".md") or p.name.startswith("."):
+        raise Err("bad_args", "path must end in .txt or .md")
+    if not p.parent.is_dir():
+        raise Err("not_a_folder", "no folder at that path")
+    try:
+        with open(p, "x", encoding="utf-8") as f:  # "x": fails if the file exists
+            f.write(text)
+    except FileExistsError:
+        raise Err("exists", "a file of that name is already there") from None
+    _show_in_textedit(p)
+    return {}
+
+
 def _move_files(a):
     """Moves files (not folders) into a folder; checks every one before moving any, and never overwrites."""
     files = a.get("files")
@@ -300,6 +323,7 @@ _SYNC = {
     "open_folder": _open_folder,
     "new_folder": _new_folder,
     "move_files": _move_files,
+    "save_text": _save_text,
     # no ref: into the app's own input (Calculator takes "23*47=" as keys)
     "type_text": lambda a: (_app(a["app"]).element(int(a["ref"])).type_text(a["text"], replace=a.get("replace") is True)
                             if "ref" in a else _app(a["app"]).type_text(a["text"]),
@@ -310,7 +334,7 @@ _SYNC = {
     "paste": _paste,
 }
 _ASYNC = {"feed_open": _feed_open, "feed_wait": _feed_wait, "feed_close": _feed_close}
-_ACTIONS = ("open_app", "open_folder", "new_folder", "move_files", "click", "type_text", "press_key", "scroll", "click_point", "paste")
+_ACTIONS = ("open_app", "open_folder", "new_folder", "move_files", "save_text", "click", "type_text", "press_key", "scroll", "click_point", "paste")
 
 
 async def handle(request):

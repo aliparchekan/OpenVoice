@@ -410,3 +410,20 @@ def test_an_app_that_was_quit_and_reopened_gets_a_fresh_handle(desktop_worker, m
     assert calls == [("reopen", 0), ("reopen", 1)]
     r = call("press_key", app="com.apple.calculator", key="a")  # not retried: a key may need a new read first
     assert r["error"]["code"] == "stale_target" and "com.apple.calculator" not in desktop_worker._S["apps"]
+
+
+def test_save_text_writes_a_new_text_file_in_home_and_shows_it(desktop_worker, monkeypatch, tmp_path):
+    # TextEdit's Save sheet took clicks badly in the background (input_unavailable): 17 steps, never saved.
+    monkeypatch.setattr(desktop_worker.Path, "home", lambda: tmp_path)
+    shown = []
+    monkeypatch.setattr(desktop_worker, "_show_in_textedit", shown.append)
+    (tmp_path / "Downloads").mkdir()
+    call = lambda op, **a: asyncio.run(desktop_worker.handle({"id": 1, "op": op, "args": a}))
+    r = call("save_text", path="~/Downloads/Shopping list.txt", text="Milk\nEggs\n")
+    assert r["ok"] and (tmp_path / "Downloads/Shopping list.txt").read_text() == "Milk\nEggs\n"
+    assert shown == [tmp_path / "Downloads/Shopping list.txt"]
+    assert call("save_text", path="~/Downloads/Shopping list.txt", text="x")["error"]["code"] == "exists"
+    for path in ("~/Downloads/a.sh", "~/Library/a.txt", "/tmp/a.txt", "~/Nope/a.txt", "~/Downloads/.a.txt"):
+        assert not call("save_text", path=path, text="x")["ok"]
+    assert call("save_text", path="~/Downloads/b.txt", text=5)["error"]["code"] == "bad_args"
+    assert (tmp_path / "Downloads/Shopping list.txt").read_text() == "Milk\nEggs\n" and len(shown) == 1

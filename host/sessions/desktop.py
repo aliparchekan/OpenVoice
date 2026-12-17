@@ -37,6 +37,7 @@ Actions; a ref is a number from your latest read of that app:
 {"op": "open_folder", "path": "~/Downloads"} (opens a folder in a new Finder window: the way to go into any folder)
 {"op": "new_folder", "parent": "~/Documents", "name": "..."} (makes a folder, only when the task asks for one)
 {"op": "move_files", "files": ["~/Downloads/..."], "to": "~/Documents/..."} (moves files, only when the task asks to)
+{"op": "save_text", "path": "~/Documents/Notes.txt", "text": "..."} (saves a new text file and shows it in TextEdit)
 {"op": "read", "app": "bundle id", "view": "tree" or "both" (adds a screenshot when the model takes images)}
 {"op": "menu", "app": "...", "path": ["File", "New Folder"]} (clicks a menu bar command; most commands are there)
 {"op": "click", "app": "...", "name": "Save"} (a control's exact name: use this when the name is shown) or
@@ -60,7 +61,7 @@ EXAMPLE = '{"actions": [{"op": "open_app", "app": "com.apple.calculator"}], "say
 SYSTEM = SYSTEM.replace("EXAMPLE", EXAMPLE)
 
 _ARGS = {"list_apps": (), "open_app": ("app",), "open_folder": ("path",), "menu": ("app",),
-         "new_folder": ("parent", "name"), "move_files": ("to",), "read": ("app",), "click": ("app", "ref"),
+         "new_folder": ("parent", "name"), "move_files": ("to",), "save_text": ("path", "text"), "read": ("app",), "click": ("app", "ref"),
          "click_point": ("app", "x", "y"), "type_text": ("app", "ref", "text"), "press_key": ("app", "key"),
          "scroll": ("app", "direction"), "paste": ("app", "ref", "text")}
 _REFUSED = {"The agent never touches password fields.": "password field", "This app is off limits to the agent.": "app off limits"}
@@ -76,7 +77,11 @@ APP_TIPS = {FINDER: "Finder tips: open_folder shows a folder (a click on a row o
             "com.apple.calculator": "Calculator tips: type the whole sum as keys in one type_text with no ref, "
                                     "like \"23*47=\" (* times, / divide); open_app and type_text can go in one reply. The answer is the "
                                     "Edit field's value."}
-_TIP_NAMES = {FINDER: "finder", "com.apple.calculator": "calculator"}  # an app named in the task gets its tips at once
+TEXTEDIT = "com.apple.TextEdit"
+# The Save sheet took background clicks badly (input_unavailable): 17 steps and no file.
+APP_TIPS[TEXTEDIT] = ("TextEdit tips: to write a document and save it, send one save_text with the full path (ending "
+                      ".txt) and all the text; it saves the file and opens it in TextEdit. Never use the Save dialog.")
+_TIP_NAMES = {FINDER: "finder", "com.apple.calculator": "calculator", TEXTEDIT: "text"}  # an app named in the task gets its tips at once
 _SCREEN_BLOCK = re.compile(r"<screen from=[^>]*>.*?\n</screen>", re.S)
 _FOCUS = re.compile(r"^Reported (?:AX )?focus in window \d+ at capture: element (\d+)", re.M)
 
@@ -443,6 +448,15 @@ class DesktopTask:
             return "ok"
         if op in ("new_folder", "move_files"):
             return await self._files(op, a, args)
+        if op == "save_text":
+            if refused := await self._allowed("open_app", Target(TEXTEDIT), ""):
+                return refused
+            await self.emit("step", {"n": self.steps, "app": TEXTEDIT, "action": op, "text": f"save {args['path']}"[:120]})
+            await self._call(op, **args)
+            self._changed, self._last_app = True, TEXTEDIT
+            await self._read(TEXTEDIT)
+            self._observe(TEXTEDIT)
+            return "ok"
         if op == "paste" and self.opts.input != "foreground":
             return "refused: paste needs Foreground input"
         app = await self._resolve(args.pop("app"))

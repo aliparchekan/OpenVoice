@@ -52,7 +52,7 @@ def model(*replies):
 
 
 def run(replies, *, worker=None, approval="task", apps=(), answer="session", task_hook=None, inp="background",
-        events=None, transport=None, labels=None):
+        events=None, transport=None, labels=None, task="reply to Dana"):
     transport, bodies = (transport, []) if transport else model(*replies)
     worker = worker or FakeWorker()
     asked = []
@@ -69,7 +69,7 @@ def run(replies, *, worker=None, approval="task", apps=(), answer="session", tas
 
     async def go():
         async with httpx.AsyncClient(transport=transport) as client:
-            t = DesktopTask("reply to Dana", ComputerOptions(enabled=True, approval=approval, apps=list(apps), input=inp),
+            t = DesktopTask(task, ComputerOptions(enabled=True, approval=approval, apps=list(apps), input=inp),
                             worker=worker, client=client, route=ROUTE, emit=emit, ask=ask, session_apps=set())
             if task_hook:
                 task_hook(t)
@@ -680,3 +680,13 @@ def test_a_screen_change_is_sent_as_changed_lines_only():
     t._seen[app] = {**t._seen[app], "text": CALC_SCREEN.replace("Value: 0\n", "Value: 1,081\n", 1), "diff": "x"}
     t._observe(app)
     assert t._screens[-1][1] == "-  5 text Description: Edit field, Value: 0\n+  5 text Description: Edit field, Value: 1,081"
+
+
+def test_a_text_document_is_saved_with_save_text():
+    save = {"actions": [{"op": "save_text", "path": "~/Downloads/Shopping list.txt", "text": "Milk"}]}
+    _, w, bodies, asked = run([save, {"done": "ok"}], task="open TextEdit, write a shopping list and save it in Downloads",
+                              approval="auto", apps=["com.apple.TextEdit"], worker=FakeWorker(apps="com.apple.TextEdit"))
+    assert ("save_text", {"path": "~/Downloads/Shopping list.txt", "text": "Milk"}) in w.args
+    assert "save_text" in bodies[0]["messages"][-1]["content"]  # the TextEdit tip comes with the task
+    out, w, _, asked = run([save, {"done": "ok"}], worker=FakeWorker(), answer=lambda k: "yes" if k == "plan" else "no")
+    assert asked == ["plan", "app"] and "save_text" not in w.calls and out["status"] == "refused"  # TextEdit: no
