@@ -12,6 +12,11 @@ from .options import ComputerOptions
 from host.router import Route
 
 ROUTE = Route("http://cua.test", "m")
+
+
+@pytest.fixture(autouse=True)
+def quick_signal(monkeypatch):
+    monkeypatch.setattr(desktop, "SIGNAL_SECONDS", 0.5)  # fakes whose titles never change wait this long
 TEXT = 'Window: "Inbox", App: Mail\n1 button Send\n2 AXSecureTextField Password\n3 text field Subject'
 TARGETS = {"1": {"role": "button", "name": "Send", "identifier": ""},
            "2": {"role": "AXSecureTextField", "name": "Password", "identifier": ""},
@@ -685,7 +690,7 @@ def test_a_screen_change_is_sent_as_changed_lines_only():
 def test_a_text_document_is_saved_with_save_text():
     save = {"actions": [{"op": "save_text", "path": "~/Downloads/Shopping list.txt", "text": "Milk"}]}
     _, w, bodies, asked = run([save, {"done": "ok"}], task="open TextEdit, write a shopping list and save it in Downloads",
-                              approval="auto", apps=["com.apple.TextEdit"], worker=FakeWorker(apps="com.apple.TextEdit"))
+                              approval="auto", apps=["com.apple.TextEdit"], worker=FakeWorker())
     assert ("save_text", {"path": "~/Downloads/Shopping list.txt", "text": "Milk"}) in w.args
     assert "save_text" in bodies[0]["messages"][-1]["content"]  # the TextEdit tip comes with the task
     out, w, _, asked = run([save, {"done": "ok"}], worker=FakeWorker(), answer=lambda k: "yes" if k == "plan" else "no")
@@ -752,3 +757,31 @@ def test_an_email_address_the_user_did_not_say_is_left_out():
     assert ("open_url", {"app": "com.apple.mail", "url": "mailto:?subject=Sick"}) in w.args
     _, w, _, _ = run([said, {"done": "ok"}], approval="auto", task="email Dana@example.com saying hi")
     assert ("open_url", {"app": "com.apple.mail", "url": "mailto:dana@example.com?subject=Hi"}) in w.args
+
+
+class TitleWorker(FakeWorker):
+    """Safari's window title changes `after` list_apps calls once a link is opened (None: it never changes)."""
+    def __init__(self, after=1):
+        super().__init__(apps=SAFARI_APP)
+        self.after, self.looks = after, 0
+
+    async def call(self, op, **args):
+        out = await super().call(op, **args)
+        if op != "list_apps":
+            return out
+        opened = "open_url" in self.calls and self.after is not None and self.looks >= self.after
+        self.looks += "open_url" in self.calls
+        return [{**x, "windows": ["cat videos - YouTube" if opened else "Start Page"] if x["bundle_id"] == SAFARI else []}
+                for x in out]
+
+
+SAFARI = "com.apple.Safari"
+
+
+def test_an_opened_page_is_confirmed_by_its_window_title_not_a_full_read(monkeypatch):
+    # A read of a YouTube page took 4-7 s; the page's title says it opened in about 0.2 s.
+    go = {"actions": [{"op": "open_url", "app": SAFARI, "url": "https://www.youtube.com/results?search_query=cat+videos"}]}
+    _, w, bodies, _ = run([go, {"done": "ok"}], approval="auto", worker=TitleWorker())
+    assert "read" not in w.calls and "cat videos - YouTube" in bodies[1]["messages"][-1]["content"]
+    _, w, bodies, _ = run([go, {"done": "ok"}], approval="auto", worker=TitleWorker(after=None))
+    assert "no sign" in bodies[1]["messages"][-1]["content"] and "read" in w.calls  # no sign: done is checked

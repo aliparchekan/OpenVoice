@@ -378,8 +378,8 @@ def _move_files(a):
 # Sync ops run in a thread (the SDK blocks); feed ops run on the loop.
 _SYNC = {
     "start": _start,
-    "list_apps": lambda a: [{"id": x.id, "name": x.display_name, "bundle_id": x.identifier, "running": x.is_running}
-                            for x in _comp().list_apps()],
+    "list_apps": lambda a: [{"id": x.id, "name": x.display_name, "bundle_id": x.identifier, "running": x.is_running,
+                             "windows": list(getattr(x, "window_titles", None) or ())} for x in _comp().list_apps()],
     # reopen() refuses an app that isn't running; a read launches it first.
     "open_app": lambda a: (_app(a["bundle_id"]).read(), _app(a["bundle_id"]).reopen(), {})[2],
     "read": _read,

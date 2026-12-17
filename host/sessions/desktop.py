@@ -26,6 +26,7 @@ _SOFTENERS = frozenset({"it", "that", "please", "now", "okay", "ok", "no"})  # "
 FEED_WAIT_MS = 1500
 MID_WAIT_MS = 400  # between actions of one reply: the read after the last one still waits the full time
 FOCUS_WAIT_S = 0.4
+SIGNAL_SECONDS = 5  # how long an opened page, file or document has to show up in its app's window titles
 MAX_ACTIONS = 6  # one reply per model round; a Calculator sum is six clicks
 
 SYSTEM = """You operate apps on the user's Mac to do one task. Reply with one JSON object and nothing else, either
@@ -320,7 +321,7 @@ class DesktopTask:
                         if e.code in _FATAL:
                             raise
                         note = f"failed: {e.code}"
-                self._trouble |= note != "ok"
+                self._trouble |= not note.startswith("ok")  # "ok: Safari now shows ..." went well
                 self._notes.append(f"{a['op']}: {note}")
             self._merge_screens(first, before)
 
@@ -478,11 +479,10 @@ class DesktopTask:
             if refused := await self._allowed("open_app", Target(TEXTEDIT), ""):
                 return refused
             await self.emit("step", {"n": self.steps, "app": TEXTEDIT, "action": op, "text": f"save {args['path']}"[:120]})
+            before = await self._titles(TEXTEDIT)
             await self._call(op, **args)
             self._changed, self._last_app = True, TEXTEDIT
-            await self._read(TEXTEDIT)
-            self._observe(TEXTEDIT)
-            return "ok"
+            return await self._opened(TEXTEDIT, before)
         if op == "open_url":
             scheme = args["url"].split(":", 1)[0].lower()
             if scheme not in ("http", "https", *LINK_APPS):
@@ -498,11 +498,10 @@ class DesktopTask:
             if refused := await self._allowed("open_app", Target(app), ""):
                 return refused
             await self.emit("step", {"n": self.steps, "app": app, "action": op, "text": f"open {args['url']}"[:120]})
+            before = await self._titles(app)
             await self._call(op, app=app, url=args["url"])
             self._changed, self._last_app = True, app
-            await self._read(app)
-            self._observe(app)
-            return "ok"
+            return await self._opened(app, before)
         if op in ("list_shortcuts", "run_shortcut"):
             return await self._shortcut(op, a, args)
         if op in ("find_files", "open_file"):
@@ -564,6 +563,21 @@ class DesktopTask:
         self._changed = changed or bool(diff)
         self._observe(app)
         return "ok"
+
+    async def _titles(self, app):
+        """The app's window titles: part of the app list, which takes about 0.2 s."""
+        return next((tuple(x.get("windows") or ()) for x in await self._call("list_apps") if x["bundle_id"] == app), ())
+
+    async def _opened(self, app, before):
+        """A quick sign that an open worked: the app's window titles change. A full read of a web page took 4-7 s;
+        the model reads the app itself when it needs more than that the page is there."""
+        end = time.monotonic() + SIGNAL_SECONDS
+        while (titles := await self._titles(app)) == before and time.monotonic() < end:
+            await asyncio.sleep(0.3)
+        name, shown = self._display.get(app, app), ", ".join(f"\u201c{t}\u201d" for t in titles[:3]) or "no window"
+        if titles != before:
+            return f"ok: {name} now shows {shown}"
+        return f"sent, but no sign yet that it opened: {name} still shows {shown}"
 
     async def _shortcut(self, op, a, args):
         """Lists the user's shortcuts, or runs one: a shortcut can do anything, so Ask modes ask before each run."""
