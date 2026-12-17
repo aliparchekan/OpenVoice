@@ -306,6 +306,10 @@ def test_type_text_replace_reaches_the_engine(desktop_worker, monkeypatch):
     for args in ({"app": "a", "ref": "3", "text": "x"}, {"app": "a", "ref": "3", "text": "y", "replace": True}):
         assert asyncio.run(desktop_worker.handle({"id": 1, "op": "type_text", "args": args}))["ok"]
     assert got == [("x", False), ("y", True)]
+    app = types.SimpleNamespace(type_text=lambda text: got.append(("app", text)))
+    monkeypatch.setattr(desktop_worker, "_app", lambda sel: app)
+    assert asyncio.run(desktop_worker.handle({"id": 1, "op": "type_text", "args": {"app": "a", "text": "23*47="}}))["ok"]
+    assert got[-1] == ("app", "23*47=")  # no ref: typed into the app (Calculator has no text field)
 
 
 def test_double_click_and_open_folder(desktop_worker, monkeypatch, tmp_path):

@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from . import desktop
-from .desktop import MAX_STEPS, DesktopTask, is_stop
+from .desktop import FEED_WAIT_MS, MAX_STEPS, MID_WAIT_MS, DesktopTask, is_stop
 from .desktop_client import WorkerError
 from .options import ComputerOptions
 from host.router import Route
@@ -82,7 +82,7 @@ CLICK = {"say": "open the mail", "actions": [{"op": "click", "app": "com.apple.m
 
 def test_done_in_two_steps():
     out, w, _, _ = run([CLICK, {"done": "ok"}], answer=lambda k: "yes" if k == "plan" else "session")
-    assert out["status"] == "done" and out["result"] == "ok" and out["steps"] == 3  # the last one checks the done
+    assert out["status"] == "done" and out["result"] == "ok" and out["steps"] == 2
     i = w.calls.index("click")
     assert w.calls[i:i + 3] == ["click", "feed_wait", "read"]
 
@@ -194,7 +194,7 @@ def test_no_feed_is_skipped():
                 raise WorkerError("no_feed", "feed_open first")
             return await super().call(op, **args)
     out, w, _, _ = run([CLICK, {"done": "ok"}], worker=NoFeed(), approval="auto")
-    assert out["status"] == "done" and w.calls[-3:] == ["feed_wait", "read", "read"]  # the last read checks done
+    assert out["status"] == "done" and w.calls[-2:] == ["feed_wait", "read"]
 
 
 def test_open_app_resolves_name_and_checks():
@@ -242,7 +242,7 @@ def test_screen_text_capped_per_message():
     last = bodies[1]["messages"][-1]["content"]
     inside = "".join(p.split("</screen>", 1)[0].split("\n", 1)[1] for p in last.split("<screen")[1:])
     assert len(inside) <= desktop.CUA_OBSERVATION_CHARS + 20  # one newline and the cut marker
-    assert "(earlier change omitted)" in last and last.rstrip().endswith("</screen>")
+    assert last.rstrip().endswith("</screen>")
 
 
 def test_later_ref_skipped_after_screen_change():
@@ -383,8 +383,9 @@ def test_type_text_without_a_ref_types_into_the_focused_field():
     secret = TEXT + "\nReported AX focus in window 0 at capture: element 2."
     out, w, bodies, _ = run([typed, {"done": "ok"}], approval="auto", worker=FakeWorker(text=secret))
     assert "type_text" not in w.calls and "password" in bodies[1]["messages"][-1]["content"]
+    # No field has focus (Calculator): the keys go to the app, one action for a whole "23*47=".
     out, w, bodies, _ = run([typed, {"done": "ok"}], approval="auto")
-    assert "type_text" not in w.calls and "no field has focus" in bodies[1]["messages"][-1]["content"]
+    assert ("type_text", {"app": "com.apple.mail", "text": "/tmp"}) in w.args
 
 
 class ShiftingWorker(FakeWorker):
@@ -508,21 +509,27 @@ def test_type_text_without_a_ref_prefers_the_focused_text_input():
 def test_every_action_is_followed_by_its_own_read():
     # `changed or read()` skipped the read once anything had changed: the model saw the first click's diff six times.
     keys = {"actions": [{"op": "press_key", "app": "com.apple.mail", "key": "down"}] * 3}
-    _, w, _, _ = run([keys, {"done": "ok"}], approval="auto")
+    _, w, bodies, _ = run([keys, {"done": "ok"}], approval="auto")
     after = w.calls[w.calls.index("press_key"):]
-    assert after == ["press_key", "feed_wait", "read"] * 3 + ["read"]  # the last read checks the done
+    assert after == ["press_key", "feed_wait", "read"] * 3
+    # only the last action waits the full time for the screen to settle
+    assert [a["timeout_ms"] for op, a in w.args if op == "feed_wait"] == [MID_WAIT_MS, MID_WAIT_MS, FEED_WAIT_MS]
+    # and the model gets one change list for the app, not one per action
+    assert bodies[1]["messages"][-1]["content"].count('<screen from="com.apple.mail">') == 1
 
 
-def test_done_is_checked_against_a_fresh_screen_once():
-    # The 30B said "moved the PDFs" when nothing had moved: before done counts, it sees the app as it is now.
-    key = {"actions": [{"op": "press_key", "app": "com.apple.mail", "key": "down"}]}
-    out, w, bodies, _ = run([key, {"done": "first"}, {"done": "checked"}], approval="auto")
-    assert out["status"] == "done" and out["result"] == "checked" and len(bodies) == 3
+def test_done_is_checked_once_after_a_failed_action():
+    # The 30B said "moved the PDFs" after the moves had failed: then a done counts only after one more look.
+    bad = {"actions": [{"op": "click", "app": "com.apple.mail", "name": "No such button"}]}
+    out, w, bodies, _ = run([bad, {"done": "first"}, {"done": "checked"}], approval="auto")
+    assert out["result"] == "checked" and len(bodies) == 3
     last = bodies[2]["messages"][-1]["content"]
-    assert "You said done" in last and "Value" not in last and "<screen" in last
-    assert w.calls[-1] == "read"
+    assert "You said done" in last and "<screen" in last and w.calls[-1] == "read"
+    key = {"actions": [{"op": "press_key", "app": "com.apple.mail", "key": "down"}]}
+    out, _, bodies, _ = run([key, {"done": "first"}], approval="auto")
+    assert out["result"] == "first" and len(bodies) == 2  # every action worked: no extra model call
     out, _, bodies, _ = run([{"done": "nothing to do"}], approval="auto")
-    assert out["result"] == "nothing to do" and len(bodies) == 1  # no app was used: nothing to check
+    assert out["result"] == "nothing to do" and len(bodies) == 1
 
 
 class FileRows(FakeWorker):
@@ -590,3 +597,32 @@ def test_move_files_asks_per_task_and_not_in_auto():
     bad = {"actions": [{"op": "move_files", "files": "a.pdf", "to": "~/R"}]}
     _, w, bodies, _ = run([bad, {"done": "ok"}], approval="auto", apps=["com.apple.finder"], worker=FakeWorker(apps=FINDER))
     assert "move_files" not in w.calls and "move_files: bad arguments" in bodies[1]["messages"][-1]["content"]
+
+
+class CalcWorker(FakeWorker):
+    """Calculator: the focused element is the display, an element of no known role; it takes no typing itself."""
+    async def call(self, op, **args):
+        r = await super().call(op, **args)
+        if op == "read":
+            r = {**r, "text": "5 unknown (focusable, reports focus) Edit field\nReported AX focus in window 0 at capture: "
+                              "element 5.", "targets": {"5": {"role": "unknown", "name": "Edit field", "identifier": ""}}}
+        return r
+
+
+def test_a_sum_is_typed_into_calculator_in_one_action():
+    typed = {"actions": [{"op": "type_text", "app": "com.apple.mail", "text": "23*47=", "replace": True}]}
+    _, w, bodies, _ = run([typed, {"done": "ok"}], approval="auto", worker=CalcWorker())
+    assert ("type_text", {"app": "com.apple.mail", "text": "23*47="}) in w.args
+    assert "type_text: ok" in bodies[1]["messages"][-1]["content"]
+
+
+def test_an_app_named_in_the_task_gets_its_tips_with_the_task():
+    # The tips let the first reply open Calculator and type the sum: one model round fewer.
+    calc = "com.apple.calculator"
+    t = DesktopTask("Use Calculator to work out 2 times 3", ComputerOptions(enabled=True, approval="auto"),
+                    worker=FakeWorker(), client=None, route=Route("http://m", "m"), emit=None, ask=None, session_apps=set())
+    assert any(n.startswith("Calculator tips") for n in t._notes)
+    t._seen[calc] = {"bundle_id": calc, "text": "x", "diff": "", "targets": {}}
+    t._notes = []
+    t._observe(calc)
+    assert not any(n.startswith("Calculator tips") for n in t._notes)  # not again with its first screen

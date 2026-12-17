@@ -300,7 +300,9 @@ _SYNC = {
     "open_folder": _open_folder,
     "new_folder": _new_folder,
     "move_files": _move_files,
-    "type_text": lambda a: (_app(a["app"]).element(int(a["ref"])).type_text(a["text"], replace=a.get("replace") is True),
+    # no ref: into the app's own input (Calculator takes "23*47=" as keys)
+    "type_text": lambda a: (_app(a["app"]).element(int(a["ref"])).type_text(a["text"], replace=a.get("replace") is True)
+                            if "ref" in a else _app(a["app"]).type_text(a["text"]),
                             {})[1],
     "press_key": lambda a: (_app(a["app"]).press_key(a["key"]), {})[1],
     "scroll": _scroll,

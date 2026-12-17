@@ -3,6 +3,7 @@
 History is appended, never pruned, so the model server's prefix cache keeps working. Screen text reaches the model only
 inside <screen>, as data. Logs carry op names, verdicts, counts and timings, never content."""
 import asyncio
+import difflib
 import json
 import logging
 import re
@@ -23,6 +24,7 @@ STOP_WORDS = frozenset({"stop", "cancel", "never mind", "nevermind", "停", "停
 _FILLERS = frozenset({"um", "uh", "umm", "uhm"})
 _SOFTENERS = frozenset({"it", "that", "please", "now", "okay", "ok", "no"})  # "No, stop" during a question is a stop
 FEED_WAIT_MS = 1500
+MID_WAIT_MS = 400  # between actions of one reply: the read after the last one still waits the full time
 FOCUS_WAIT_S = 0.4
 MAX_ACTIONS = 6  # one reply per model round; a Calculator sum is six clicks
 
@@ -71,8 +73,10 @@ FINDER = "com.apple.finder"
 # Told with an app's first screen: models follow what sits next to the screen better than the system prompt.
 APP_TIPS = {FINDER: "Finder tips: open_folder shows a folder (a click on a row only selects it). When the task asks to "
                     "make a folder or move files, use new_folder or move_files (full paths, all files in one action).",
-            "com.apple.calculator": "Calculator tips: enter a number one digit at a time (23 is a click on 2, then "
-                                    "on 3), then the operation, then Equals. The answer is the Edit field's value."}
+            "com.apple.calculator": "Calculator tips: type the whole sum as keys in one type_text with no ref, "
+                                    "like \"23*47=\" (* times, / divide); open_app and type_text can go in one reply. The answer is the "
+                                    "Edit field's value."}
+_TIP_NAMES = {FINDER: "finder", "com.apple.calculator": "calculator"}  # an app named in the task gets its tips at once
 _SCREEN_BLOCK = re.compile(r"<screen from=[^>]*>.*?\n</screen>", re.S)
 _FOCUS = re.compile(r"^Reported (?:AX )?focus in window \d+ at capture: element (\d+)", re.M)
 
@@ -156,12 +160,14 @@ class DesktopTask:
         self.opts, self.worker, self.client, self.route = opts, worker, client, route
         self.emit, self.ask, self.session_apps = emit, ask, session_apps
         self.messages = [{"role": "system", "content": SYSTEM}]
+        self._tipped = {app for app, word in _TIP_NAMES.items() if word in task.lower()}
         self.steps, self.always_apps = 0, []
-        self._stop, self._heard, self._notes, self._screens, self._image = asyncio.Event(), [], [f"Task: {task}"], [], None
+        self._stop, self._heard, self._notes, self._screens, self._image = asyncio.Event(), [], [f"Task: {task}", *(APP_TIPS[a] for a in sorted(self._tipped))], [], None
         self._seen, self._sent, self._names, self._display, self._deadline = {}, set(), {}, {}, 0.0
         self._changed = False  # the screen changed since the model chose this reply's refs
         self._shown, self._last, self._repeats, self._shown_focus = {}, None, 0, {}
-        self._last_app, self._checked = None, False  # the app last acted on; whether a done was checked  # targets the model saw; its last reply; repeats of it
+        self._last_app, self._checked = None, False  # the app last acted on; whether a done was checked
+        self._trouble, self._wait_ms, self._fulls = False, FEED_WAIT_MS, set()  # last reply had a failed action  # targets the model saw; its last reply; repeats of it
 
     def stop(self) -> None:
         self._stop.set()
@@ -205,12 +211,13 @@ class DesktopTask:
                 self._notes.append(f"Your reply was not valid: {wrong}.")
                 continue
             if "done" in reply:
-                if self._checked or self._last_app is None:
+                app = self._last_app or next(reversed(self._seen), None)  # a failed action may not have run
+                if self._checked or app is None or not self._trouble:
                     return reply["done"]
                 # A model's done was often what it meant to do, not what happened: one look at the app as it is now.
                 self._checked = True
-                await self._read(self._last_app)
-                self._observe(self._last_app, full=True)
+                await self._read(app)
+                self._observe(app, full=True)
                 self._notes.append("You said done. Here is the app now: if it shows the task is done, reply done again "
                                    "with what it shows; if not, keep going.")
                 continue
@@ -231,8 +238,10 @@ class DesktopTask:
                 planned = True
                 if await self._ask("plan", reply.get("say") or ", ".join(ops), ["yes", "no"]) != "yes":
                     raise _End("refused", "The user declined the plan.")
-            self._changed = False
-            for a in reply["actions"]:
+            self._changed, self._trouble, self._fulls = False, False, set()
+            before, first = {app: r["text"] for app, r in self._seen.items() if app in self._sent}, len(self._screens)
+            for i, a in enumerate(reply["actions"]):
+                self._wait_ms = FEED_WAIT_MS if i == len(reply["actions"]) - 1 else MID_WAIT_MS
                 a = await self._to_new_focus(a)
                 # A name is looked up in the newest read; a ref holds while it names the control the model saw.
                 if self._changed and (a["op"] == "click_point" or "ref" in a and not a.get("fresh") and not self._holds(a)):
@@ -244,7 +253,28 @@ class DesktopTask:
                         if e.code in _FATAL:
                             raise
                         note = f"failed: {e.code}"
+                self._trouble |= note != "ok"
                 self._notes.append(f"{a['op']}: {note}")
+            self._merge_screens(first, before)
+
+    def _merge_screens(self, first, before):
+        """One block per app for a whole reply: its change since the reply began (or all of it, when it is new)."""
+        blocks = self._screens[first:]
+        apps = [src for src, _ in blocks]
+        merged, done = [], set()
+        for src, text in blocks:
+            if apps.count(src) < 2 or src not in self._seen:
+                merged.append((src, text))
+            elif src not in done:
+                done.add(src)
+                now = self._seen[src]["text"]
+                if src in self._fulls or src not in before:
+                    merged.append((src, now))
+                else:
+                    diff = "".join(difflib.unified_diff(before[src].splitlines(True), now.splitlines(True),
+                                                        "before", "after"))
+                    merged.append((src, diff or "(no change)"))
+        self._screens[first:] = merged
 
     def _user_message(self):
         parts = self._notes + [f"The user said: {h}" for h in self._heard] + _screens(self._screens)
@@ -309,8 +339,10 @@ class DesktopTask:
     def _observe(self, app, full=False):
         """Queues what the model sees of `app`: the whole text the first time (or when asked), else the diff."""
         r = self._seen[app]
+        if full or app not in self._sent:
+            self._fulls.add(app)
         text = r["text"] if full or app not in self._sent else (r["diff"] or "(no change)")
-        if app not in self._sent and app in APP_TIPS:
+        if app not in self._sent and app in APP_TIPS and app not in self._tipped:
             self._notes.append(APP_TIPS[app])
         self._sent.add(app)
         self._screens.append((r["bundle_id"], text))
@@ -343,13 +375,20 @@ class DesktopTask:
             seen = self._seen.get(app) or await self._read(app)
             ref = self._by_name(seen, a["name"]) if named else (
                 seen.get("focus") or (m.group(1) if (m := _FOCUS.search(seen["text"])) else None))
+            if not named and ref and seen["targets"].get(str(ref), {}).get("role") == "unknown":
+                ref = None  # focus on no text input (Calculator's display): the keys go to the app
             if ref is None and named and len(a["name"].strip()) > 1 and all(
                     self._by_name(seen, ch) for ch in a["name"].strip()):
                 keys = ", ".join(f"'{ch}'" for ch in a["name"].strip())
                 return f"no control named {a['name']!r}; click them one at a time: {keys}"
+            if ref is None and not named:  # no text field has focus: the keys go to the app itself
+                if not (isinstance(a.get("text"), str) and a["text"]):
+                    return "bad arguments"
+                self._limits()
+                # role "application": the app's own input, not a field the worker failed to see
+                return await self._run(op, app, Target(app, "application"), {"text": a["text"]})
             if ref is None:
-                return (f"no single control named {a['name']!r}: read the app and use a ref" if named else
-                        "no field has focus: give a ref or a name")
+                return f"no single control named {a['name']!r}: read the app and use a ref"
             a = {**a, "ref": ref}
         args = _args(op, a)
         if args is None:
@@ -409,7 +448,7 @@ class DesktopTask:
         changed, self._changed = self._changed, True  # True until the read after it says otherwise
         await self._call(op, bundle_id=app) if op == "open_app" else await self._call(op, app=app, **args)
         try:
-            await self._call("feed_wait", timeout_ms=FEED_WAIT_MS)
+            await self._call("feed_wait", timeout_ms=self._wait_ms)
         except WorkerError as e:
             if e.code != "no_feed":
                 raise

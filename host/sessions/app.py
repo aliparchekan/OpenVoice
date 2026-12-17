@@ -109,6 +109,8 @@ def options(data):
 
 # Warm-up: the first real request a model server gets is slow (~1.2 s more on a fresh vllm-metal server), and so is
 # the first after a pause once macOS has swapped the weights out (2.5-5 s). A tiny request pays that instead of the user.
+# Labs computer use on a model on this Mac: macOS swapped the idle 30B out within minutes (44-65 s to page it back).
+KEEP_WARM_S = 20
 WARM_GAP = 30  # seconds: a model warmed this recently is not warmed again when a session opens
 WARM_RETRY = 5  # seconds between tries while a model server is still starting
 WARM_TRIES = 120  # at start-up, keep trying for 10 minutes: the app may still be starting the servers
@@ -335,6 +337,13 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
             warming.add(task)  # a task nobody holds can be collected before it runs
             task.add_done_callback(warming.discard)
 
+    async def keep_warm(name):
+        """A tiny request every KEEP_WARM_S keeps the model's pages in memory (about 0.1 s of GPU each)."""
+        while True:
+            await asyncio.sleep(KEEP_WARM_S)
+            warmed.pop(name, None)
+            await warm(name)
+
     confirmations = {}  # confirm id -> (Future, choices: None for an MCP action), while it waits for the user
     speaker_jobs = set()  # labelling threads in flight, across sessions; they can outlive a disconnect
 
@@ -355,6 +364,8 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
             names = [k for k in ("asr", "asr_fast", "llm") if k in urls] + (["embed"] if index else [])
             names += ["mt"] if (urls["mt"], models["mt"]) != (urls["llm"], models["llm"]) else []
             warmers = [asyncio.create_task(warm(n, WARM_TRIES)) for n in names]
+            if cua_on and routes["cua"].local:
+                warmers.append(asyncio.create_task(keep_warm("cua")))
             worker = asyncio.create_task(work_jobs()) if jobs_on else None
             for job in jobs.all():  # what a restart interrupted resumes, oldest first
                 if job["status"] in ("queued", "running"):

@@ -2443,3 +2443,23 @@ def test_one_mac_task_per_request(monkeypatch):
         c.post("/v1/respond", json={"text": "reply to Dana", "computer": {"enabled": True, "approval": "auto"}})
     assert len(tasks) == 1 and tool_results[0] == "Replied to Dana."
     assert "already ran" in tool_results[1]
+
+
+def test_a_local_computer_use_model_is_kept_warm(backend, monkeypatch):
+    # On a 32 GB Mac the 30B went to swap within minutes of idle: the next task's first step took 44-65 s.
+    monkeypatch.setenv("OPENVOICE_WARM_UP", "1")
+    monkeypatch.setenv("OPENVOICE_LABS", "1")
+    monkeypatch.setenv("OPENVOICE_CUA_PYTHON", sys.executable)
+    monkeypatch.setattr(app_module, "KEEP_WARM_S", 0.05)
+    seen = []
+    with TestClient(create_app(warm_backend(seen), desktop=MacWorker()), base_url="http://127.0.0.1"):
+        deadline = time.monotonic() + 3
+        while sum(p == "/v1/chat/completions" for p, _ in seen) < 4 and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert sum(p == "/v1/chat/completions" for p, _ in seen) >= 4
+    monkeypatch.setenv("OPENVOICE_CUA_URL", "https://cua.example.com")  # a server off this Mac is never pinged
+    monkeypatch.setenv("OPENVOICE_CUA_MODEL", "far")
+    seen = []
+    with TestClient(create_app(warm_backend(seen), desktop=MacWorker()), base_url="http://127.0.0.1"):
+        time.sleep(0.3)
+    assert not any(m == "far" for _, m in seen)
