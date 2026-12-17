@@ -690,3 +690,16 @@ def test_a_text_document_is_saved_with_save_text():
     assert "save_text" in bodies[0]["messages"][-1]["content"]  # the TextEdit tip comes with the task
     out, w, _, asked = run([save, {"done": "ok"}], worker=FakeWorker(), answer=lambda k: "yes" if k == "plan" else "no")
     assert asked == ["plan", "app"] and "save_text" not in w.calls and out["status"] == "refused"  # TextEdit: no
+
+
+SAFARI_APP = [{"id": 3, "name": "Safari", "bundle_id": "com.apple.Safari", "running": True}]
+
+
+def test_a_web_page_is_opened_with_open_url():
+    go = {"actions": [{"op": "open_url", "app": "com.apple.Safari", "url": "https://www.youtube.com"}]}
+    _, w, bodies, _ = run([go, {"done": "ok"}], task="open YouTube on Safari", approval="auto",
+                          apps=["com.apple.Safari"], worker=FakeWorker(apps=SAFARI_APP))
+    assert ("open_url", {"app": "com.apple.Safari", "url": "https://www.youtube.com"}) in w.args
+    assert "open_url" in bodies[0]["messages"][-1]["content"]  # the Safari tip comes with the task
+    out, w, _, asked = run([go, {"done": "ok"}], worker=FakeWorker(apps=SAFARI_APP), answer=lambda k: "yes" if k == "plan" else "no")
+    assert asked == ["plan", "app"] and "open_url" not in w.calls and out["status"] == "refused"  # Safari: no

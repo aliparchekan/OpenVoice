@@ -427,3 +427,16 @@ def test_save_text_writes_a_new_text_file_in_home_and_shows_it(desktop_worker, m
         assert not call("save_text", path=path, text="x")["ok"]
     assert call("save_text", path="~/Downloads/b.txt", text=5)["error"]["code"] == "bad_args"
     assert (tmp_path / "Downloads/Shopping list.txt").read_text() == "Milk\nEggs\n" and len(shown) == 1
+
+
+def test_open_url_opens_a_web_address_in_the_browser_in_the_background(desktop_worker, monkeypatch):
+    # Safari by clicks: 13 s to open, 4-7 s a read, Return refused in the background; 91 s and YouTube never opened.
+    runs = []
+    monkeypatch.setattr(desktop_worker.subprocess, "run", lambda cmd, **k: runs.append(cmd))
+    call = lambda op, **a: asyncio.run(desktop_worker.handle({"id": 1, "op": op, "args": a}))
+    assert call("open_url", app="com.apple.Safari", url="https://www.youtube.com/results?search_query=cat+videos")["ok"]
+    assert runs == [["open", "-g", "-b", "com.apple.Safari", "https://www.youtube.com/results?search_query=cat+videos"]]
+    for url in ("file:///etc/passwd", "javascript:alert(1)", "youtube.com", "https://", 5, "https://a.b/" + "x" * 3000):
+        assert call("open_url", app="com.apple.Safari", url=url)["error"]["code"] == "bad_args"
+    assert call("open_url", app="-a Terminal", url="https://a.b")["error"]["code"] == "bad_args"
+    assert len(runs) == 1

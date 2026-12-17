@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 _S = {"computer": None, "input": "background", "apps": {}, "last": {}, "shot": {},
       "preview": None, "stream": None, "base": None}
@@ -292,6 +293,18 @@ def _save_text(a):
     return {}
 
 
+def _open_url(a):
+    """Opens an http(s) address in a browser, in the background: one action instead of the address bar, which took
+    seconds a read and refused Return in the background."""
+    url, app = a.get("url"), a.get("app")
+    if not (isinstance(url, str) and len(url) <= 2000 and urlsplit(url).scheme in ("http", "https") and urlsplit(url).hostname):
+        raise Err("bad_args", "url must be a full https:// address")
+    if not (isinstance(app, str) and re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", app)):
+        raise Err("bad_args", "app must be a bundle id")
+    subprocess.run(["open", "-g", "-b", app, url], check=False, timeout=10)  # -g: stays in the background
+    return {}
+
+
 def _move_files(a):
     """Moves files (not folders) into a folder; checks every one before moving any, and never overwrites."""
     files = a.get("files")
@@ -324,6 +337,7 @@ _SYNC = {
     "new_folder": _new_folder,
     "move_files": _move_files,
     "save_text": _save_text,
+    "open_url": _open_url,
     # no ref: into the app's own input (Calculator takes "23*47=" as keys)
     "type_text": lambda a: (_app(a["app"]).element(int(a["ref"])).type_text(a["text"], replace=a.get("replace") is True)
                             if "ref" in a else _app(a["app"]).type_text(a["text"]),
@@ -334,7 +348,7 @@ _SYNC = {
     "paste": _paste,
 }
 _ASYNC = {"feed_open": _feed_open, "feed_wait": _feed_wait, "feed_close": _feed_close}
-_ACTIONS = ("open_app", "open_folder", "new_folder", "move_files", "save_text", "click", "type_text", "press_key", "scroll", "click_point", "paste")
+_ACTIONS = ("open_app", "open_folder", "new_folder", "move_files", "save_text", "open_url", "click", "type_text", "press_key", "scroll", "click_point", "paste")
 
 
 async def handle(request):
