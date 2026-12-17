@@ -82,7 +82,7 @@ CLICK = {"say": "open the mail", "actions": [{"op": "click", "app": "com.apple.m
 
 def test_done_in_two_steps():
     out, w, _, _ = run([CLICK, {"done": "ok"}], answer=lambda k: "yes" if k == "plan" else "session")
-    assert out["status"] == "done" and out["result"] == "ok" and out["steps"] == 2
+    assert out["status"] == "done" and out["result"] == "ok" and out["steps"] == 3  # the last one checks the done
     i = w.calls.index("click")
     assert w.calls[i:i + 3] == ["click", "feed_wait", "read"]
 
@@ -194,7 +194,7 @@ def test_no_feed_is_skipped():
                 raise WorkerError("no_feed", "feed_open first")
             return await super().call(op, **args)
     out, w, _, _ = run([CLICK, {"done": "ok"}], worker=NoFeed(), approval="auto")
-    assert out["status"] == "done" and w.calls[-2:] == ["feed_wait", "read"]
+    assert out["status"] == "done" and w.calls[-3:] == ["feed_wait", "read", "read"]  # the last read checks done
 
 
 def test_open_app_resolves_name_and_checks():
@@ -489,8 +489,8 @@ def test_app_tips_come_with_the_apps_first_screen():
     reply = {"actions": [{"op": "read", "app": "com.apple.finder"}]}
     _, _, bodies, _ = run([reply, reply, {"done": "ok"}], approval="auto", apps=["com.apple.finder"],
                           worker=FakeWorker(apps=FINDER))
-    assert "cmd+alt+v" in bodies[1]["messages"][-1]["content"]
-    assert "cmd+alt+v" not in bodies[2]["messages"][-1]["content"]
+    assert "move_files" in bodies[1]["messages"][-1]["content"]
+    assert "move_files" not in bodies[2]["messages"][-1]["content"]
 
 
 class FocusWorker(FakeWorker):
@@ -510,4 +510,83 @@ def test_every_action_is_followed_by_its_own_read():
     keys = {"actions": [{"op": "press_key", "app": "com.apple.mail", "key": "down"}] * 3}
     _, w, _, _ = run([keys, {"done": "ok"}], approval="auto")
     after = w.calls[w.calls.index("press_key"):]
-    assert after == ["press_key", "feed_wait", "read"] * 3
+    assert after == ["press_key", "feed_wait", "read"] * 3 + ["read"]  # the last read checks the done
+
+
+def test_done_is_checked_against_a_fresh_screen_once():
+    # The 30B said "moved the PDFs" when nothing had moved: before done counts, it sees the app as it is now.
+    key = {"actions": [{"op": "press_key", "app": "com.apple.mail", "key": "down"}]}
+    out, w, bodies, _ = run([key, {"done": "first"}, {"done": "checked"}], approval="auto")
+    assert out["status"] == "done" and out["result"] == "checked" and len(bodies) == 3
+    last = bodies[2]["messages"][-1]["content"]
+    assert "You said done" in last and "Value" not in last and "<screen" in last
+    assert w.calls[-1] == "read"
+    out, _, bodies, _ = run([{"done": "nothing to do"}], approval="auto")
+    assert out["result"] == "nothing to do" and len(bodies) == 1  # no app was used: nothing to check
+
+
+class FileRows(FakeWorker):
+    """A Finder-like list: file names are values; an action makes a rename field take focus."""
+    def __init__(self):
+        super().__init__()
+        self.acted = False
+
+    async def call(self, op, **args):
+        r = await super().call(op, **args)
+        self.acted |= op in ("press_key", "click")
+        if op == "read":
+            t = {"5": {"role": "text field", "name": "Value: invoice.pdf", "identifier": ""},
+                 "9": {"role": "text field", "name": "Value: untitled folder", "identifier": ""}}
+            r = {**r, "targets": t, "focus": "9" if self.acted else None}
+        return r
+
+
+def test_a_file_is_found_by_its_value_name():
+    reply = {"actions": [{"op": "click", "app": "com.apple.mail", "name": "invoice.pdf"}]}
+    _, w, _, _ = run([reply, {"done": "ok"}], approval="auto", worker=FileRows())
+    assert ("click", {"app": "com.apple.mail", "ref": "5"}) in w.args
+
+
+def test_typing_after_a_new_field_took_focus_goes_to_that_field():
+    # menu New Folder, then type_text with a ref chosen before the rename field existed: the name goes to the field.
+    reply = {"actions": [{"op": "press_key", "app": "com.apple.mail", "key": "cmd+shift+n"},
+                         {"op": "type_text", "app": "com.apple.mail", "ref": "5", "text": "Receipts"}]}
+    _, w, _, _ = run([reply, {"done": "ok"}], approval="auto", worker=FileRows())
+    assert ("type_text", {"app": "com.apple.mail", "ref": "9", "text": "Receipts"}) in w.args
+    first = {"actions": [{"op": "type_text", "app": "com.apple.mail", "ref": "5", "text": "x"}]}
+    _, w, _, _ = run([first, {"done": "ok"}], approval="auto", worker=FileRows())
+    assert ("type_text", {"app": "com.apple.mail", "ref": "5", "text": "x"}) in w.args  # nothing changed: as asked
+
+
+class SlowField(FileRows):
+    """Finder's name field takes focus a moment after New Folder: the first read after the action misses it."""
+    async def call(self, op, **args):
+        if op == "read" and self.acted:
+            self.reads_after = getattr(self, "reads_after", 0) + 1
+            r = await super().call(op, **args)
+            return {**r, "focus": "9" if self.reads_after > 1 else None}
+        return await super().call(op, **args)
+
+
+def test_typing_waits_for_a_field_that_takes_focus_late():
+    reply = {"actions": [{"op": "press_key", "app": "com.apple.mail", "key": "cmd+shift+n"},
+                         {"op": "type_text", "app": "com.apple.mail", "ref": "5", "text": "Receipts"}]}
+    _, w, _, _ = run([reply, {"done": "ok"}], approval="auto", worker=SlowField())
+    assert ("type_text", {"app": "com.apple.mail", "ref": "9", "text": "Receipts"}) in w.args
+
+
+def test_move_files_asks_per_task_and_not_in_auto():
+    move = {"actions": [{"op": "move_files", "files": ["~/Downloads/a.pdf"], "to": "~/Receipts"}]}
+    _, w, _, asked = run([move, {"done": "ok"}], apps=["com.apple.finder"], worker=FakeWorker(apps=FINDER),
+                         answer=lambda kind: "yes" if kind == "plan" else "no")
+    assert asked == ["plan", "action"] and "move_files" not in w.calls
+    _, w, bodies, asked = run([move, {"done": "ok"}], approval="auto", apps=["com.apple.finder"],
+                              worker=FakeWorker(apps=FINDER))
+    assert asked == [] and ("move_files", {"files": ["~/Downloads/a.pdf"], "to": "~/Receipts"}) in w.args
+    new = {"actions": [{"op": "new_folder", "parent": "~/demo", "name": "Receipts"}]}
+    _, w, _, asked = run([new, {"done": "ok"}], apps=["com.apple.finder"], worker=FakeWorker(apps=FINDER),
+                         answer=lambda kind: "yes" if kind == "plan" else "no")
+    assert asked == ["plan"] and ("new_folder", {"parent": "~/demo", "name": "Receipts"}) in w.args
+    bad = {"actions": [{"op": "move_files", "files": "a.pdf", "to": "~/R"}]}
+    _, w, bodies, _ = run([bad, {"done": "ok"}], approval="auto", apps=["com.apple.finder"], worker=FakeWorker(apps=FINDER))
+    assert "move_files" not in w.calls and "move_files: bad arguments" in bodies[1]["messages"][-1]["content"]

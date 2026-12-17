@@ -999,7 +999,7 @@ def test_listen_speech_during_a_task_goes_to_it(monkeypatch):
         listen_events(ws, "done")
     assert said["task"] == "said" and got[-1]["utterance"] == 1 and got[-1]["result"]["text"] == "Result: Replied to Dana."
     assert not [e for e in got if e["type"] == "final" and e["utterance"] == 2]  # it did not go to the queue
-    assert "The user said: the other Dana" in seen[-1]  # the task's next step heard it
+    assert any("The user said: the other Dana" in x for x in seen[1:])  # the task's next step heard it
 
 
 def test_listen_disconnect_stops_task(monkeypatch):

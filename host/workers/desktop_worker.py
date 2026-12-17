@@ -12,6 +12,7 @@ import difflib
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -238,6 +239,55 @@ def _open_folder(a):
     return {}
 
 
+def _home_path(raw):
+    """A path in the home folder ("~/x", "x" and absolute paths), never under Library or a hidden folder."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise Err("bad_args", "path")
+    raw, home = raw.strip(), Path.home().resolve()
+    p = home / raw[2:] if raw.startswith("~/") else home if raw == "~" else Path(raw)
+    p = (p if p.is_absolute() else home / p).resolve()
+    try:
+        parts = p.relative_to(home).parts
+    except ValueError:
+        raise Err("outside_home", "only paths in the home folder") from None
+    if parts and (parts[0] == "Library" or any(x.startswith(".") for x in parts)):
+        raise Err("off_limits", "not in Library or hidden folders")
+    return p
+
+
+def _new_folder(a):
+    name = a.get("name")
+    if not isinstance(name, str) or not name.strip() or "/" in name or name.strip().startswith("."):
+        raise Err("bad_args", "name")
+    parent = _home_path(a.get("parent"))
+    if not parent.is_dir():
+        raise Err("not_a_folder", "no folder at that path")
+    target = parent / name.strip()
+    if target.exists():
+        raise Err("exists", "that name is taken")
+    target.mkdir()
+    return {}
+
+
+def _move_files(a):
+    """Moves files (not folders) into a folder; checks every one before moving any, and never overwrites."""
+    files = a.get("files")
+    if not (isinstance(files, list) and 1 <= len(files) <= 50):
+        raise Err("bad_args", "files")
+    to = _home_path(a.get("to"))
+    if not to.is_dir():
+        raise Err("not_a_folder", "no folder at that path")
+    srcs = [_home_path(f) for f in files]
+    if any(not p.is_file() for p in srcs):
+        raise Err("not_found", "no file at " + next(str(p) for p in srcs if not p.is_file()))
+    names = [p.name for p in srcs]
+    if len(set(names)) < len(names) or any((to / n).exists() for n in names):
+        raise Err("exists", "a file of that name is already there")
+    for p in srcs:
+        shutil.move(str(p), str(to / p.name))
+    return {"moved": names}
+
+
 # Sync ops run in a thread (the SDK blocks); feed ops run on the loop.
 _SYNC = {
     "start": _start,
@@ -248,6 +298,8 @@ _SYNC = {
     "read": _read,
     "click": _click,
     "open_folder": _open_folder,
+    "new_folder": _new_folder,
+    "move_files": _move_files,
     "type_text": lambda a: (_app(a["app"]).element(int(a["ref"])).type_text(a["text"], replace=a.get("replace") is True),
                             {})[1],
     "press_key": lambda a: (_app(a["app"]).press_key(a["key"]), {})[1],
@@ -256,7 +308,7 @@ _SYNC = {
     "paste": _paste,
 }
 _ASYNC = {"feed_open": _feed_open, "feed_wait": _feed_wait, "feed_close": _feed_close}
-_ACTIONS = ("open_app", "open_folder", "click", "type_text", "press_key", "scroll", "click_point", "paste")
+_ACTIONS = ("open_app", "open_folder", "new_folder", "move_files", "click", "type_text", "press_key", "scroll", "click_point", "paste")
 
 
 async def handle(request):

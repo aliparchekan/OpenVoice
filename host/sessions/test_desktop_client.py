@@ -355,3 +355,27 @@ def test_read_reports_the_focused_text_input(desktop_worker, monkeypatch):
     monkeypatch.setattr(desktop_worker, "_bundle", lambda sel: sel)
     r = asyncio.run(desktop_worker.handle({"id": 1, "op": "read", "args": {"app": "a"}}))["result"]
     assert r["focus"] == "273"
+
+
+def test_new_folder_and_move_files_stay_in_home_and_never_overwrite(desktop_worker, monkeypatch, tmp_path):
+    monkeypatch.setattr(desktop_worker.Path, "home", lambda: tmp_path)
+    d = tmp_path / "demo" / "Downloads"
+    d.mkdir(parents=True)
+    for n in ("a.pdf", "b.pdf", "c.txt"):
+        (d / n).write_text(n)
+    call = lambda op, **a: asyncio.run(desktop_worker.handle({"id": 1, "op": op, "args": a}))
+    assert call("new_folder", parent="demo", name="Receipts")["ok"] and (tmp_path / "demo" / "Receipts").is_dir()
+    assert call("new_folder", parent="demo", name="Receipts")["error"]["code"] == "exists"
+    for bad in ("a/b", ".hidden", "", ".."):
+        assert call("new_folder", parent="demo", name=bad)["error"]["code"] == "bad_args"
+    r = call("move_files", files=["demo/Downloads/a.pdf", str(d / "b.pdf")], to="~/demo/Receipts")
+    assert r["result"] == {"moved": ["a.pdf", "b.pdf"]} and sorted(p.name for p in (tmp_path / "demo/Receipts").iterdir()) == ["a.pdf", "b.pdf"]
+    (d / "a.pdf").write_text("new")
+    assert call("move_files", files=["demo/Downloads/a.pdf"], to="demo/Receipts")["error"]["code"] == "exists"
+    assert (d / "a.pdf").exists()  # nothing moved: the target had that name
+    outside = tmp_path.parent / "elsewhere.txt"
+    outside.write_text("x")
+    for files, to in (([str(outside)], "demo/Receipts"), (["demo/Downloads/c.txt"], "/tmp"),
+                      (["demo/Downloads/c.txt"], "Library"), (["demo/Downloads/nope.pdf"], "demo/Receipts")):
+        assert not call("move_files", files=files, to=to)["ok"]
+    assert outside.exists() and (d / "c.txt").exists()

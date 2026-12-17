@@ -23,6 +23,7 @@ STOP_WORDS = frozenset({"stop", "cancel", "never mind", "nevermind", "停", "停
 _FILLERS = frozenset({"um", "uh", "umm", "uhm"})
 _SOFTENERS = frozenset({"it", "that", "please", "now", "okay", "ok", "no"})  # "No, stop" during a question is a stop
 FEED_WAIT_MS = 1500
+FOCUS_WAIT_S = 0.4
 MAX_ACTIONS = 6  # one reply per model round; a Calculator sum is six clicks
 
 SYSTEM = """You operate apps on the user's Mac to do one task. Reply with one JSON object and nothing else, either
@@ -32,6 +33,8 @@ Actions; a ref is a number from your latest read of that app:
 {"op": "list_apps"}
 {"op": "open_app", "app": "bundle id or app name"}
 {"op": "open_folder", "path": "~/Downloads"} (opens a folder in a new Finder window: the way to go into any folder)
+{"op": "new_folder", "parent": "~/Documents", "name": "Receipts"} (makes a folder)
+{"op": "move_files", "files": ["~/Downloads/a.pdf", "~/Downloads/b.pdf"], "to": "~/Documents/Receipts"} (moves files)
 {"op": "read", "app": "bundle id", "view": "tree" or "both" (adds a screenshot when the model takes images)}
 {"op": "menu", "app": "...", "path": ["File", "New Folder"]} (clicks a menu bar command; most commands are there)
 {"op": "click", "app": "...", "name": "Save"} (a control's exact name: use this when the name is shown) or
@@ -54,7 +57,8 @@ and say why."""
 EXAMPLE = '{"actions": [{"op": "open_app", "app": "com.apple.calculator"}], "say": "Opening Calculator"}'
 SYSTEM = SYSTEM.replace("EXAMPLE", EXAMPLE)
 
-_ARGS = {"list_apps": (), "open_app": ("app",), "open_folder": ("path",), "menu": ("app",), "read": ("app",), "click": ("app", "ref"),
+_ARGS = {"list_apps": (), "open_app": ("app",), "open_folder": ("path",), "menu": ("app",),
+         "new_folder": ("parent", "name"), "move_files": ("to",), "read": ("app",), "click": ("app", "ref"),
          "click_point": ("app", "x", "y"), "type_text": ("app", "ref", "text"), "press_key": ("app", "key"),
          "scroll": ("app", "direction"), "paste": ("app", "ref", "text")}
 _REFUSED = {"The agent never touches password fields.": "password field", "This app is off limits to the agent.": "app off limits"}
@@ -65,10 +69,9 @@ _CONTEXT_FULL = re.compile(r"context.length|max_model_len|maximum context|contex
 _BUNDLE = re.compile(BUNDLE_ID)
 FINDER = "com.apple.finder"
 # Told with an app's first screen: models follow what sits next to the screen better than the system prompt.
-APP_TIPS = {FINDER: "Finder tips: to go into a folder, use open_folder with its full path, never a click (a click "
-                    "on a row only selects it; the sidebar opens other folders). New folder: menu File > New Folder, then type_text the name with no ref and press "
-                    "return. Move a file: click its name, press cmd+c, open_folder the folder it goes to, press "
-                    "cmd+alt+v (one file at a time).",
+APP_TIPS = {FINDER: "Finder tips: open_folder shows a folder (a click on a row only selects it). Make a folder with "
+                    "new_folder and move files with move_files (full paths, all files in one action), then open_folder "
+                    "the folder to check.",
             "com.apple.calculator": "Calculator tips: enter a number one digit at a time (23 is a click on 2, then "
                                     "on 3), then the operation, then Equals. The answer is the Edit field's value."}
 _SCREEN_BLOCK = re.compile(r"<screen from=[^>]*>.*?\n</screen>", re.S)
@@ -124,6 +127,12 @@ def _args(op, a):
     return args if ok else None
 
 
+def _plain(name):
+    """A control's name as a person says it: a file row's "Value: a.pdf" is "a.pdf"."""
+    name = name.strip()
+    return name.removeprefix("Value: ").strip().strip('"').strip().lower()
+
+
 def _screens(blocks):
     """The screen blocks of one user message within CUA_OBSERVATION_CHARS in all: the newest first, older ones only
     while they fit whole."""
@@ -152,7 +161,8 @@ class DesktopTask:
         self._stop, self._heard, self._notes, self._screens, self._image = asyncio.Event(), [], [f"Task: {task}"], [], None
         self._seen, self._sent, self._names, self._display, self._deadline = {}, set(), {}, {}, 0.0
         self._changed = False  # the screen changed since the model chose this reply's refs
-        self._shown, self._last, self._repeats = {}, None, 0  # targets the model saw; its last reply; repeats of it
+        self._shown, self._last, self._repeats, self._shown_focus = {}, None, 0, {}
+        self._last_app, self._checked = None, False  # the app last acted on; whether a done was checked  # targets the model saw; its last reply; repeats of it
 
     def stop(self) -> None:
         self._stop.set()
@@ -188,6 +198,7 @@ class DesktopTask:
             self.steps += 1
             self.messages.append(self._user_message())
             self._shown = {app: r["targets"] for app, r in self._seen.items()}
+            self._shown_focus = {app: r.get("focus") for app, r in self._seen.items()}
             raw = await self._model()
             self.messages.append({"role": "assistant", "content": raw})
             reply, wrong = _parse(raw)
@@ -195,7 +206,15 @@ class DesktopTask:
                 self._notes.append(f"Your reply was not valid: {wrong}.")
                 continue
             if "done" in reply:
-                return reply["done"]
+                if self._checked or self._last_app is None:
+                    return reply["done"]
+                # A model's done was often what it meant to do, not what happened: one look at the app as it is now.
+                self._checked = True
+                await self._read(self._last_app)
+                self._observe(self._last_app, full=True)
+                self._notes.append("You said done. Here is the app now: if it shows the task is done, reply done again "
+                                   "with what it shows; if not, keep going.")
+                continue
             # temperature 0: a reply that didn't work comes back the same until the context is full
             same = json.dumps(reply["actions"], sort_keys=True)
             self._repeats = self._repeats + 1 if same == self._last else 0
@@ -215,8 +234,9 @@ class DesktopTask:
                     raise _End("refused", "The user declined the plan.")
             self._changed = False
             for a in reply["actions"]:
+                a = await self._to_new_focus(a)
                 # A name is looked up in the newest read; a ref holds while it names the control the model saw.
-                if self._changed and (a["op"] == "click_point" or "ref" in a and not self._holds(a)):
+                if self._changed and (a["op"] == "click_point" or "ref" in a and not a.get("fresh") and not self._holds(a)):
                     note = "skipped: the screen changed; read again"  # refs belong to the read the model saw
                 else:
                     try:
@@ -349,6 +369,8 @@ class DesktopTask:
             await self._read(FINDER)
             self._observe(FINDER, full=True)  # a new window: the model needs all of it
             return "ok"
+        if op in ("new_folder", "move_files"):
+            return await self._files(op, a, args)
         if op == "paste" and self.opts.input != "foreground":
             return "refused: paste needs Foreground input"
         app = await self._resolve(args.pop("app"))
@@ -392,9 +414,34 @@ class DesktopTask:
         except WorkerError as e:
             if e.code != "no_feed":
                 raise
+        self._last_app = app
         diff = (await self._read(app))["diff"]  # read first: `changed or read()` would skip it
         self._changed = changed or bool(diff)
         self._observe(app)
+        return "ok"
+
+    async def _files(self, op, a, args):
+        """Makes a folder or moves files (the worker keeps them in the home folder, never overwriting), as Finder."""
+        files = a.get("files")
+        if op == "move_files":
+            if not (isinstance(files, list) and 1 <= len(files) <= 50 and all(isinstance(f, str) and f.strip()
+                                                                             for f in files)):
+                return "bad arguments"
+            args["files"] = files
+        if refused := await self._allowed("open_app", Target(FINDER), ""):
+            return refused
+        names = ", ".join(f.rstrip("/").rsplit("/", 1)[-1] for f in files or [])
+        label = f"move {names} to {args['to']}" if op == "move_files" else f"new folder {args['name']}"
+        # Finder would move them without a question, but one action here moves many files: Ask modes ask.
+        if op == "move_files" and self.opts.approval != "auto" and await self._ask(
+                "action", f"Move {names} to {args['to']}?", ["yes", "no"]) != "yes":
+            return "refused: the user said no"
+        await self.emit("step", {"n": self.steps, "app": FINDER, "action": op, "text": label[:120]})
+        await self._call(op, **args)
+        self._changed, self._last_app = True, FINDER
+        if FINDER in self._seen:  # what an open Finder window shows now
+            await self._read(FINDER)
+            self._observe(FINDER)
         return "ok"
 
     async def _menu(self, a):
@@ -419,6 +466,20 @@ class DesktopTask:
             return refused
         return await self._run("click", app, target, {"ref": ref}, label="menu " + " > ".join(path))
 
+    async def _to_new_focus(self, a):
+        """type_text with a ref, after an earlier action of this reply moved the focus to a text field (New Folder's
+        name field): the model chose its ref before that field was there, so the text goes to the new focus."""
+        app = self._names.get(a.get("app"), a.get("app"))
+        if a.get("op") == "type_text" and "ref" in a and self._changed and app in self._seen \
+                and not self._seen[app].get("focus"):
+            await asyncio.sleep(FOCUS_WAIT_S)  # a name field takes focus a moment after the action that made it
+            await self._read(app)
+        focus = self._seen.get(app, {}).get("focus")
+        if a.get("op") == "type_text" and "ref" in a and self._changed and focus and str(a["ref"]) != focus \
+                and focus != self._shown_focus.get(app):
+            return {**a, "ref": focus, "fresh": True}
+        return a
+
     def _holds(self, a):
         """Whether the action's ref still names, in the newest read, the control the model saw under it."""
         app, ref = self._names.get(a.get("app"), a.get("app")), str(a.get("ref"))
@@ -428,8 +489,8 @@ class DesktopTask:
     @staticmethod
     def _by_name(seen, name):
         """The ref of the one control whose name is `name` (any case), a button first; None when none or several."""
-        want = name.strip().lower()
-        hits = [r for r, t in seen["targets"].items() if t.get("name", "").strip().lower() == want]
+        want = _plain(name)
+        hits = [r for r, t in seen["targets"].items() if _plain(t.get("name", "")) == want]
         if len(hits) > 1:
             hits = [r for r in hits if seen["targets"][r].get("role", "").lower() in ("button", "axbutton")] or hits
         return hits[0] if len(hits) == 1 else None
