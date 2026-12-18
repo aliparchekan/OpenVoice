@@ -2558,13 +2558,17 @@ def test_an_app_name_spoken_as_two_words_is_marked_for_the_mac(monkeypatch):
     users = []
 
     def serve(req):
-        users.append(json.loads(req.read())["messages"][-1]["content"])
+        body = json.loads(req.read())
+        if body.get("stream") and body["messages"][-1]["role"] == "user":  # not the task's steps or the answer round
+            users.append(body["messages"][-1]["content"])
         return sse_chat("ok")
     computer = {"enabled": True, "approval": "auto", "apps": ["com.apple.TextEdit"]}
     with mac_host(httpx.MockTransport(serve), monkeypatch, MacWorker()) as c:
         c.post("/v1/respond", json={"text": "Open Text Edit and write a shopping list", "computer": computer})
         c.post("/v1/respond", json={"text": "edit the text of my shopping list", "computer": computer})
+        c.post("/v1/respond", json={"text": "open text editor and write a shopping list", "computer": computer})
     assert "call do_on_mac" in users[0] and "call do_on_mac" not in users[1]
+    assert "call do_on_mac" in users[2]  # a near miss from speech still finds the closest allowed app
 
 
 def test_a_request_naming_an_allowed_app_runs_a_task_even_if_the_model_only_claims_it(monkeypatch):

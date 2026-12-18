@@ -1,5 +1,6 @@
 import asyncio
 import collections
+import difflib
 import re
 import hmac
 import io
@@ -533,7 +534,10 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
         w = re.findall(r"[a-z]+", raw.lower())
         # and up to three adjacent words joined: speech gives "Text Edit" for com.apple.TextEdit
         words = {"".join(w[i:i + n]) for n in (1, 2, 3) for i in range(len(w))}
-        return any(b.rsplit(".", 1)[-1].lower() in words for b in {*opts.computer.apps, *app.state.session_apps})
+        names = [b.rsplit(".", 1)[-1].lower() for b in {*opts.computer.apps, *app.state.session_apps}]
+        # the closest allowed app, so a near miss from speech ("calculater", "text editor") still counts; 0.85 keeps
+        # "main" from matching "mail", and words under 4 letters only match exactly
+        return any(g in names or len(g) >= 4 and difflib.get_close_matches(g, names, n=1, cutoff=0.85) for g in words)
 
     async def respond(raw, opts, emit=None, speakers=False, notes=()):
         """The answer to the spoken request (or the rewrite of the selected text), calling the built-in tools and MCP
