@@ -42,6 +42,8 @@ below take paths and need no Finder window)
 {"op": "move_files", "files": ["~/Downloads/..."], "to": "~/Documents/..."} (moves files, only when the task asks to)
 {"op": "save_text", "path": "~/Documents/Notes.txt", "text": "..."} (saves a new text file and shows it in TextEdit,
 only when the task asks for a file)
+{"op": "new_document", "text": "..."} (a new TextEdit document with the text in it, not saved: to write or start a
+document when the task asks for no file)
 {"op": "open_url", "app": "com.apple.Safari", "url": "https://..."} (opens a web page in a browser; also mailto: (a
 draft in Mail, never sent), maps:, music:, spotify: and zoommtg: links, without "app")
 {"op": "list_shortcuts"} then {"op": "run_shortcut", "name": "exact name", "input": "optional text"} (the user's shortcuts)
@@ -81,7 +83,7 @@ EXAMPLE = '{"actions": [{"op": "open_app", "app": "com.apple.calculator"}], "say
 SYSTEM = SYSTEM.replace("EXAMPLE", EXAMPLE)
 
 _ARGS = {"list_apps": (), "open_app": ("app",), "open_folder": ("path",), "menu": ("app",),
-         "new_folder": ("parent", "name"), "move_files": ("to",), "save_text": ("path", "text"), "open_url": ("url",), "list_shortcuts": (), "run_shortcut": ("name",),
+         "new_folder": ("parent", "name"), "move_files": ("to",), "save_text": ("path", "text"), "new_document": ("text",), "open_url": ("url",), "list_shortcuts": (), "run_shortcut": ("name",),
          "find_files": ("query",), "open_file": ("path",), "rename_file": ("path", "name"), "copy_file": ("path", "name"),
          "trash_files": (), "read_file": ("path",), "list_files": ("path",), "zip_files": ("name",), "mail_draft": (), "quit_app": ("app",),
          "hide_app": ("app",), "copy_text": ("text",), "read": ("app",), "click": ("app", "ref"),
@@ -104,8 +106,9 @@ APP_TIPS = {FINDER: "Finder tips: open_folder shows a folder (a click on a row o
                                     "Edit field's value."}
 TEXTEDIT = "com.apple.TextEdit"
 # The Save sheet took background clicks badly (input_unavailable): 17 steps and no file.
-APP_TIPS[TEXTEDIT] = ("TextEdit tips: to write a document and save it, send one save_text with the full path (ending "
-                      ".txt) and all the text; it saves the file and opens it in TextEdit. Never use the Save dialog.")
+APP_TIPS[TEXTEDIT] = ("TextEdit tips: to start a new document and write in it, send one new_document with all the "
+                      "text. Only when the task asks to save a file, send one save_text with the full path (ending "
+                      ".txt) and all the text instead. Never use the Save dialog.")
 SAFARI = "com.apple.Safari"
 SHORTCUTS = "com.apple.shortcuts"
 # The app each non-web link opens in: the app is what the user approves, so the model doesn't choose it.
@@ -498,10 +501,11 @@ class DesktopTask:
             return "ok"
         if op in ("new_folder", "move_files"):
             return await self._files(op, a, args)
-        if op == "save_text":
+        if op in ("save_text", "new_document"):
             if refused := await self._allowed("open_app", Target(TEXTEDIT), ""):
                 return refused
-            await self.emit("step", {"n": self.steps, "app": TEXTEDIT, "action": op, "text": f"save {args['path']}"[:120]})
+            what = f"save {args['path']}" if op == "save_text" else "new document: " + args["text"]
+            await self.emit("step", {"n": self.steps, "app": TEXTEDIT, "action": op, "text": what[:120]})
             before = await self._titles(TEXTEDIT)
             await self._call(op, **args)
             self._changed, self._last_app = True, TEXTEDIT

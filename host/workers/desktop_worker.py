@@ -293,6 +293,21 @@ def _save_text(a):
     return {}
 
 
+# A new untitled document with the text in it: nothing is saved, the user decides. Text goes in as argv.
+_NEW_DOCUMENT = """on run argv
+  tell application "TextEdit" to make new document with properties {text:(item 1 of argv)}
+end run"""
+
+
+def _new_document(a):
+    """Opens a new untitled TextEdit document holding `text` (typing it by clicks took the 8B 5+ steps or failed)."""
+    text = a.get("text")
+    if not isinstance(text, str) or len(text) > 100_000:
+        raise Err("bad_args", "text")
+    _tool(["osascript", "-e", _NEW_DOCUMENT, text], timeout=30)
+    return {}
+
+
 # Links open_url takes: web pages, and links that open a Mail draft (never sent), Maps, Music, Spotify or a Zoom
 # meeting. Not shortcuts:// (run_shortcut asks first) or Settings links (Settings is off limits).
 LINK_SCHEMES = ("http", "https", "mailto", "maps", "music", "spotify", "zoommtg")
@@ -540,6 +555,7 @@ _SYNC = {
     "new_folder": _new_folder,
     "move_files": _move_files,
     "save_text": _save_text,
+    "new_document": _new_document,
     "open_url": _open_url,
     "list_shortcuts": lambda a: {"names": [n for n in _shortcuts("list", timeout=20).splitlines() if n][:200]},
     "run_shortcut": _run_shortcut,
@@ -565,7 +581,7 @@ _SYNC = {
     "paste": _paste,
 }
 _ASYNC = {"feed_open": _feed_open, "feed_wait": _feed_wait, "feed_close": _feed_close}
-_ACTIONS = ("open_app", "open_folder", "new_folder", "move_files", "save_text", "open_url", "run_shortcut", "open_file", "rename_file", "copy_file", "trash_files", "zip_files",
+_ACTIONS = ("open_app", "open_folder", "new_folder", "move_files", "save_text", "new_document", "open_url", "run_shortcut", "open_file", "rename_file", "copy_file", "trash_files", "zip_files",
             "mail_draft", "quit_app", "hide_app", "click", "type_text", "press_key", "scroll", "click_point", "paste")
 
 

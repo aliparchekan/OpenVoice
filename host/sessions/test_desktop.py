@@ -697,6 +697,16 @@ def test_a_text_document_is_saved_with_save_text():
     assert asked == ["plan", "app"] and "save_text" not in w.calls and out["status"] == "refused"  # TextEdit: no
 
 
+def test_a_new_document_is_written_with_new_document_not_saved_as_a_file():
+    write = {"actions": [{"op": "new_document", "text": "Milk, eggs, bread"}]}
+    _, w, bodies, _ = run([write, {"done": "ok"}], task="open TextEdit, start a new document and write a shopping list",
+                          approval="auto", apps=["com.apple.TextEdit"], worker=FakeWorker())
+    assert ("new_document", {"text": "Milk, eggs, bread"}) in w.args
+    assert "new_document" in bodies[0]["messages"][-1]["content"]  # the TextEdit tip names it
+    out, w, _, asked = run([write, {"done": "ok"}], worker=FakeWorker(), answer=lambda k: "yes" if k == "plan" else "no")
+    assert asked == ["plan", "app"] and "new_document" not in w.calls and out["status"] == "refused"  # TextEdit: no
+
+
 SAFARI_APP = [{"id": 3, "name": "Safari", "bundle_id": "com.apple.Safari", "running": True}]
 
 

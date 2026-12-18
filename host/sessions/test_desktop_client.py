@@ -572,6 +572,16 @@ def test_a_mail_draft_gets_its_attachments_and_is_never_sent(desktop_worker, mon
     assert len(runs) == 1
 
 
+def test_a_new_document_opens_in_textedit_with_the_text_and_saves_nothing(desktop_worker, monkeypatch, tmp_path):
+    runs, call = _faked(desktop_worker, monkeypatch, tmp_path)
+    assert call("new_document", text="Shopping list\nMilk")["ok"]
+    cmd = runs[-1][0]
+    assert cmd[:2] == ["osascript", "-e"] and "TextEdit" in cmd[2] and "save" not in cmd[2]
+    assert cmd[3:] == ["Shopping list\nMilk"]  # argv, not the script
+    assert call("new_document", text=5)["error"]["code"] == "bad_args" and len(runs) == 1
+    assert not any(tmp_path.rglob("*.txt"))
+
+
 def test_apps_are_quit_or_hidden_and_text_copied(desktop_worker, monkeypatch, tmp_path):
     runs, call = _faked(desktop_worker, monkeypatch, tmp_path)
     assert call("quit_app", app="com.apple.Music")["ok"] and call("hide_app", app="com.apple.Music")["ok"]
