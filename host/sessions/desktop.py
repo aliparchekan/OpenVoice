@@ -509,6 +509,9 @@ class DesktopTask:
             before = await self._titles(TEXTEDIT)
             await self._call(op, **args)
             self._changed, self._last_app = True, TEXTEDIT
+            if op == "new_document":  # the worker made it; after a cold start the 8B clicked at the Open panel 9 times
+                return ("ok: a new TextEdit document holds the text, not saved; that finishes it. TextEdit may also "
+                        "show its Open panel: leave it.")
             return await self._opened(TEXTEDIT, before)
         if op == "open_url":
             scheme = args["url"].split(":", 1)[0].lower()

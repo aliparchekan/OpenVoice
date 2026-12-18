@@ -703,6 +703,9 @@ def test_a_new_document_is_written_with_new_document_not_saved_as_a_file():
                           approval="auto", apps=["com.apple.TextEdit"], worker=FakeWorker())
     assert ("new_document", {"text": "Milk, eggs, bread"}) in w.args
     assert "new_document" in bodies[0]["messages"][-1]["content"]  # the TextEdit tip names it
+    # after a cold start TextEdit also shows its Open panel: the 8B clicked at it 9 times instead of finishing
+    told = bodies[1]["messages"][-1]["content"]
+    assert "not saved" in told and "Open panel" in told
     out, w, _, asked = run([write, {"done": "ok"}], worker=FakeWorker(), answer=lambda k: "yes" if k == "plan" else "no")
     assert asked == ["plan", "app"] and "new_document" not in w.calls and out["status"] == "refused"  # TextEdit: no
 
