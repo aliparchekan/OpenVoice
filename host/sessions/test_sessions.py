@@ -2567,6 +2567,29 @@ def test_an_app_name_spoken_as_two_words_is_marked_for_the_mac(monkeypatch):
     assert "call do_on_mac" in users[0] and "call do_on_mac" not in users[1]
 
 
+def test_a_request_naming_an_allowed_app_runs_a_task_even_if_the_model_only_claims_it(monkeypatch):
+    # With three earlier Mac answers in the history the 8B ignored the hint and wrote "I have opened Text Edit, ..."
+    # in 0.5 s, and no task ran. The task now runs anyway, and the made-up claim is never shown.
+    def serve(req):
+        body = json.loads(req.read())
+        if not body.get("stream"):
+            n = sum(m["role"] == "assistant" for m in body["messages"])
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(MAC_STEPS[min(n, 1)])}}]})
+        msgs = body["messages"]
+        return sse_chat("I have opened Text Edit and written the list." if msgs[-1]["role"] == "user"
+                        else "Result: " + msgs[-1]["content"])
+    worker = MacWorker()
+    computer = {"enabled": True, "approval": "auto", "apps": ["com.apple.TextEdit"]}
+    with mac_host(httpx.MockTransport(serve), monkeypatch, worker) as c:
+        ev = events(c.post("/v1/respond?stream=1", json={"text": "Open Text Edit and write a shopping list",
+                                                          "computer": computer}))
+        plain = c.post("/v1/respond", json={"text": "what is a shopping list", "computer": computer}).json()
+    shown = "".join(d["text"] for e, d in ev if e == "delta")
+    assert "click" in worker.calls and "I have opened" not in shown
+    assert ev[-1][1]["text"].startswith("Result:")
+    assert plain["text"] == "I have opened Text Edit and written the list."  # no app named: the answer stands
+
+
 def test_a_follow_up_to_a_mac_task_is_marked_for_the_mac(monkeypatch):
     # After "YouTube is open in Safari.", "Good. Can you search for cat videos?" was answered "Searching for cat
     # videos on YouTube." and nothing ran: no app was named. A follow-up to a Mac task's answer now says to use the Mac.

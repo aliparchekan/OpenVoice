@@ -556,9 +556,12 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                                           mac="do_on_mac" in offered, speakers=speakers, notes=shown,
                                           unmatched=carried and not notes and searches_notes(opts)), []
         mac_task = raw  # the user's words: the model's rewrite turned "summarise the report" into "open the report"
+        # with Mac answers in the history the 8B still wrote "I have opened Text Edit, ..." past the hint, so a request
+        # naming an allowed app runs a task whatever the model says first, and that first text is not shown
+        named = "do_on_mac" in offered and isinstance(messages[-1]["content"], str) and names_allowed_app(raw, opts)
         if "do_on_mac" in offered and isinstance(messages[-1]["content"], str):
             last = opts.history[-1].content if opts.history and opts.history[-1].role == "assistant" else None
-            if names_allowed_app(raw, opts):
+            if named:
                 # the system rule alone lost to a history whose earlier Calculator answer read as plain text
                 messages[-1]["content"] += "\n(This names an app on the Mac: call do_on_mac.)"
             elif last is not None and last in app.state.mac_answers:
@@ -586,7 +589,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                             # shortcut: drops Markdown bold the model still emits sometimes; a "*" split across pieces can slip through.
                             text += delta["content"].replace("**", "")
                             visible = prompts.untag(text) if speakers else text
-                            if visible.strip() and len(visible) > shown:  # hold back leading whitespace a tool call might follow
+                            if visible.strip() and len(visible) > shown and not (named and turn == 0):  # hold back leading whitespace a tool call might follow
                                 await emit("delta", dict(text=visible[shown:]))
                                 shown = len(visible)
                         for part in delta.get("tool_calls") or []:
@@ -602,6 +605,8 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                     text, {t["function"]["name"]: t["function"]["parameters"] for t in specs})
                 if written:
                     pending, text = {0: dict(id="call-from-text", name=written[0], arguments=json.dumps(written[1]))}, ""
+                if named and turn == 0 and not pending:
+                    pending, text = {0: dict(id="call-for-app", name="do_on_mac", arguments="{}")}, ""
                 if not pending:
                     answer = prompts.tidy(prompts.untag(text) if speakers else text) or None  # the deltas were a preview
                     if private and answer:
