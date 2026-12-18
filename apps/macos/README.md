@@ -246,9 +246,9 @@ On first launch OpenVoice opens a walkthrough in seven steps: Welcome (and
 the app's language), Permissions, AI Setup (download the speech and text
 models, with their progress and Ready once loaded), Shortcuts (the four
 hotkeys, each changed in place), a box to dictate into once, Personalize (a
-few settings), and Ready. It opens by itself only until it is finished:
-**Done**, **Skip** or closing the window ends it. Quitting OpenVoice doesn't:
-the walkthrough opens again at the next launch. While it is open,
+few settings), and Ready. It opens by itself at each launch, and when
+OpenVoice is opened again while it runs, until **Done** or **Don't Show
+Again**. Closing the window or quitting doesn't end it. While it is open,
 it takes the focus back from OpenVoice's Settings window, and the menu can't
 open Settings or the permissions check. The Agent and Translate windows stay
 hidden, and their hotkeys and menu items off, until the dictation step.

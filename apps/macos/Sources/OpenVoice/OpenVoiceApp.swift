@@ -44,13 +44,14 @@ struct OpenVoiceApp: App {
     }
 }
 
-/// Knows when the app is quitting, before its windows close.
+/// Opening the app again while it runs (Finder, Spotlight, Launchpad) shows the
+/// walkthrough if it isn't finished: with no Dock icon, nothing else would show.
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    @MainActor private(set) static var isTerminating = false
+    static let reopened = Notification.Name("OpenVoiceReopened")
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        Self.isTerminating = true
-        return .terminateNow
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        NotificationCenter.default.post(name: Self.reopened, object: nil)
+        return true
     }
 }
 
@@ -63,30 +64,36 @@ private struct MenuBarIcon: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .task {
-                guard !AppSettings.shared.hasCompletedOnboarding else { return }
-                // openWindow can silently no-op if the other Window scenes
-                // haven't finished registering yet, a race this view's .task
-                // (run as soon as the menu bar icon itself appears) can lose
-                // on a fast relaunch, e.g. right after reopen(). Retry until
-                // the window actually shows up.
-                var onboardingWindow: NSWindow?
-                for _ in 0..<20 {
-                    openWindow(id: "onboarding")
-                    onboardingWindow = NSApp.windows.first(where: { $0.identifier?.rawValue == "onboarding" })
-                    if onboardingWindow != nil { break }
-                    try? await Task.sleep(for: .milliseconds(100))
-                }
-                NSApp.activate(ignoringOtherApps: true)
-                // Existing in NSApp.windows isn't the same as being on screen:
-                // for this accessory-policy (no Dock icon) app, activate()
-                // doesn't take effect synchronously, and makeKeyAndOrderFront
-                // silently no-ops while the app isn't active yet — the window
-                // is created but never actually composited, invisible with no
-                // error. orderFrontRegardless() is the AppKit call documented
-                // to show a window regardless of the app's active state.
-                onboardingWindow?.orderFrontRegardless()
-                onboardingWindow?.makeKey()
+            .task { await showWalkthrough() }
+            .onReceive(NotificationCenter.default.publisher(for: AppDelegate.reopened)) { _ in
+                Task { await showWalkthrough() }
             }
+    }
+
+    /// Opens the walkthrough in front, until it is finished.
+    private func showWalkthrough() async {
+        guard !AppSettings.shared.hasCompletedOnboarding else { return }
+        // openWindow can silently no-op if the other Window scenes
+        // haven't finished registering yet, a race this view's .task
+        // (run as soon as the menu bar icon itself appears) can lose
+        // on a fast relaunch, e.g. right after reopen(). Retry until
+        // the window actually shows up.
+        var onboardingWindow: NSWindow?
+        for _ in 0..<20 {
+            openWindow(id: "onboarding")
+            onboardingWindow = NSApp.windows.first(where: { $0.identifier?.rawValue == "onboarding" })
+            if onboardingWindow != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        // Existing in NSApp.windows isn't the same as being on screen:
+        // for this accessory-policy (no Dock icon) app, activate()
+        // doesn't take effect synchronously, and makeKeyAndOrderFront
+        // silently no-ops while the app isn't active yet — the window
+        // is created but never actually composited, invisible with no
+        // error. orderFrontRegardless() is the AppKit call documented
+        // to show a window regardless of the app's active state.
+        onboardingWindow?.orderFrontRegardless()
+        onboardingWindow?.makeKey()
     }
 }
