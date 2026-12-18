@@ -1,17 +1,8 @@
+import AppKit
 import Testing
 @testable import OpenVoice
 
 @Suite struct OnboardingTests {
-    @Test func closingTheWindowEndsOnboarding() {
-        #expect(OnboardingRules.closingCompletesOnboarding(isTerminating: false))
-    }
-
-    /// #247: after Reopen OpenVoice, or macOS's "Quit & Reopen", the
-    /// walkthrough never came back.
-    @Test func quittingDoesntEndOnboarding() {
-        #expect(!OnboardingRules.closingCompletesOnboarding(isTerminating: true))
-    }
-
     @Test func aFreshInstallStartsAtWelcome() {
         #expect(OnboardingRules.firstStage(inputMonitoringRequested: false, completed: false) == .welcome)
     }
@@ -37,6 +28,44 @@ import Testing
                 #expect(!OnboardingRules.blocks(window, during: stage))
             }
         }
+    }
+
+    /// #292: closing the window or quitting leaves it to open again.
+    @Test func onlyDoneAndDontShowAgainFinishTheWalkthrough() {
+        #expect(OnboardingRules.finishes(.done))
+        #expect(OnboardingRules.finishes(.dontShowAgain))
+        #expect(!OnboardingRules.finishes(.closed))
+        #expect(!OnboardingRules.finishes(.quit))
+    }
+
+    @Test func anUnfinishedWalkthroughOpensAtLaunchAndOnReopen() {
+        for request in [OnboardingRules.Request.launch, .reopen, .menu] {
+            #expect(OnboardingRules.opening(request, completed: false, recording: false) == .now)
+        }
+    }
+
+    @Test func aFinishedWalkthroughOpensOnlyFromTheMenu() {
+        #expect(OnboardingRules.opening(.launch, completed: true, recording: false) == .no)
+        #expect(OnboardingRules.opening(.reopen, completed: true, recording: false) == .no)
+        #expect(OnboardingRules.opening(.menu, completed: true, recording: false) == .now)
+    }
+
+    /// Its first stages hide the Agent window and its stop button (#300 review).
+    @Test func itWaitsForARecordingToEnd() {
+        for request in [OnboardingRules.Request.launch, .reopen, .menu] {
+            #expect(OnboardingRules.opening(request, completed: false, recording: true) == .afterRecording)
+        }
+        #expect(OnboardingRules.opening(.menu, completed: true, recording: true) == .afterRecording)
+        #expect(OnboardingRules.opening(.reopen, completed: true, recording: true) == .no)
+    }
+
+    @MainActor @Test func openingTheAppAgainAsksForTheWalkthrough() async {
+        var posted = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: AppDelegate.reopened, object: nil, queue: nil) { _ in posted += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        #expect(AppDelegate().applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: false))
+        #expect(posted == 1)
     }
 
     @Test func nothingIsBlockedOnceTheWalkthroughIsClosed() {

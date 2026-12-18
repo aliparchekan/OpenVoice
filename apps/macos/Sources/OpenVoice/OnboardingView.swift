@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Shown automatically on first launch only (see OpenVoiceApp's MenuBarIcon):
-/// once it's been finished or skipped once, it doesn't open itself again.
+/// Opens by itself until it's finished with Done or Don't Show Again, and from
+/// the menu's Getting Started… at any time (see OpenVoiceApp's MenuBarIcon).
 /// Settings → Permissions and the menu's missing-permission warning instead
 /// open PermissionsCheckView, a separate, non-walkthrough window — see there.
 /// Seven stages: Welcome, Permissions, AI Setup, Shortcuts, a live Demo, a
@@ -18,10 +18,10 @@ import SwiftUI
 /// Translate float above normal windows, so they are hidden too. System
 /// Settings, opened from the Permissions step, is a different app: its
 /// windows becoming key never reaches this process, so it isn't fought for
-/// the front. Skip (on any stage) ends onboarding
+/// the front. Don't Show Again (on any stage) ends onboarding
 /// immediately, same as Done on the last one.
 ///
-/// Chrome (the dividers, step dots, Back/Skip/primary) is shared in one
+/// Chrome (the dividers, step dots, Back/Don't Show Again/primary) is shared in one
 /// place here; each stage below is content only.
 enum OnboardingStage: Int, CaseIterable {
     case welcome, permissions, aiSetup, shortcuts, demo, personalize, ready
@@ -29,17 +29,34 @@ enum OnboardingStage: Int, CaseIterable {
 
 /// What the onboarding window does, apart from the view so it can be tested.
 enum OnboardingRules {
-    /// Closing the window ends onboarding, unless it closes because the app
-    /// is quitting: Reopen OpenVoice, or macOS's own "Quit & Reopen" after
-    /// granting Input Monitoring. Then it isn't done yet.
-    static func closingCompletesOnboarding(isTerminating: Bool) -> Bool { !isTerminating }
-
     /// Resume at Permissions instead of restarting from Welcome if the user
     /// already started granting permissions but hasn't finished onboarding
     /// yet, most commonly right after reopen() relaunches the app to pick up
     /// a newly granted Input Monitoring.
     static func firstStage(inputMonitoringRequested: Bool, completed: Bool) -> OnboardingStage {
         inputMonitoringRequested && !completed ? .permissions : .welcome
+    }
+
+    /// How the walkthrough ends. Only Done and Don't Show Again finish it;
+    /// closing the window or quitting leaves it to open again.
+    enum Ending { case done, dontShowAgain, closed, quit }
+
+    static func finishes(_ ending: Ending) -> Bool {
+        ending == .done || ending == .dontShowAgain
+    }
+
+    /// What asks for the walkthrough: launch, opening the app again while it
+    /// runs, or the menu's Getting Started….
+    enum Request { case launch, reopen, menu }
+
+    enum Opening: Equatable { case no, afterRecording, now }
+
+    /// By itself only until it's finished; from the menu at any time. Never
+    /// over a recording or an answer: its first stages hide the Agent and
+    /// Translate windows, and with them the stop and Allow buttons.
+    static func opening(_ request: Request, completed: Bool, recording: Bool) -> Opening {
+        guard request == .menu || !completed else { return .no }
+        return recording ? .afterRecording : .now
     }
 
     /// OpenVoice's other windows.
@@ -84,7 +101,7 @@ struct OnboardingView: View {
             Divider()
             StepFooter(
                 back: backAction,
-                skip: finish,
+                skip: { finish(.dontShowAgain) },
                 primaryTitle: primaryTitle,
                 primary: primary,
                 current: stage.rawValue,
@@ -99,16 +116,9 @@ struct OnboardingView: View {
         // other state change happened to force it.
         .id(settings.appLanguage)
         .frame(width: 680, height: 520)
-        // Closing the window counts as Continue: it doesn't open again at
-        // every launch. The menu warns about a missing permission instead.
-        // Not when the app quits with the window open: onboarding isn't done,
-        // and the window opens again at the next launch.
-        .onDisappear {
-            if OnboardingRules.closingCompletesOnboarding(isTerminating: AppDelegate.isTerminating) {
-                settings.hasCompletedOnboarding = true
-            }
-            KnownWindows.shared.walkthrough = nil
-        }
+        // Closing the window doesn't finish onboarding (OnboardingRules.finishes):
+        // it opens again at the next launch, or when the app is opened again.
+        .onDisappear { ended(.closed) }
         .background(WindowAccessor { hostWindow = $0 })
         .onChange(of: settings.appLanguage) {
             hostWindow?.title = tr("OpenVoice — Getting Started", "OpenVoice — 新手指南")
@@ -185,13 +195,17 @@ struct OnboardingView: View {
     }
 
     private func primary() {
-        if let next = OnboardingStage(rawValue: stage.rawValue + 1) { stage = next } else { finish() }
+        if let next = OnboardingStage(rawValue: stage.rawValue + 1) { stage = next } else { finish(.done) }
     }
 
-    private func finish() {
-        settings.hasCompletedOnboarding = true
-        KnownWindows.shared.walkthrough = nil
+    private func finish(_ ending: OnboardingRules.Ending) {
+        ended(ending)
         dismissWindow(id: "onboarding")
+    }
+
+    private func ended(_ ending: OnboardingRules.Ending) {
+        if OnboardingRules.finishes(ending) { settings.hasCompletedOnboarding = true }
+        KnownWindows.shared.walkthrough = nil
     }
 }
 
@@ -234,7 +248,7 @@ struct PermissionsCheckView: View {
     }
 }
 
-/// The footer every stage shares: Back on the left, Skip and a primary pill on
+/// The footer every stage shares: Back and Don't Show Again on the left, a primary pill on
 /// the right. The step dots are a layer of their own, centered in the window,
 /// so they stay put when the primary title's width changes.
 private struct StepFooter: View {
@@ -247,20 +261,21 @@ private struct StepFooter: View {
 
     var body: some View {
         HStack {
-            Button(tr("Back", "返回"), action: back ?? {})
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .opacity(back == nil ? 0 : 1)
-                .disabled(back == nil)
-            Spacer()
+            // On the left, clear of the centered step dots, which would cover its long title.
             HStack(spacing: 16) {
-                Button(tr("Skip", "跳过"), action: skip)
+                Button(tr("Back", "返回"), action: back ?? {})
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
-                Button(primaryTitle, action: primary)
-                    .buttonStyle(PillButtonStyle())
-                    .keyboardShortcut(.defaultAction)
+                    .opacity(back == nil ? 0 : 1)
+                    .disabled(back == nil)
+                Button(tr("Don't Show Again", "不再显示"), action: skip)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
             }
+            Spacer()
+            Button(primaryTitle, action: primary)
+                .buttonStyle(PillButtonStyle())
+                .keyboardShortcut(.defaultAction)
         }
         .overlay { StepDots(current: current, total: total) }
     }

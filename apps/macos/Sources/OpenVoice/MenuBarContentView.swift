@@ -97,6 +97,9 @@ struct MenuBarContentView: View {
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 .disabled(blocked(.settings))
+                MenuRow(title: tr("Getting Started…", "新手指南…")) {
+                    NotificationCenter.default.post(name: AppDelegate.gettingStarted, object: nil)
+                }
                 MenuRow(title: tr("About OpenVoice", "关于 OpenVoice")) {
                     // CFBundleVersion is the same number as the short version's "N"
                     // (both come from the commit count), so the panel's usual "(N)"
