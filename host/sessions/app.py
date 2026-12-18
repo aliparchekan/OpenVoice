@@ -51,7 +51,7 @@ DO_ON_MAC = {"type": "function", "function": {
     "description": "Do a task in the apps on the user's Mac: open apps, click, type, for example reply to an email or "
                    "make a folder. Use it whenever the user names an app or asks for something done in one, even "
                    "when you could answer yourself. Give only the newest request, in the user's words; never repeat "
-                   "an earlier task. Returns what was done.",
+                   "an earlier task. Returns what was done: tell the user only what it says, never content it does not give.",
     "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}}}
 
 
@@ -553,6 +553,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
         messages, calls = prompts.respond(raw, opts, actions=bool(actions) or "do_on_mac" in offered,
                                           mac="do_on_mac" in offered, speakers=speakers, notes=shown,
                                           unmatched=carried and not notes and searches_notes(opts)), []
+        mac_task = raw  # the user's words: the model's rewrite turned "summarise the report" into "open the report"
         if "do_on_mac" in offered and isinstance(messages[-1]["content"], str):
             last = opts.history[-1].content if opts.history and opts.history[-1].role == "assistant" else None
             if names_allowed_app(raw, opts):
@@ -561,6 +562,9 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
             elif last is not None and last in app.state.mac_answers:
                 # after "YouTube is open in Safari.", "search for cat videos" was answered "Searching..." with no task
                 messages[-1]["content"] += "\n(The last request was done on the Mac: if this one asks for more there, call do_on_mac.)"
+                earlier = next((t.content for t in reversed(opts.history) if t.role == "user"), None)
+                if earlier:  # so "now zip it" still says what "it" is
+                    mac_task = f"{raw}\n(The request before this one, done on the Mac: {earlier})"
         try:
             for turn in range(3):  # at most two tool rounds, then a final answer without tools
                 text, shown, pending, last, finish = "", 0, {}, turn == 2, None
@@ -633,7 +637,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                         continue
                     await emit("tool", dict(name=c["name"], arguments=args))
                     t = time.monotonic()
-                    result = await (do_on_mac(args.get("task"), opts, emit, can_ask) if c["name"] == "do_on_mac"
+                    result = await (do_on_mac(mac_task, opts, emit, can_ask) if c["name"] == "do_on_mac"
                                     else mcp_tools.call(c["name"], args) if c["name"] in mcp_tools
                                     else tools.run(app.state.web, c["name"], args))
                     calls.append(dict(name=c["name"], arguments=args, ms=round((time.monotonic()-t)*1000),

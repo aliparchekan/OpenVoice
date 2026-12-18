@@ -2569,3 +2569,20 @@ def test_a_follow_up_to_a_mac_task_is_marked_for_the_mac(monkeypatch):
             c.post("/v1/respond", json={"text": "search for cat videos", "computer": computer, "history": [
                 {"role": "user", "content": "earlier"}, {"role": "assistant", "content": last}]})
     assert answer and [("done on the Mac" in u) for u in users] == [False, True, False]
+
+
+def test_mac_task_gets_the_users_words_not_the_models_rewrite(monkeypatch):
+    # "Summarise the quarterly report in Downloads" reached computer use as "open ... and show the quarterly report":
+    # it opened the file, and the chat model then made up a summary.
+    seen = []
+    with mac_host(mac_backend(steps_seen=seen), monkeypatch, MacWorker()) as c:
+        first = c.post("/v1/respond", json={"text": "Summarise the report in Downloads",
+                                            "computer": {"enabled": True, "approval": "auto"}}).json()["text"]
+        last = c.post("/v1/respond", json={"text": "now zip it", "computer": {"enabled": True, "approval": "auto"},
+                                           "history": [{"role": "user", "content": "Summarise the report in Downloads"},
+                                                       {"role": "assistant", "content": first}]})
+    assert "Summarise the report in Downloads" in seen[0] and "reply to Dana" not in seen[0]
+    # a follow-up keeps the request before it, so "it" still means the report
+    second = [s for s in seen if s.startswith("Task:")][-1]
+    assert "now zip it" in second and "Summarise the report in Downloads" in second
+    assert last.status_code == 200

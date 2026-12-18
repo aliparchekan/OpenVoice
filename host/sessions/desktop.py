@@ -40,7 +40,8 @@ Actions; a ref is a number from your latest read of that app:
 below take paths and need no Finder window)
 {"op": "new_folder", "parent": "~/Documents", "name": "..."} (makes a folder, only when the task asks for one)
 {"op": "move_files", "files": ["~/Downloads/..."], "to": "~/Documents/..."} (moves files, only when the task asks to)
-{"op": "save_text", "path": "~/Documents/Notes.txt", "text": "..."} (saves a new text file and shows it in TextEdit)
+{"op": "save_text", "path": "~/Documents/Notes.txt", "text": "..."} (saves a new text file and shows it in TextEdit,
+only when the task asks for a file)
 {"op": "open_url", "app": "com.apple.Safari", "url": "https://..."} (opens a web page in a browser; also mailto: (a
 draft in Mail, never sent), maps:, music:, spotify: and zoommtg: links, without "app")
 {"op": "list_shortcuts"} then {"op": "run_shortcut", "name": "exact name", "input": "optional text"} (the user's shortcuts)
@@ -48,8 +49,9 @@ draft in Mail, never sent), maps:, music:, spotify: and zoommtg: links, without 
 (shows a file in its app, only when the task asks to open it; to read, clean or summarise a file, use read_file)
 {"op": "rename_file", "path": "~/...", "name": "new name.pdf"} and {"op": "copy_file", "path": "~/...", "name": "..."}
 (same folder, never over another file)
-{"op": "read_file", "path": "~/..."} (the text of a .txt, .md, .docx, .rtf, .html or .pdf file; to clean or change a
-document, read_file it, then save_text the new text under a new name)
+{"op": "read_file", "path": "~/..."} (the text of a .txt, .md, .docx, .rtf, .html or .pdf file; to summarise it or
+answer about it, read_file it and give the answer in "done", up to five sentences; to clean or change a document,
+read_file it, then save_text the new text under a new name)
 {"op": "zip_files", "files": ["~/..."], "name": "..."} (a new .zip next to the first file)
 {"op": "trash_files", "files": ["~/..."]} (moves files to the Trash, only when the task asks to)
 {"op": "mail_draft", "to": "address", "subject": "...", "body": "...", "attachments": ["~/..."]} (a Mail draft with
