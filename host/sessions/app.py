@@ -1,5 +1,6 @@
 import asyncio
 import collections
+import contextlib
 import re
 import hmac
 import io
@@ -188,11 +189,35 @@ def spoken_by(text, speaker, tag="Speaker"):
     return f"[{tag} {speaker.get('name') or speaker['id']}] {text}" if speaker else text
 
 
+def _mac_answers_file():
+    return Path(os.getenv("OPENVOICE_DATA_DIR", "~/.openvoice")).expanduser() / "mac-answers.json"
+
+
+def load_mac_answers():
+    try:
+        answers = json.loads(_mac_answers_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [a for a in answers if isinstance(a, str) and re.fullmatch(r"[0-9a-f]{64}", a)] if isinstance(answers, list) else []
+
+
+def save_mac_answers(answers):
+    """Only the answers' hashes (notes.noted_key), never their text: an answer can quote the user's files."""
+    f = _mac_answers_file()
+    try:
+        f.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        f.write_text(json.dumps(list(answers)), encoding="utf-8")
+        os.chmod(f, 0o600)
+    except OSError:
+        pass  # only follow-ups lose their marking
+
+
 def as_mac_calls(history, answers):
-    """History messages with each answer a Mac task gave (`answers`) preceded by its do_on_mac call and result."""
+    """History messages with each answer a Mac task gave (`answers`: their hashes) preceded by its do_on_mac call
+    and result."""
     out = []
     for i, t in enumerate(history):
-        if t["role"] == "assistant" and t["content"] in answers and out and out[-1]["role"] == "user":
+        if t["role"] == "assistant" and notes_module.noted_key(t["content"]) in answers and out and out[-1]["role"] == "user":
             cid = f"mac-{i}"
             out += [{"role": "assistant", "content": "", "tool_calls": [{"id": cid, "type": "function", "function": {
                         "name": "do_on_mac", "arguments": json.dumps({"task": out[-1]["content"]})}}]},
@@ -376,7 +401,12 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
             # One worker and one "This session" approval set for the host's lifetime: approvals last until OpenVoice quits.
             app.state.desktop = (desktop or DesktopWorker(cua_python, action_timeout=ACTION_SECONDS)) if cua_on else None
             app.state.session_apps = set()
-            app.state.mac_answers = collections.deque(maxlen=50)  # answers a do_on_mac task gave, for follow-ups
+            # answers a do_on_mac task gave, for follow-ups; kept on disk so a restart doesn't turn them back into
+            # plain sentences, which the 8B copied ("I have opened Text Edit, ..." with no task)
+            if not cua_on:
+                with contextlib.suppress(OSError):  # an unusable data folder must not stop the host
+                    _mac_answers_file().unlink(missing_ok=True)
+            app.state.mac_answers = collections.deque(load_mac_answers() if cua_on else [], maxlen=50)
             app.state.desktop_input = None  # the input the engine was last started with; None: start it before use
             if mcp is None and os.getenv("OPENVOICE_MCP"):
                 await mcp_tools.start(os.environ["OPENVOICE_MCP"], stack)
@@ -577,8 +607,9 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
             last = opts.history[-1].content if opts.history and opts.history[-1].role == "assistant" else None
             if names_allowed_app(raw, opts):
                 # the system rule alone lost to a history whose earlier Calculator answer read as plain text
-                messages[-1]["content"] += "\n(This names an app on the Mac: call do_on_mac.)"
-            elif last is not None and last in app.state.mac_answers:
+                # "if it asks": a plain "call do_on_mac" ran a task for "Is Calculator better than a spreadsheet?"
+                messages[-1]["content"] += "\n(This names an app on the Mac: if it asks for something to be done there, call do_on_mac.)"
+            elif last is not None and notes_module.noted_key(last) in app.state.mac_answers:
                 # after "YouTube is open in Safari.", "search for cat videos" was answered "Searching..." with no task
                 messages[-1]["content"] += "\n(The last request was done on the Mac: if this one asks for more there, call do_on_mac.)"
                 earlier = next((t.content for t in reversed(opts.history) if t.role == "user"), None)
@@ -624,7 +655,8 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                     if private and answer:
                         index.remember(answer)  # so a follow-up that matches no note still keeps it on the device
                     if answer and any(c["name"] == "do_on_mac" for c in calls):
-                        app.state.mac_answers.append(answer)
+                        app.state.mac_answers.append(notes_module.noted_key(answer))
+                        save_mac_answers(app.state.mac_answers)
                     return answer, calls
                 messages.append({"role": "assistant", "content": text, "tool_calls": [
                     {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}

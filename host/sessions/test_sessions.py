@@ -1,5 +1,7 @@
 import asyncio
 import json
+import os
+from pathlib import Path
 import re
 import sys
 import threading
@@ -2550,6 +2552,8 @@ def test_a_request_naming_an_allowed_app_is_marked_for_the_mac(monkeypatch):
         c.post("/v1/respond", json={"text": "use Calculator to work out 12 times 12", "history": history, "computer": computer})
         c.post("/v1/respond", json={"text": "what is 12 times 12", "history": history, "computer": computer})
     assert "call do_on_mac" in users[0] and "call do_on_mac" not in users[1]
+    # only if it asks for something done: "Is Calculator better than a spreadsheet?" ran a task on a plain "call do_on_mac"
+    assert "if it asks for something to be done there" in users[0]
 
 
 def test_an_app_name_spoken_as_two_words_is_marked_for_the_mac(monkeypatch):
@@ -2587,6 +2591,9 @@ def test_earlier_mac_answers_reach_the_model_as_tool_calls(monkeypatch):
     computer = {"enabled": True, "approval": "auto"}
     with mac_host(httpx.MockTransport(serve), monkeypatch, MacWorker()) as c:
         done = c.post("/v1/respond", json={"text": "reply to Dana", "computer": computer}).json()["text"]
+    kept = Path(os.environ["OPENVOICE_DATA_DIR"]) / "mac-answers.json"
+    assert done not in kept.read_text() and kept.stat().st_mode & 0o777 == 0o600  # a hash, never the answer
+    with mac_host(httpx.MockTransport(serve), monkeypatch, MacWorker()) as c:  # restarted: it still remembers
         c.post("/v1/respond", json={"text": "thanks", "computer": computer, "history": [
             {"role": "user", "content": "reply to Dana"}, {"role": "assistant", "content": done},
             {"role": "user", "content": "how are you"}, {"role": "assistant", "content": "Fine, thanks."}]})

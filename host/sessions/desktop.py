@@ -42,8 +42,8 @@ below take paths and need no Finder window)
 {"op": "move_files", "files": ["~/Downloads/..."], "to": "~/Documents/..."} (moves files, only when the task asks to)
 {"op": "save_text", "path": "~/Documents/Notes.txt", "text": "..."} (saves a new text file and shows it in TextEdit,
 only when the task asks for a file)
-{"op": "new_document", "text": "..."} (a new TextEdit document with the text in it, not saved: to write or start a
-document when the task asks for no file)
+{"op": "new_document", "text": "..."} (a new TextEdit document with the text in it, not saved: only when the task
+asks to write or start a document and asks for no file; a question is answered in "done", never in a document)
 {"op": "open_url", "app": "com.apple.Safari", "url": "https://..."} (opens a web page in a browser; also mailto: (a
 draft in Mail, never sent), maps:, music:, spotify: and zoommtg: links, without "app")
 {"op": "list_shortcuts"} then {"op": "run_shortcut", "name": "exact name", "input": "optional text"} (the user's shortcuts)
