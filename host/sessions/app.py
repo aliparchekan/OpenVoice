@@ -530,7 +530,9 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
 
     def names_allowed_app(raw, opts):
         """Whether the request names an app computer use may use ("calculator" for com.apple.calculator)."""
-        words = set(re.findall(r"[a-z]+", raw.lower()))
+        w = re.findall(r"[a-z]+", raw.lower())
+        # and up to three adjacent words joined: speech gives "Text Edit" for com.apple.TextEdit
+        words = {"".join(w[i:i + n]) for n in (1, 2, 3) for i in range(len(w))}
         return any(b.rsplit(".", 1)[-1].lower() in words for b in {*opts.computer.apps, *app.state.session_apps})
 
     async def respond(raw, opts, emit=None, speakers=False, notes=()):

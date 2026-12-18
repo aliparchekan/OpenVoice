@@ -2552,6 +2552,21 @@ def test_a_request_naming_an_allowed_app_is_marked_for_the_mac(monkeypatch):
     assert "call do_on_mac" in users[0] and "call do_on_mac" not in users[1]
 
 
+def test_an_app_name_spoken_as_two_words_is_marked_for_the_mac(monkeypatch):
+    # "Open Text Edit, ..." missed com.apple.TextEdit, and with earlier Mac answers in the history the 8B wrote a fake
+    # "Text Edit has a new document ..." instead of calling do_on_mac.
+    users = []
+
+    def serve(req):
+        users.append(json.loads(req.read())["messages"][-1]["content"])
+        return sse_chat("ok")
+    computer = {"enabled": True, "approval": "auto", "apps": ["com.apple.TextEdit"]}
+    with mac_host(httpx.MockTransport(serve), monkeypatch, MacWorker()) as c:
+        c.post("/v1/respond", json={"text": "Open Text Edit and write a shopping list", "computer": computer})
+        c.post("/v1/respond", json={"text": "edit the text of my shopping list", "computer": computer})
+    assert "call do_on_mac" in users[0] and "call do_on_mac" not in users[1]
+
+
 def test_a_follow_up_to_a_mac_task_is_marked_for_the_mac(monkeypatch):
     # After "YouTube is open in Safari.", "Good. Can you search for cat videos?" was answered "Searching for cat
     # videos on YouTube." and nothing ran: no app was named. A follow-up to a Mac task's answer now says to use the Mac.
