@@ -2558,40 +2558,43 @@ def test_an_app_name_spoken_as_two_words_is_marked_for_the_mac(monkeypatch):
     users = []
 
     def serve(req):
-        body = json.loads(req.read())
-        if body.get("stream") and body["messages"][-1]["role"] == "user":  # not the task's steps or the answer round
-            users.append(body["messages"][-1]["content"])
+        users.append(json.loads(req.read())["messages"][-1]["content"])
         return sse_chat("ok")
     computer = {"enabled": True, "approval": "auto", "apps": ["com.apple.TextEdit"]}
     with mac_host(httpx.MockTransport(serve), monkeypatch, MacWorker()) as c:
         c.post("/v1/respond", json={"text": "Open Text Edit and write a shopping list", "computer": computer})
         c.post("/v1/respond", json={"text": "edit the text of my shopping list", "computer": computer})
-        c.post("/v1/respond", json={"text": "open text editor and write a shopping list", "computer": computer})
     assert "call do_on_mac" in users[0] and "call do_on_mac" not in users[1]
-    assert "call do_on_mac" in users[2]  # a near miss from speech still finds the closest allowed app
 
 
-def test_a_request_naming_an_allowed_app_runs_a_task_even_if_the_model_only_claims_it(monkeypatch):
-    # With three earlier Mac answers in the history the 8B ignored the hint and wrote "I have opened Text Edit, ..."
-    # in 0.5 s, and no task ran. The task now runs anyway, and the made-up claim is never shown.
+def test_earlier_mac_answers_reach_the_model_as_tool_calls(monkeypatch):
+    # Shown as plain sentences, three earlier Mac answers were copied: the 8B wrote "I have opened Text Edit, ..." and
+    # ran no task. Shown as the do_on_mac call and its result, it called do_on_mac again (and still chatted normally).
+    prompts_seen = []
+
     def serve(req):
         body = json.loads(req.read())
         if not body.get("stream"):
             n = sum(m["role"] == "assistant" for m in body["messages"])
             return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(MAC_STEPS[min(n, 1)])}}]})
         msgs = body["messages"]
-        return sse_chat("I have opened Text Edit and written the list." if msgs[-1]["role"] == "user"
-                        else "Result: " + msgs[-1]["content"])
-    worker = MacWorker()
-    computer = {"enabled": True, "approval": "auto", "apps": ["com.apple.TextEdit"]}
-    with mac_host(httpx.MockTransport(serve), monkeypatch, worker) as c:
-        ev = events(c.post("/v1/respond?stream=1", json={"text": "Open Text Edit and write a shopping list",
-                                                          "computer": computer}))
-        plain = c.post("/v1/respond", json={"text": "what is a shopping list", "computer": computer}).json()
-    shown = "".join(d["text"] for e, d in ev if e == "delta")
-    assert "click" in worker.calls and "I have opened" not in shown
-    assert ev[-1][1]["text"].startswith("Result:")
-    assert plain["text"] == "I have opened Text Edit and written the list."  # no app named: the answer stands
+        if msgs[-1]["role"] == "user":
+            prompts_seen.append(msgs)
+            if msgs[-1]["content"].startswith("reply"):
+                return sse_chat(tool_calls=[{"id": "c1", "function": {"name": "do_on_mac", "arguments": "{}"}}])
+            return sse_chat("Sure.")
+        return sse_chat("Dana has her reply.")
+    computer = {"enabled": True, "approval": "auto"}
+    with mac_host(httpx.MockTransport(serve), monkeypatch, MacWorker()) as c:
+        done = c.post("/v1/respond", json={"text": "reply to Dana", "computer": computer}).json()["text"]
+        c.post("/v1/respond", json={"text": "thanks", "computer": computer, "history": [
+            {"role": "user", "content": "reply to Dana"}, {"role": "assistant", "content": done},
+            {"role": "user", "content": "how are you"}, {"role": "assistant", "content": "Fine, thanks."}]})
+    later = prompts_seen[-1]
+    call = next(m for m in later if m.get("tool_calls"))
+    assert call["tool_calls"][0]["function"]["name"] == "do_on_mac" and "reply to Dana" in call["tool_calls"][0]["function"]["arguments"]
+    assert [m["content"] for m in later if m["role"] == "tool"] == [done]
+    assert sum(1 for m in later if m.get("tool_calls")) == 1  # "Fine, thanks." stays a plain answer
 
 
 def test_a_follow_up_to_a_mac_task_is_marked_for_the_mac(monkeypatch):

@@ -1,6 +1,5 @@
 import asyncio
 import collections
-import difflib
 import re
 import hmac
 import io
@@ -187,6 +186,19 @@ async def decode(source, seconds):
 def spoken_by(text, speaker, tag="Speaker"):
     """A turn as the model sees it in a labelled session: "[Speaker S1] I like pizza", and its reply "[To S1] ..."."""
     return f"[{tag} {speaker.get('name') or speaker['id']}] {text}" if speaker else text
+
+
+def as_mac_calls(history, answers):
+    """History messages with each answer a Mac task gave (`answers`) preceded by its do_on_mac call and result."""
+    out = []
+    for i, t in enumerate(history):
+        if t["role"] == "assistant" and t["content"] in answers and out and out[-1]["role"] == "user":
+            cid = f"mac-{i}"
+            out += [{"role": "assistant", "content": "", "tool_calls": [{"id": cid, "type": "function", "function": {
+                        "name": "do_on_mac", "arguments": json.dumps({"task": out[-1]["content"]})}}]},
+                    {"role": "tool", "tool_call_id": cid, "content": t["content"]}]
+        out.append(t)
+    return out
 
 
 def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None, desktop=None):
@@ -534,10 +546,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
         w = re.findall(r"[a-z]+", raw.lower())
         # and up to three adjacent words joined: speech gives "Text Edit" for com.apple.TextEdit
         words = {"".join(w[i:i + n]) for n in (1, 2, 3) for i in range(len(w))}
-        names = [b.rsplit(".", 1)[-1].lower() for b in {*opts.computer.apps, *app.state.session_apps}]
-        # the closest allowed app, so a near miss from speech ("calculater", "text editor") still counts; 0.85 keeps
-        # "main" from matching "mail", and words under 4 letters only match exactly
-        return any(g in names or len(g) >= 4 and difflib.get_close_matches(g, names, n=1, cutoff=0.85) for g in words)
+        return any(b.rsplit(".", 1)[-1].lower() in words for b in {*opts.computer.apps, *app.state.session_apps})
 
     async def respond(raw, opts, emit=None, speakers=False, notes=()):
         """The answer to the spoken request (or the rewrite of the selected text), calling the built-in tools and MCP
@@ -559,13 +568,14 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
         messages, calls = prompts.respond(raw, opts, actions=bool(actions) or "do_on_mac" in offered,
                                           mac="do_on_mac" in offered, speakers=speakers, notes=shown,
                                           unmatched=carried and not notes and searches_notes(opts)), []
+        if "do_on_mac" in offered:
+            # shown as plain sentences, earlier Mac answers were copied: the 8B wrote "I have opened Text Edit, ..." and
+            # ran no task; shown as the call and its result, it calls do_on_mac again
+            messages[1:-1] = as_mac_calls(messages[1:-1], app.state.mac_answers)
         mac_task = raw  # the user's words: the model's rewrite turned "summarise the report" into "open the report"
-        # with Mac answers in the history the 8B still wrote "I have opened Text Edit, ..." past the hint, so a request
-        # naming an allowed app runs a task whatever the model says first, and that first text is not shown
-        named = "do_on_mac" in offered and isinstance(messages[-1]["content"], str) and names_allowed_app(raw, opts)
         if "do_on_mac" in offered and isinstance(messages[-1]["content"], str):
             last = opts.history[-1].content if opts.history and opts.history[-1].role == "assistant" else None
-            if named:
+            if names_allowed_app(raw, opts):
                 # the system rule alone lost to a history whose earlier Calculator answer read as plain text
                 messages[-1]["content"] += "\n(This names an app on the Mac: call do_on_mac.)"
             elif last is not None and last in app.state.mac_answers:
@@ -593,7 +603,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                             # shortcut: drops Markdown bold the model still emits sometimes; a "*" split across pieces can slip through.
                             text += delta["content"].replace("**", "")
                             visible = prompts.untag(text) if speakers else text
-                            if visible.strip() and len(visible) > shown and not (named and turn == 0):  # hold back leading whitespace a tool call might follow
+                            if visible.strip() and len(visible) > shown:  # hold back leading whitespace a tool call might follow
                                 await emit("delta", dict(text=visible[shown:]))
                                 shown = len(visible)
                         for part in delta.get("tool_calls") or []:
@@ -609,8 +619,6 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None,
                     text, {t["function"]["name"]: t["function"]["parameters"] for t in specs})
                 if written:
                     pending, text = {0: dict(id="call-from-text", name=written[0], arguments=json.dumps(written[1]))}, ""
-                if named and turn == 0 and not pending:
-                    pending, text = {0: dict(id="call-for-app", name="do_on_mac", arguments="{}")}, ""
                 if not pending:
                     answer = prompts.tidy(prompts.untag(text) if speakers else text) or None  # the deltas were a preview
                     if private and answer:
