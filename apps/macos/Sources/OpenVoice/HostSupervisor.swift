@@ -77,18 +77,22 @@ final class HostSupervisor: ObservableObject {
     /// The model servers a session in `mode` needs. Transcribe needs only
     /// speech: if clean-up can't run, the host pastes the words as recognized.
     /// Translate and Agent need the text model too, or nothing is pasted.
-    /// A stage the user sent to another server (`elsewhere`) needs no model here.
-    nonisolated static func needed(for mode: DictationMode, fast: Bool, elsewhere: Set<Stage> = []) -> [Service] {
-        let speech: [Service] = elsewhere.contains(.asr) ? [] : [fast ? .asrFast : .asr]
+    /// A stage the user sent to another server (`elsewhere`) needs no model here. With only the fast
+    /// model running (`fastOnly`), it answers either speed.
+    nonisolated static func needed(for mode: DictationMode, fast: Bool, fastOnly: Bool = false,
+                                   elsewhere: Set<Stage> = []) -> [Service] {
+        let speech: [Service] = elsewhere.contains(.asr) ? [] : [fast || fastOnly ? .asrFast : .asr]
         let text = mode != .transcribe && !elsewhere.contains(mode == .translate ? .mt : .llm)
         return speech + (text ? [.llm] : [])
     }
 
     /// The first of `needed` that isn't ready in `states`, and why; nil when
     /// all are. A model the app doesn't run (`off`: no runtime inside, or one
-    /// already running, `external`) is the host's to report.
-    nonisolated static func wait(for needed: [Service], in states: [Service: State]) -> Wait? {
+    /// already running, `external`) is the host's to report. While the speed is
+    /// `switching`, the speech server may be stopped under a session.
+    nonisolated static func wait(for needed: [Service], in states: [Service: State], switching: Bool = false) -> Wait? {
         for service in needed {
+            if switching, service == .asr || service == .asrFast { return .loading(service) }
             switch states[service] {
             case .starting?: return .loading(service)
             case .notDownloaded?, .downloading?, .installing?: return .notDownloaded(service)
@@ -101,7 +105,9 @@ final class HostSupervisor: ObservableObject {
 
     /// Whether a session in `mode` must wait, and why.
     func wait(for mode: DictationMode, fast: Bool) -> Wait? {
-        Self.wait(for: Self.needed(for: mode, fast: fast, elsewhere: Set(StageEndpoints.shared.endpoints.keys)), in: states)
+        Self.wait(for: Self.needed(for: mode, fast: fast, fastOnly: Self.fastOnly(),
+                                   elsewhere: Set(StageEndpoints.shared.endpoints.keys)),
+                  in: states, switching: switchingSpeed)
     }
 
     /// Whether any model server is loading its model, for the menu bar.
@@ -144,12 +150,16 @@ final class HostSupervisor: ObservableObject {
     @Published private(set) var sessionRunning = false
     /// A Notes & tools change waits for the session to end.
     @Published private(set) var restartPending = false
+    /// A speed change (or the fast model's install) waits for the session to end: it stops a speech server.
+    private var speedPending = false
+    /// One speech server is stopping and the other starting: no session starts (`wait`).
+    private(set) var switchingSpeed = false
 
     func sessionStarted() { sessionRunning = true }
 
     func sessionEnded() {
         sessionRunning = false
-        if restartPending { applyNotesAndTools() }
+        if speedPending { applySpeed() } else if restartPending { applyNotesAndTools() }
     }
 
     private init() {
@@ -254,12 +264,14 @@ final class HostSupervisor: ObservableObject {
             if service == .asr {
                 let speech = SpeechModel.chosen
                 guard let snapshot = Self.snapshot(speech.repo) else { return .notDownloaded }
+                guard !Self.fastOnly() else { return .notNeeded }  // the fast model answers for both speeds
                 environment["PYTHONPATH"] = paths.joined(separator: ":")
                 return .run(arguments: Self.speechArguments(speech, snapshot: snapshot.path, host: host.path),
                             environment: environment)
             } else {
                 // A Cohere model is faster than the fast model already; the host is told there is none.
-                guard !SpeechModel.chosen.isCohere else { return .notNeeded }
+                // With Accurate chosen it doesn't run either: one speech model in memory, not two.
+                guard !SpeechModel.chosen.isCohere, SpeechSpeed.chosen == .fast else { return .notNeeded }
                 if SpeechRuntime.chosen == .mlx {
                     guard let snapshot = Self.snapshot(SpeechModel.qwen.repo) else { return .notDownloaded }
                     environment["PYTHONPATH"] = paths.joined(separator: ":")
@@ -269,7 +281,7 @@ final class HostSupervisor: ObservableObject {
                 guard FileManager.default.fileExists(atPath: Self.fastModel.appending(path: "model.safetensors").path)
                 else { return .notDownloaded }
                 model = Self.fastModel.path
-                extra = ["--served-model-name", "Qwen3-ASR-1.7B-4bit"]
+                extra = ["--served-model-name", Self.fastName]
             }
         case .llm:
             model = Self.textModel
@@ -286,6 +298,8 @@ final class HostSupervisor: ObservableObject {
     private func start(_ service: Service) async {
         guard processes[service] == nil else { return }
         states[service] = .starting
+        // Kept by the last quit for the other speed (or by a version that ran both): stopped, not adopted.
+        if service != .host, launch(service) == .notNeeded, let pid = kept.removeValue(forKey: service) { await Self.end(pid) }
         let found = await Self.probe(service)
         // Kept by the last quit but not answering: stopped, and started anew.
         if found != .ours, let pid = kept.removeValue(forKey: service) { await Self.end(pid) }
@@ -392,14 +406,34 @@ final class HostSupervisor: ObservableObject {
         var files = NotesAndTools.shared.hostFiles(
             python: host.appending(path: "python/bin/python3").path,
             pythonPath: host.appending(path: "site-packages").path + ":" + host.appending(path: "src").path)
-        files.environment.merge(Self.hostEnvironment(speech: .chosen, endpoints: StageEndpoints.shared.environment())) { $1 }
+        files.environment.merge(Self.hostEnvironment(speech: .chosen, fastOnly: Self.fastOnly(),
+                                                     endpoints: StageEndpoints.shared.environment())) { $1 }
         return files
     }
 
     /// The host's speech settings: the chosen local model's, unless the user
     /// sent speech to another server, whose settings win.
-    nonisolated static func hostEnvironment(speech: SpeechModel, endpoints: [String: String]) -> [String: String] {
-        speech.hostEnvironment.merging(endpoints) { $1 }
+    /// Only one speech server runs: with Accurate the host is told there is no fast one; with Fast both its speech
+    /// routes go to the fast one.
+    nonisolated static func hostEnvironment(speech: SpeechModel, fastOnly: Bool = false,
+                                            endpoints: [String: String]) -> [String: String] {
+        let speed: [String: String] = speech.isCohere ? [:]
+            : fastOnly ? ["OPENVOICE_ASR_URL": "http://127.0.0.1:\(Service.asrFast.port)", "OPENVOICE_ASR_MODEL": fastName]
+            : ["OPENVOICE_ASR_FAST_URL": "none"]
+        return speech.hostEnvironment.merging(speed) { $1 }.merging(endpoints) { $1 }
+    }
+
+    nonisolated static let fastName = "Qwen3-ASR-1.7B-4bit"
+
+    /// Whether the fast speech model runs instead of the accurate one: Fast chosen for Qwen3-ASR, and it can run
+    /// here (on MLX it's built as it loads; on vLLM once installed).
+    nonisolated static func fastOnly(speech: SpeechModel = .chosen, speed: SpeechSpeed = .chosen,
+                                     runtime: SpeechRuntime = .chosen, installed: Bool = fastInstalled) -> Bool {
+        speech == .qwen && speed == .fast && (runtime == .mlx || installed)
+    }
+
+    nonisolated static var fastInstalled: Bool {
+        FileManager.default.fileExists(atPath: fastModel.appending(path: "model.safetensors").path)
     }
 
     /// How the speech server on port 8100 runs `model`, from its downloaded files:
@@ -414,7 +448,7 @@ final class HostSupervisor: ObservableObject {
 
     /// The fast model on mlx-audio: Qwen3-ASR's own files, its decoder quantized to 4 bits on load.
     nonisolated static func fastSpeechArguments(snapshot: String, host: String) -> [String] {
-        ["-s", host + "/src/host/workers/mlx_asr.py", snapshot, "--name", "Qwen3-ASR-1.7B-4bit", "--bits", "4",
+        ["-s", host + "/src/host/workers/mlx_asr.py", snapshot, "--name", fastName, "--bits", "4",
          "--port", String(Service.asrFast.port)]
     }
 
@@ -425,10 +459,25 @@ final class HostSupervisor: ObservableObject {
         service == .asr && speech == .qwen && runtime == .mlx ? [.asr, .asrFast] : [service]
     }
 
-    /// Fast was chosen in the Model tab: its server starts if it isn't running or on its way.
-    func startFastModel() {
-        guard Self.needsStart(states[.asrFast], hasProcess: processes[.asrFast] != nil) else { return }
-        Task { await start(.asrFast) }
+    /// The speed was chosen in the Model tab, or the fast model was installed: the server for it starts and the
+    /// other stops, so one speech model is in memory, and the host restarts to use it. Waits for a running
+    /// session to end, and no session starts until the switch is done.
+    func applySpeed() {
+        guard !sessionRunning else { speedPending = true; return }
+        speedPending = false
+        switchingSpeed = true
+        Task {
+            defer { switchingSpeed = false }
+            for service in [Service.asr, .asrFast] {
+                let running = processes[service] != nil || adopted[service] != nil
+                if running, launch(service) == .notNeeded {
+                    await restart(service)  // stops it: nothing starts in its place
+                } else if !running, Self.needsStart(states[service], hasProcess: false) {
+                    await start(service)
+                }
+            }
+            applyNotesAndTools()
+        }
     }
 
     /// Whether a server should be started: the app runs none for it, and it isn't on its way or answering.
@@ -628,6 +677,8 @@ final class HostSupervisor: ObservableObject {
         }
         // Without the local text model, translation may follow the text model (StageEndpoints.environment).
         if model.service == .llm { applyEndpoints() }
+        // Without the fast model, the accurate one answers (`fastOnly`).
+        if servers.contains(.asrFast) { applySpeed() }
         await HostStatus.shared.refresh()
         return removed ? freed : 0
     }
@@ -673,11 +724,8 @@ final class HostSupervisor: ObservableObject {
             Task { @MainActor in
                 let supervisor = HostSupervisor.shared
                 supervisor.installer = nil
-                if done.terminationStatus == 0 {
-                    await supervisor.start(.asrFast)
-                } else {
-                    supervisor.states[.asrFast] = .failed(tr("Couldn't install it; see the log.", "安装失败，请查看日志。"))
-                }
+                supervisor.states[.asrFast] = Self.installEnded(done.terminationStatus)
+                if done.terminationStatus == 0 { supervisor.applySpeed() }
             }
         }
         do {
@@ -688,6 +736,11 @@ final class HostSupervisor: ObservableObject {
         }
         installer = process
         states[.asrFast] = .installing
+    }
+
+    /// The fast model's state once its install ends: `off` when it worked, so `applySpeed` starts it.
+    static func installEnded(_ status: Int32) -> State {
+        status == 0 ? .off : .failed(tr("Couldn't install it; see the log.", "安装失败，请查看日志。"))
     }
 
     /// The Hugging Face model behind a service the user downloads: the

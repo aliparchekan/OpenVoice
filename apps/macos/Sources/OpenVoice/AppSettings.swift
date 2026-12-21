@@ -21,6 +21,11 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 enum SpeechSpeed: String {
     case accurate
     case fast
+
+    /// The user's choice, readable off the main actor like SpeechModel.chosen.
+    nonisolated static var chosen: SpeechSpeed {
+        SpeechSpeed(rawValue: UserDefaults.standard.string(forKey: "speechSpeed") ?? "") ?? .accurate
+    }
 }
 
 /// What Summary pastes (`options.form`).
@@ -176,7 +181,7 @@ final class AppSettings: ObservableObject {
     @Published var speechSpeed: SpeechSpeed {
         didSet {
             UserDefaults.standard.set(speechSpeed.rawValue, forKey: Keys.speechSpeed)
-            if speechSpeed == .fast, oldValue != .fast { HostSupervisor.shared.startFastModel() }
+            if speechSpeed != oldValue { HostSupervisor.shared.applySpeed() }
         }
     }
 

@@ -193,7 +193,11 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
   MLX (the default: `host/workers/mlx_asr.py` on mlx-audio, ready about
   5 s after launch, its fast model quantized on load with nothing to
   install) or vLLM (20–35 s to start; its fast model is built once,
-  2.1 GB). Text and Translation: the
+  2.1 GB). Only the chosen speed's model runs, so Fast and Accurate never
+  both sit in memory: with Fast, the host sends Accurate requests and live
+  partials to it too; with Accurate, live partials come from it. Switching
+  stops one and starts the other, and the host restarts once no session
+  runs. Text and Translation: the
   built-in Qwen3 4B or a model Ollama or LM Studio serves on this Mac
   (`LocalServers.swift`). Every stage can also go to another server,
   after the user agrees to what it sends. Below: every downloaded model,
