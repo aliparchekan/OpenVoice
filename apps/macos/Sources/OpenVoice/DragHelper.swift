@@ -34,14 +34,46 @@ struct AppIconDragSource: NSViewRepresentable {
     }
 }
 
+/// How to add OpenVoice to a privacy list, by macOS version.
+@MainActor
+enum PermissionGuide {
+    enum List { case accessibility, inputMonitoring }
+
+    /// From macOS 27.3 the lists take no dropped app (#294), and adding OpenVoice to Accessibility asks which apps
+    /// it may control: "Choose Apps", or control of all apps (#287, support.apple.com/en-us/149699).
+    static func choosesApps(_ version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> Bool {
+        (version.majorVersion, version.minorVersion) >= (27, 3)
+    }
+
+    static func title(_ list: List) -> String {
+        list == .accessibility ? tr("Accessibility", "辅助功能") : tr("Input Monitoring", "输入监控")
+    }
+
+    static func steps(_ list: List, choosesApps: Bool = choosesApps()) -> String {
+        let title = title(list)
+        guard choosesApps else {
+            return tr("Drag OpenVoice into the \(title) list, then switch it on. macOS asks for your password and adds it a few seconds later.",
+                      "把 OpenVoice 拖进「\(title)」列表，然后打开开关。macOS 会要求输入密码，几秒后加入。")
+        }
+        let add = tr("Click + under the \(title) list, choose OpenVoice in Applications, and enter your password.",
+                     "点击「\(title)」列表下方的 +，在“应用程序”中选择 OpenVoice，然后输入密码。")
+        if list == .inputMonitoring {
+            return add + tr(" Then switch it on.", "然后打开开关。")
+        }
+        return add + tr(" When macOS asks what OpenVoice may control, click Choose Apps and add the apps you dictate into, each set to At Any Time, so OpenVoice can paste into them. Letting it control all apps works too, but gives it far more than dictation needs.",
+                        "macOS 询问 OpenVoice 可以控制哪些应用时，选择具体的应用，加入你要听写的应用，并设为随时允许，OpenVoice 才能把文字粘贴进去。允许它控制所有应用也可以，但权限远超听写所需。")
+    }
+}
+
 /// A small window that stays in front of System Settings while it shows a
-/// privacy list, with the icon to drag into it and an arrow pointing up at
-/// the list. Closes itself once the permission is granted.
+/// privacy list, with the steps to add OpenVoice to it: before macOS 27.3,
+/// the icon to drag into it and an arrow pointing up at the list. Closes
+/// itself once the permission is granted.
 @MainActor
 enum DragHelper {
     private static var panel: NSPanel?
 
-    static func show(_ title: String, granted: KeyPath<Permissions, Bool>) {
+    static func show(_ list: PermissionGuide.List, granted: KeyPath<Permissions, Bool>) {
         // `swift run` has no bundle to drag.
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         panel?.close()
@@ -51,7 +83,7 @@ enum DragHelper {
         panel.level = .floating
         panel.hidesOnDeactivate = false  // System Settings becomes the active app
         panel.isReleasedWhenClosed = false
-        let content = NSHostingView(rootView: DragHelperView(title: title, granted: granted) { [weak panel] in
+        let content = NSHostingView(rootView: DragHelperView(list: list, granted: granted) { [weak panel] in
             panel?.close()
         })
         panel.contentView = content
@@ -65,7 +97,7 @@ enum DragHelper {
 }
 
 private struct DragHelperView: View {
-    let title: String
+    let list: PermissionGuide.List
     let granted: KeyPath<Permissions, Bool>
     let close: () -> Void
     @ObservedObject private var permissions = Permissions.shared
@@ -73,15 +105,16 @@ private struct DragHelperView: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            AppIconDragSource().frame(width: 48, height: 48)
+            if !PermissionGuide.choosesApps() {
+                AppIconDragSource().frame(width: 48, height: 48)
+            }
             Image(systemName: "arrow.up")
                 .font(.title)
                 .foregroundStyle(.tint)
                 .offset(y: up ? -8 : 0)
                 .animation(.easeInOut(duration: 0.6).repeatForever(), value: up)
                 .onAppear { up = true }
-            Text(tr("Drag OpenVoice into the \(title) list, then switch it on. macOS asks for your password and adds it a few seconds later.",
-                    "把 OpenVoice 拖进「\(title)」列表，然后打开开关。macOS 会要求输入密码，几秒后加入。"))
+            Text(PermissionGuide.steps(list))
                 .frame(width: 260, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
         }

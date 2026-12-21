@@ -267,6 +267,11 @@ small window in front of System Settings or from beside the button. macOS
 asks for your password and adds OpenVoice a few seconds later; the small
 window closes once the permission is granted (for Input Monitoring, after
 reopening, so close it yourself).
+On macOS 27.3 and later the lists take no dragged app, so the icon isn't
+offered: the steps say to click **+** under the list and choose OpenVoice in
+Applications. Adding it to Accessibility then asks which apps OpenVoice may
+control; the steps suggest **Choose Apps** with the apps you dictate into, each
+set to At Any Time, rather than control of all apps.
 
 Permissions granted later, even after **Continue without granting**, work
 without a relaunch, except Input Monitoring: macOS applies it only once
