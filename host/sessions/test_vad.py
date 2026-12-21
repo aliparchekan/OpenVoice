@@ -53,6 +53,14 @@ def test_pieces_cut_a_recording_that_ends_mid_speech():
         assert b"".join(out) == pcm and len(out) == 2
 
 
+def test_pieces_keep_a_long_pause_split_between_them():
+    """The quiet is kept, so a long pause makes long pieces (Xiaopeng's example on #284)."""
+    pcm = talk((5, True), (120, False), (5, True))
+    out = pieces(pcm, level)
+    assert b"".join(out) == pcm and len(out) == 2
+    assert all(abs(len(p) / 32000 - 65) < 1 for p in out)
+
+
 def test_pieces_without_a_pause_is_the_whole_recording():
     pcm = talk((12, True))
     assert pieces(pcm, level) == [pcm]
