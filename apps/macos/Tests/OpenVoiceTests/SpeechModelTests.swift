@@ -43,3 +43,33 @@ struct SpeechModelTests {
         #expect(SpeechRuntime.chosen == .vllm)
     }
 }
+
+/// Tina's report: with Fast chosen the app also ran the accurate model, and with Accurate the fast one, so two speech
+/// models sat in memory beside the text model. One runs now, for the chosen speed.
+@Suite struct OneSpeechModelTests {
+    @Test func fastRunsAloneOnlyWhenChosenAndAvailable() {
+        #expect(HostSupervisor.fastOnly(speech: .qwen, speed: .fast, runtime: .mlx, installed: false))
+        #expect(HostSupervisor.fastOnly(speech: .qwen, speed: .fast, runtime: .vllm, installed: true))
+        #expect(!HostSupervisor.fastOnly(speech: .qwen, speed: .fast, runtime: .vllm, installed: false))
+        #expect(!HostSupervisor.fastOnly(speech: .qwen, speed: .accurate, runtime: .mlx, installed: true))
+        #expect(!HostSupervisor.fastOnly(speech: .cohere, speed: .fast, runtime: .mlx, installed: true))
+    }
+
+    @Test func withAccurateTheHostIsToldThereIsNoFastModel() {
+        let env = HostSupervisor.hostEnvironment(speech: .qwen, fastOnly: false, endpoints: [:])
+        #expect(env == ["OPENVOICE_ASR_FAST_URL": "none"])
+    }
+
+    @Test func withFastBothSpeechRoutesGoToTheFastModel() {
+        let env = HostSupervisor.hostEnvironment(speech: .qwen, fastOnly: true, endpoints: [:])
+        #expect(env["OPENVOICE_ASR_URL"] == "http://127.0.0.1:8103")
+        #expect(env["OPENVOICE_ASR_MODEL"] == HostSupervisor.fastName)
+        #expect(env["OPENVOICE_ASR_FAST_URL"] == nil)  // the host's default, 8103
+    }
+
+    @Test func speechSentElsewhereStillWins() {
+        let elsewhere = ["OPENVOICE_ASR_URL": "http://127.0.0.1:9000", "OPENVOICE_ASR_MODEL": "mine"]
+        let env = HostSupervisor.hostEnvironment(speech: .qwen, fastOnly: true, endpoints: elsewhere)
+        #expect(env["OPENVOICE_ASR_URL"] == "http://127.0.0.1:9000" && env["OPENVOICE_ASR_MODEL"] == "mine")
+    }
+}
