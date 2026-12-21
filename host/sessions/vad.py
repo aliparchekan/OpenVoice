@@ -102,8 +102,10 @@ class Segmenter:
 
 def pieces(pcm: bytes, vad, longest_s=15) -> list:
     """A long recording cut into pieces of up to about `longest_s` each, in the middle of pauses `vad` hears, so
-    nothing is dropped: the pieces join back into `pcm`. A piece is longer only when one utterance is, up to the
-    Segmenter's 30 s, where it is cut mid-speech. The whole recording when the VAD hears no pause."""
+    nothing is dropped: the pieces join back into `pcm`. A piece is longer when one utterance is, up to the
+    Segmenter's 30 s, where it is cut mid-speech, and when it holds up to half of a long pause on each side: 5 s of
+    speech, 120 s of quiet and 5 s of speech make two pieces of about 65 s, and another 120 s of quiet and 5 s of
+    speech make a middle piece of about 125 s. The whole recording when the VAD hears no pause."""
     seg, cuts, pause = Segmenter(), [], None
     for i in range(0, len(pcm) - CHUNK_BYTES + 1, CHUNK_BYTES):
         chunk = pcm[i:i + CHUNK_BYTES]
@@ -111,6 +113,7 @@ def pieces(pcm: bytes, vad, longest_s=15) -> list:
         if event and event[0] == "end":
             if len(event[1]) >= seg.max_chunks * CHUNK_BYTES:
                 cuts.append(at)  # cut short at 30 s: no pause to cut in
+                pause = at  # but quiet may follow, to cut in the middle of
             else:
                 pause = at - seg.end_chunks * CHUNK_BYTES  # where the quiet that ended it began
         elif event and event[0] == "start" and pause is not None:
