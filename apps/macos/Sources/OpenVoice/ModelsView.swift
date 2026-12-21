@@ -345,7 +345,11 @@ struct ModelsView: View {
                 Button(tr("Install", "安装")) { supervisor.installFastModel() }
             }
         } else if !host.fastAvailable && supervisor.states[.asrFast] != .starting {
-            Text(tr("The fast speech model isn't answering, so Accurate is used for now.", "快速语音模型没有响应，所以暂时使用精确模式。"))
+            // With Fast chosen, the fast model is the only speech server (HostSupervisor.fastOnly).
+            Text(HostSupervisor.fastOnly()
+                 ? tr("The fast speech model isn't answering, so dictation can't run. Choose Accurate, or quit and reopen OpenVoice.",
+                      "快速语音模型没有响应，暂时无法听写。请改选精确模式，或退出后重新打开 OpenVoice。")
+                 : tr("The fast speech model isn't answering, so Accurate is used for now.", "快速语音模型没有响应，所以暂时使用精确模式。"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
