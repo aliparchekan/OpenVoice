@@ -73,7 +73,7 @@ final class Permissions: ObservableObject {
             _ = CGRequestListenEventAccess()
         }
         openSettings("Privacy_ListenEvent")
-        DragHelper.show(tr("Input Monitoring", "输入监控"), granted: \.inputMonitoring)
+        DragHelper.show(.inputMonitoring, granted: \.inputMonitoring)
     }
 
     /// Whether the user has been sent to grant Input Monitoring. macOS applies
@@ -102,7 +102,7 @@ final class Permissions: ObservableObject {
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
         }
         openSettings("Privacy_Accessibility")
-        DragHelper.show(tr("Accessibility", "辅助功能"), granted: \.accessibility)
+        DragHelper.show(.accessibility, granted: \.accessibility)
     }
 
     /// True the first time it is called for `permission`, ever.
