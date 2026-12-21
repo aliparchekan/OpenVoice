@@ -4,7 +4,8 @@ import os
 
 /// Puts text at the cursor of whatever app is focused: copies it to the
 /// clipboard and posts ⌘V, then puts back what the clipboard held. Posting
-/// key events needs Accessibility permission; without it macOS drops them.
+/// key events needs Accessibility permission for every app; with it for
+/// chosen apps only, the app's own Paste menu item is pressed instead.
 ///
 /// Both writes stay on this Mac (no Universal Clipboard) and are marked
 /// transient, so clipboard-history apps skip them (nspasteboard.org).
@@ -18,6 +19,8 @@ final class TextInjector {
     /// restore is pending.
     private var pastedChangeCount: Int?
     private var restore: Task<Void, Never>?
+    /// The app the last paste was refused by because the user didn't add it under Choose Apps (macOS 27.3).
+    private(set) var notChosen: NSRunningApplication?
     private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
     /// Pastes `text` at the cursor and returns true. When there is nowhere to
@@ -28,6 +31,7 @@ final class TextInjector {
         if !AXIsProcessTrusted() {
             log.warning("Not trusted for Accessibility: macOS will drop the ⌘V")
         }
+        notChosen = nil
         let pasteboard = NSPasteboard.general
         let front = NSWorkspace.shared.frontmostApplication
         guard Self.pastes(into: front?.bundleIdentifier, focusedRole: front.flatMap { Self.focused(kAXRoleAttribute, of: $0.processIdentifier) }) else {
@@ -49,8 +53,15 @@ final class TextInjector {
         pasteboard.setData(Data(), forType: Self.transient)
         let ours = pasteboard.changeCount
         pastedChangeCount = ours
-        for _ in 0..<deleting { post(CGKeyCode(kVK_Delete)) }
-        post(CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+        if CGPreflightPostEventAccess() {
+            for _ in 0..<deleting { post(CGKeyCode(kVK_Delete)) }
+            post(CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+        } else if front.map({ pasteFromMenu(of: $0, deleting: deleting) }) != true {
+            pastedChangeCount = nil
+            saved = []
+            Self.copyInstead(fallback ?? text, to: pasteboard)
+            return false
+        }
 
         // Restore after the target app has read the clipboard, unless
         // something else was copied in the meantime.
@@ -133,6 +144,75 @@ final class TextInjector {
         var value: CFTypeRef?
         AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
         return value as? String
+    }
+
+    /// Pastes with the app's own Paste menu item. From macOS 27.3 an app given Accessibility for chosen apps only
+    /// (Choose Apps) can press their menus but not send keystrokes. False if the app wasn't chosen or has no such item.
+    private func pasteFromMenu(of front: NSRunningApplication, deleting: Int) -> Bool {
+        let app = AXUIElementCreateApplication(front.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var value: CFTypeRef?
+        let reached = AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &value)
+        guard reached == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            log.notice("\(front.bundleIdentifier ?? "?", privacy: .public) can't be reached for pasting: \(reached.rawValue, privacy: .public)")
+            // What macOS answers for an app that wasn't chosen. Without Accessibility at all, choosing it isn't what's missing.
+            if reached == .apiDisabled, AXIsProcessTrusted() { notChosen = front }
+            return false
+        }
+        // The menu bar's titles, each with one menu, which holds the items.
+        let items = Self.children(of: value as! AXUIElement).lazy.flatMap(Self.children(of:)).flatMap(Self.children(of:))
+        guard let paste = items.first(where: Self.isPaste) else { return false }
+        if deleting > 0 {  // selected, so the paste replaces them
+            guard let field = Self.focusedElement(of: front.processIdentifier), Self.select(last: deleting, in: field) else {
+                log.notice("\(front.bundleIdentifier ?? "?", privacy: .public) didn't select the \(deleting) characters to replace")
+                return false
+            }
+        }
+        let pressed = AXUIElementPerformAction(paste, kAXPressAction as CFString)
+        log.info("Paste menu item in \(front.bundleIdentifier ?? "?", privacy: .public), replacing \(deleting): \(pressed.rawValue, privacy: .public)")
+        return pressed == .success
+    }
+
+    /// The menu item with ⌘V and no other modifier, whatever its language.
+    private static func isPaste(_ item: AXUIElement) -> Bool {
+        guard string(kAXMenuItemCmdCharAttribute, of: item) == "V" else { return false }
+        var modifiers: CFTypeRef?
+        AXUIElementCopyAttributeValue(item, kAXMenuItemCmdModifiersAttribute as CFString, &modifiers)
+        return (modifiers as? Int) == 0
+    }
+
+    /// Selects the `count` characters before the cursor too. False if the field didn't: some report success and change nothing.
+    private static func select(last count: Int, in field: AXUIElement) -> Bool {
+        guard let now = selectedRange(of: field), let wanted = range(now, extendedBack: count) else { return false }
+        var range = CFRange(location: wanted.location, length: wanted.length)
+        guard let value = AXValueCreate(.cfRange, &range),
+              AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value) == .success else { return false }
+        for _ in 0..<10 {  // web-based apps apply it a moment later
+            if selectedRange(of: field) == wanted { return true }
+            usleep(20_000)
+        }
+        return false
+    }
+
+    /// `range` with the `count` characters before it, or nil if there aren't that many.
+    nonisolated static func range(_ range: NSRange, extendedBack count: Int) -> NSRange? {
+        guard range.location != NSNotFound, range.location >= count else { return nil }
+        return NSRange(location: range.location - count, length: range.length + count)
+    }
+
+    private static func selectedRange(of field: AXUIElement) -> NSRange? {
+        var value: CFTypeRef?
+        var range = CFRange()
+        guard AXUIElementCopyAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetValue(value as! AXValue, .cfRange, &range),
+              range.location >= 0 else { return nil }
+        return NSRange(location: range.location, length: range.length)
+    }
+
+    private static func children(of element: AXUIElement) -> [AXUIElement] {
+        var value: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value)
+        return value as? [AXUIElement] ?? []
     }
 
     private func post(_ key: CGKeyCode, flags: CGEventFlags = []) {

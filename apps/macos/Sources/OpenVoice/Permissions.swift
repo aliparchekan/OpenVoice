@@ -73,7 +73,7 @@ final class Permissions: ObservableObject {
             _ = CGRequestListenEventAccess()
         }
         openSettings("Privacy_ListenEvent")
-        DragHelper.show(tr("Input Monitoring", "输入监控"), granted: \.inputMonitoring)
+        DragHelper.show(.inputMonitoring, granted: \.inputMonitoring)
     }
 
     /// Whether the user has been sent to grant Input Monitoring. macOS applies
@@ -102,7 +102,13 @@ final class Permissions: ObservableObject {
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
         }
         openSettings("Privacy_Accessibility")
-        DragHelper.show(tr("Accessibility", "辅助功能"), granted: \.accessibility)
+        DragHelper.show(.accessibility, granted: \.accessibility)
+    }
+
+    /// Opens the Accessibility list to add `app` to the ones OpenVoice may control (Choose Apps, macOS 27.3).
+    func addApp(_ app: String) {
+        openSettings("Privacy_Accessibility")
+        DragHelper.showAdding(app)
     }
 
     /// True the first time it is called for `permission`, ever.
