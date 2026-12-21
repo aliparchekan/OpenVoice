@@ -267,6 +267,13 @@ small window in front of System Settings or from beside the button. macOS
 asks for your password and adds OpenVoice a few seconds later; the small
 window closes once the permission is granted (for Input Monitoring, after
 reopening, so close it yourself).
+On macOS 27.3 and later the lists take no dragged app, so the icon isn't
+offered: the steps say to click **+** under the list and choose OpenVoice in
+Applications. For Accessibility that list is called **System & App Protection
+Override**, and adding OpenVoice asks which apps it may control: the steps say
+to click **Choose Apps** and add the apps you want OpenVoice to paste into,
+each set to **At Any Time**. Choosing one app is enough for the step's
+checkmark. The small window sits just below System Settings and follows it.
 
 Permissions granted later, even after **Continue without granting**, work
 without a relaunch, except Input Monitoring: macOS applies it only once
