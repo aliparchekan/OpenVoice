@@ -73,7 +73,8 @@ there is nothing else to install. The first build,
    ([Choosing a speech model](#choosing-a-speech-model)). A model Ollama or LM Studio already serves on your Mac can be
    chosen for Text or Translation instead.
 4. Optional: for faster transcription, choose **Qwen3-ASR 1.7B · Fast** in the Speech dropdown and click **Install**
-   (about a minute; built on the Mac from the speech model, 2.1 GB).
+   (about a minute; built on the Mac from the speech model, 2.1 GB). Only the speed you choose is loaded, so Fast
+   doesn't add a second speech model in memory.
 5. **Tap Left Option** in any app and speak: each sentence is pasted at the cursor. Tap it again, or press Esc, to stop.
 
 The models load at every launch, which takes up to a minute. More in `apps/macos/README.md`.
