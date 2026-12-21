@@ -385,8 +385,11 @@ private struct PermissionsStep: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(tr("Let's enable a few permissions", "开启几项权限"))
                 .font(.title.bold())
-            Text(tr("OpenVoice needs these to work across your Mac. If it isn't in a list in System Settings, drag its icon into the list.",
-                    "OpenVoice 需要这些权限才能在你的 Mac 上工作。如果系统设置的列表里没有它，把它的图标拖进列表即可。"))
+            Text(PermissionGuide.choosesApps()
+                 ? tr("OpenVoice needs these to work across your Mac. If it isn't in a list in System Settings, click + under the list and choose OpenVoice in Applications.",
+                      "OpenVoice 需要这些权限才能在你的 Mac 上工作。如果系统设置的列表里没有它，点击列表下方的 +，在“应用程序”中选择 OpenVoice。")
+                 : tr("OpenVoice needs these to work across your Mac. If it isn't in a list in System Settings, drag its icon into the list.",
+                      "OpenVoice 需要这些权限才能在你的 Mac 上工作。如果系统设置的列表里没有它，把它的图标拖进列表即可。"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
@@ -756,7 +759,8 @@ private struct PermissionRow: View {
     let granted: Bool
     let action: () -> Void
     /// Offers the app's icon to drag into the list System Settings shows, which is easier than finding the app
-    /// with its + button. Only from a packaged app: `swift run` has no bundle to drag.
+    /// with its + button. Only from a packaged app (`swift run` has no bundle to drag), and only before macOS 27.3,
+    /// whose lists take no dropped app (#294).
     var draggable = false
 
     var body: some View {
@@ -779,7 +783,7 @@ private struct PermissionRow: View {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
             } else {
-                if draggable && Bundle.main.bundleURL.pathExtension == "app" {
+                if draggable && Bundle.main.bundleURL.pathExtension == "app" && !PermissionGuide.choosesApps() {
                     AppIconDragSource()
                         .frame(width: 28, height: 28)
                         .help(tr("Drag into the list in System Settings. macOS asks for your password, then adds OpenVoice.",

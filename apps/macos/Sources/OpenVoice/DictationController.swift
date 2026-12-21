@@ -415,8 +415,7 @@ final class DictationController: ObservableObject {
             if mode == .translate { translations.add(source: heard, translation: text, language: targetLanguage) }
             guard pasted else {
                 if joined { _ = joiner.finish() }  // nothing to carry on: the next sentence starts afresh
-                overlay.flash(.error(tr("No text field to paste into, so it was copied: ", "没有可粘贴的输入框，已复制：") + text),
-                              for: 4) { [weak self] in self?.sessionCard }
+                overlay.flash(.error(copiedInstead(text)), for: 4) { [weak self] in self?.sessionCard }
                 break
             }
             if joined {
@@ -540,6 +539,16 @@ final class DictationController: ObservableObject {
                                              "按一下 \(key.displayName) 插入到开始的位置 · 按 Esc 丢弃（会复制）"))
     }
 
+    /// Why `text` was copied, not pasted. For an app the user didn't add under Choose Apps, also offers to add it.
+    private func copiedInstead(_ text: String) -> String {
+        guard let app = injector.notChosen else {
+            return tr("No text field to paste into, so it was copied: ", "没有可粘贴的输入框，已复制：") + text
+        }
+        ChooseAppPrompt.offer(app)
+        let name = app.localizedName ?? tr("this app", "这个 App")
+        return tr("OpenVoice isn't allowed to paste into \(name), so it was copied: ", "OpenVoice 未获准向 \(name) 粘贴，已复制：") + text
+    }
+
     /// Pastes the draft where the user started, if that still has focus;
     /// otherwise copies it, so it doesn't land in the wrong place.
     private func insertDraft() {
@@ -549,8 +558,7 @@ final class DictationController: ObservableObject {
             if injector.paste(pending.text) {
                 overlay.flash(.result(pending.text), for: 2) { nil }
             } else {
-                overlay.flash(.error(tr("No text field to paste into, so it was copied: ", "没有可粘贴的输入框，已复制：") + pending.text),
-                              for: 4) { nil }
+                overlay.flash(.error(copiedInstead(pending.text)), for: 4) { nil }
             }
         } else {
             NSPasteboard.general.clearContents()
