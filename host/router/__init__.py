@@ -8,8 +8,6 @@ import os
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-import httpx
-
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -28,21 +26,9 @@ class Route:
         """On this device: what the stage sends stays here."""
         return self.host in LOOPBACK
 
-
-class Keys(httpx.Auth):
-    """Adds each route's API key to the requests sent to that route's server, and to no other."""
-
-    def __init__(self, routes):
-        # The longest base first, so a route with a path wins over another on the same server.
-        self.keys = sorted(((r.url + "/", r.key) for r in routes.values() if r.key), key=lambda pair: -len(pair[0]))
-
-    def auth_flow(self, request):
-        url = str(request.url)
-        for base, key in self.keys:
-            if url.startswith(base):
-                request.headers["Authorization"] = f"Bearer {key}"
-                break
-        yield request
+    @property
+    def headers(self):
+        return {"Authorization": f"Bearer {self.key}"} if self.key else {}
 
 
 def load():
@@ -59,8 +45,8 @@ def load():
               "llm": route("LLM", "http://127.0.0.1:8101", "mlx-community/Qwen3-4B-Instruct-2507-4bit")}
     # Translation model (e.g. a Hy-MT2 build); defaults to the text model, so one model covers every stage.
     llm = routes["llm"]
-    same = env("OPENVOICE_MT_URL", llm.url).rstrip("/") == llm.url
-    routes["mt"] = route("MT", llm.url, llm.model, llm.key if same else "")
+    # A model-only override uses the default text connection. An explicit URL has its own credentials.
+    routes["mt"] = route("MT", llm.url, llm.model, llm.key if env("OPENVOICE_MT_URL") is None else "")
     # Faster speech model, chosen per request with speed="fast" (Qwen3-ASR with a 4-bit decoder). The default is the
     # server host/workers/start_local.sh starts; "none" turns the fast route off.
     if env("OPENVOICE_ASR_FAST_URL", "http://127.0.0.1:8103") != "none":

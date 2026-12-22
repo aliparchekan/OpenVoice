@@ -190,6 +190,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
     routes = router.load()
     urls = {k: r.url for k, r in routes.items()}
     models = {k: r.model for k, r in routes.items()}
+    separate_mt = routes["mt"] != routes["llm"]
     # Respond-mode lookups send their query off the device: opt-in only (Local First, AGENTS.md).
     tools_on = os.getenv("OPENVOICE_TOOLS") == "1"
     styles_path = os.getenv("OPENVOICE_STYLES")  # the user's per-app and per-field styles (design: app-aware styles)
@@ -232,7 +233,8 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
     job_queue, job_tasks = asyncio.Queue(), {}  # ids waiting to run; id -> the task working on it
 
     async def embed(texts):
-        r = await app.state.client.post(urls["embed"] + "/v1/embeddings", json={"model": models["embed"], "input": texts})
+        r = await app.state.client.post(urls["embed"] + "/v1/embeddings", headers=routes["embed"].headers,
+                                        json={"model": models["embed"], "input": texts})
         r.raise_for_status()
         return [row["embedding"] for row in sorted(r.json()["data"], key=lambda row: row["index"])]
     index = None
@@ -299,12 +301,14 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         for attempt in range(tries):
             try:
                 if name.startswith("asr"):
-                    r = await app.state.client.post(urls[name] + "/v1/audio/transcriptions", data={"model": models[name]},
+                    r = await app.state.client.post(urls[name] + "/v1/audio/transcriptions", headers=routes[name].headers,
+                                                    data={"model": models[name]},
                                                     files={"file": ("warm.wav", wav(WARM_AUDIO), "audio/wav")})
                 elif name == "embed":
-                    r = await app.state.client.post(urls[name] + "/v1/embeddings", json={"model": models[name], "input": ["hi"]})
+                    r = await app.state.client.post(urls[name] + "/v1/embeddings", headers=routes[name].headers,
+                                                    json={"model": models[name], "input": ["hi"]})
                 else:
-                    r = await app.state.client.post(urls[name] + "/v1/chat/completions", json={
+                    r = await app.state.client.post(urls[name] + "/v1/chat/completions", headers=routes[name].headers, json={
                         "model": models[name], "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1})
                 r.raise_for_status()
                 return
@@ -319,7 +323,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         names = ["asr_fast" if opts.speed == "fast" else "asr"]
         names += ["mt"] if opts.mode == "translate" else ["llm"] if opts.mode in ("polish", "summarize", "respond") else []
         names += ["embed"] if opts.mode == "respond" and index else []
-        if "mt" in names and (urls["mt"], models["mt"]) == (urls["llm"], models["llm"]):
+        if "mt" in names and not separate_mt:
             names[names.index("mt")] = "llm"  # one model serves both
         for n in names:
             task = asyncio.create_task(warm(n))
@@ -333,14 +337,14 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
     async def lifespan(app):
         # Model servers are local unless the user set one (no proxy either way); each route's API key goes only to
         # its own server. The built-in tools go to the internet, through the system proxy if set.
-        async with httpx.AsyncClient(transport=transport, timeout=60, trust_env=False, auth=router.Keys(routes)) as client, \
+        async with httpx.AsyncClient(transport=transport, timeout=60, trust_env=False, follow_redirects=False) as client, \
                 httpx.AsyncClient(transport=transport, timeout=60) as web, AsyncExitStack() as stack:
             app.state.client, app.state.web = client, web
             if mcp is None and os.getenv("OPENVOICE_MCP"):
                 await mcp_tools.start(os.environ["OPENVOICE_MCP"], stack)
             keeper = asyncio.create_task(keep_notes()) if index else None
             names = [k for k in ("asr", "asr_fast", "llm") if k in urls] + (["embed"] if index else [])
-            names += ["mt"] if (urls["mt"], models["mt"]) != (urls["llm"], models["llm"]) else []
+            names += ["mt"] if separate_mt else []
             warmers = [asyncio.create_task(warm(n, WARM_TRIES)) for n in names]
             worker = asyncio.create_task(work_jobs()) if jobs_on else None
             for job in jobs.all():  # what a restart interrupted resumes, oldest first
@@ -403,9 +407,9 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
     @app.get("/v1/health")
     async def health(request: Request):
         auth(request)
-        async def listed(url):
+        async def listed(k, path):
             try:
-                response = await app.state.client.get(url, timeout=3)
+                response = await app.state.client.get(urls[k] + path, headers=routes[k].headers, timeout=3)
                 response.raise_for_status()
                 return {row["id"] for row in response.json()["data"]}
             except (httpx.HTTPError, KeyError, TypeError, ValueError):
@@ -414,13 +418,13 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         separate = {"asr": "/v1/audio/transcriptions/models", "asr_fast": "/v1/audio/transcriptions/models",
                     "embed": "/v1/embeddings/models", "tts": "/v1/audio/speech/models"}
         async def probe(k):
-            if models[k] in await listed(urls[k] + "/v1/models"):
+            if models[k] in await listed(k, "/v1/models"):
                 return True
             # A stage's own list is only tried off this device: a local server answers /v1/models or it is down.
             return (not routes[k].local and k in separate
-                    and models[k] in await listed(urls[k] + separate[k]))
+                    and models[k] in await listed(k, separate[k]))
         names = [k for k in ("asr", "llm", "asr_fast") if k in urls] + (["embed"] if index else []) + (["tts"] if speak_on else [])
-        if (urls["mt"], models["mt"]) != (urls["llm"], models["llm"]):
+        if separate_mt:
             names.append("mt")  # a separate translation model
         # Where each runs: on this device (`local`), or on the server `host` names, the user's own or a cloud model.
         backends = {k: dict(ok=ok, model=models[k], local=routes[k].local, host=routes[k].host)
@@ -452,7 +456,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         """`wanted` output tokens, capped at backend k's context: vLLM refuses a larger max_tokens outright."""
         if k not in contexts:
             try:
-                r = await app.state.client.get(urls[k] + "/v1/models", timeout=3)
+                r = await app.state.client.get(urls[k] + "/v1/models", headers=routes[k].headers, timeout=3)
                 contexts[k] = next((row.get("max_model_len") for row in r.json()["data"] if row["id"] == models[k]), None)
             except (httpx.HTTPError, KeyError, TypeError, ValueError):
                 return wanted  # unknown for now; asked again next time
@@ -461,7 +465,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
     async def translate(text, target, dictionary):
         """Returns (translation, None) or (None, warning). Never raises for model trouble: callers keep the source."""
         try:
-            r = await app.state.client.post(urls["mt"] + "/v1/chat/completions", json={
+            r = await app.state.client.post(urls["mt"] + "/v1/chat/completions", headers=routes["mt"].headers, json={
                 "model": models["mt"], "messages": prompts.translation(text, target, dictionary), "temperature": 0,
                 # ~2 tokens per source character leaves room for any target script. Text too long for the server's
                 # context is cut off and rejected below, never returned in part.
@@ -478,7 +482,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
     async def clean(raw, opts):
         """The clean-up model's edit of `raw`, or None when it fails or the guard rejects it."""
         try:
-            r = await app.state.client.post(urls["llm"] + "/v1/chat/completions", json={
+            r = await app.state.client.post(urls["llm"] + "/v1/chat/completions", headers=routes["llm"].headers, json={
                 "model": models["llm"], "messages": prompts.messages(raw, opts), "temperature": 0})
             r.raise_for_status()
             choice = r.json()["choices"][0]
@@ -492,7 +496,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
     async def summarize(text, form, dictionary):
         """The summary of `text`, or None when the model fails, is cut off or the summary fails the checks."""
         try:
-            r = await app.state.client.post(urls["llm"] + "/v1/chat/completions", json={
+            r = await app.state.client.post(urls["llm"] + "/v1/chat/completions", headers=routes["llm"].headers, json={
                 "model": models["llm"], "messages": prompts.summary(text, form, dictionary), "temperature": 0,
                 "max_tokens": await room("llm", 600)})
             r.raise_for_status()
@@ -524,7 +528,8 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         try:
             for turn in range(3):  # at most two tool rounds, then a final answer without tools
                 text, shown, pending, last, finish = "", 0, {}, turn == 2, None
-                async with app.state.client.stream("POST", urls["llm"] + "/v1/chat/completions", json={
+                async with app.state.client.stream("POST", urls["llm"] + "/v1/chat/completions",
+                                            headers=routes["llm"].headers, json={
                         "model": models["llm"], "messages": messages, "temperature": 0,
                         # a rewrite of the selection can be longer than it: ~2 tokens per character, plus a short answer
                         "max_tokens": await room("llm", 400 + 2 * len(opts.context.selected_text)),
@@ -637,7 +642,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             if words:
                 data["prompt"] = ", ".join(words)
             try:
-                r = await app.state.client.post(urls[asr] + "/v1/audio/transcriptions", data=data,
+                r = await app.state.client.post(urls[asr] + "/v1/audio/transcriptions", headers=routes[asr].headers, data=data,
                                                 files={"file": ("audio.wav", wav(pcm), "audio/wav")})
                 if r.status_code == 503:
                     raise Fault(503, "backend_unavailable", "Recognizer is unavailable.")
@@ -796,8 +801,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             except ValueError:
                 raise invalid() from None
             try:
-                audio = await speech.synthesize(app.state.client, urls["tts"], models["tts"], req.text, req.voice,
-                                                req.language)
+                audio = await speech.synthesize(app.state.client, routes["tts"], req.text, req.voice, req.language)
             except (httpx.RequestError, TimeoutError):
                 raise Fault(503, "backend_unavailable", "The speech output model is not reachable or too slow.") from None
             except speech.TooLong:
