@@ -87,6 +87,17 @@ struct HostListenSessionTests {
         #expect((transcribe["vad"] as? [String: Any])?["model"] as? String == "silero")
     }
 
+    @Test func failedCleanUpKeepsTheTextAndAnIntentionalSkipIsQuiet() {
+        for warning in ["polish_failed", "polish_not_needed"] {
+            guard case .transcript(let text, let raw, _, let failed) = HostListenSession.finalEvent(
+                ["text": "um hi", "raw": "um hi", "warnings": [warning]]) else {
+                Issue.record("missing transcript"); return
+            }
+            #expect(text == "um hi" && raw == text)
+            #expect(failed == (warning == "polish_failed"))
+        }
+    }
+
     /// A summary that failed carries the transcript as `text`: it must not
     /// be pasted as if it were the summary.
     @Test func failedSummaryIsItsOwnEvent() {
@@ -95,12 +106,12 @@ struct HostListenSessionTests {
             Issue.record("not summaryFailed"); return
         }
         #expect(raw == "uh the plan")
-        guard case .transcript(let text, _, _) = HostListenSession.finalEvent(
+        guard case .transcript(let text, _, _, _) = HostListenSession.finalEvent(
             ["text": "Short.", "raw": "Short.", "warnings": ["summary_not_needed"]]) else {
             Issue.record("a short summary is still pasted"); return
         }
         #expect(text == "Short.")
-        guard case .transcript(_, _, let notes) = HostListenSession.finalEvent(
+        guard case .transcript(_, _, let notes, _) = HostListenSession.finalEvent(
             ["text": "Friday.", "raw": "when is it", "notes": ["/n/plan.md"]]) else {
             Issue.record("not a transcript"); return
         }

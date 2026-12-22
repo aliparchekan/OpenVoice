@@ -21,7 +21,7 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         case speechDropped
         /// The finished sentence: what to paste (in translate mode the
         /// translation) and what was heard; `notes`, the notes an Agent answer used.
-        case transcript(String, raw: String, notes: [String])
+        case transcript(String, raw: String, notes: [String], cleanUpFailed: Bool)
         /// Translate: the sentence was heard (`raw`) but not translated
         /// (`translate_failed`); the host's `text` is then the untranslated
         /// sentence, which must not be pasted as a translation.
@@ -294,7 +294,8 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         let warnings = result?["warnings"] as? [String] ?? []
         if warnings.contains("translate_failed") { return .translationFailed(raw: raw) }
         if warnings.contains("summarize_failed") { return .summaryFailed(raw: raw) }
-        return .transcript(result?["text"] as? String ?? "", raw: raw, notes: result?["notes"] as? [String] ?? [])
+        return .transcript(result?["text"] as? String ?? "", raw: raw, notes: result?["notes"] as? [String] ?? [],
+                           cleanUpFailed: warnings.contains("polish_failed"))
     }
 
     /// What a `confirm` event's action would do, for the user:
