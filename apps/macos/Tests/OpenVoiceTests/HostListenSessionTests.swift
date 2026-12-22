@@ -87,6 +87,17 @@ struct HostListenSessionTests {
         #expect((transcribe["vad"] as? [String: Any])?["model"] as? String == "silero")
     }
 
+    @Test func failedCleanUpKeepsTheTextAndAnIntentionalSkipIsQuiet() {
+        for warning in ["polish_failed", "polish_not_needed"] {
+            guard case .transcript(let text, let raw, _, let failed) = HostListenSession.finalEvent(
+                ["text": "um hi", "raw": "um hi", "warnings": [warning]]) else {
+                Issue.record("missing transcript"); return
+            }
+            #expect(text == "um hi" && raw == text)
+            #expect(failed == (warning == "polish_failed"))
+        }
+    }
+
     /// A summary that failed carries the transcript as `text`: it must not
     /// be pasted as if it were the summary.
     @Test func failedSummaryIsItsOwnEvent() {
@@ -95,12 +106,12 @@ struct HostListenSessionTests {
             Issue.record("not summaryFailed"); return
         }
         #expect(raw == "uh the plan")
-        guard case .transcript(let text, _, _) = HostListenSession.finalEvent(
+        guard case .transcript(let text, _, _, _) = HostListenSession.finalEvent(
             ["text": "Short.", "raw": "Short.", "warnings": ["summary_not_needed"]]) else {
             Issue.record("a short summary is still pasted"); return
         }
         #expect(text == "Short.")
-        guard case .transcript(_, _, let notes) = HostListenSession.finalEvent(
+        guard case .transcript(_, _, let notes, _) = HostListenSession.finalEvent(
             ["text": "Friday.", "raw": "when is it", "notes": ["/n/plan.md"]]) else {
             Issue.record("not a transcript"); return
         }
@@ -130,6 +141,26 @@ struct HostListenSessionTests {
         #expect(start.contains("\"type\":\"start\""))
         #expect(start.contains("\"mode\":\"polish\""))
         #expect(Array(received.dropFirst()) == chunks.map { .data($0) })
+    }
+
+    @Test func releasingDuringHandshakeSendsStopOnceAfterAudio() async throws {
+        let host = try SlowHost(delay: 0.25)
+        let port = try await host.start()
+        let session = HostListenSession(hostBaseURL: URL(string: "http://127.0.0.1:\(port)")!, mode: .transcribe, outputLanguage: nil,
+                                        endSilenceMs: 512, dictionary: [], speed: "accurate", cleanUp: false,
+                                        pushToTalk: true) { _ in }
+        defer { session.cancel(); host.listener.cancel() }
+        let chunk = Data(repeating: 1, count: 3200)
+        session.sendAudio(chunk)
+        session.stop()
+        session.sendAudio(chunk)
+        session.stop()
+        for _ in 0..<100 where host.received.count < 3 { try await Task.sleep(for: .milliseconds(20)) }
+        let messages = host.received
+        try #require(messages.count == 3)
+        #expect(messages[0] == .text(session.startMessage))
+        #expect(messages[1] == .data(chunk))
+        #expect(messages[2] == .text(#"{"type":"stop"}"#))
     }
 
     @Test func holdingStartsAPushToTalkSessionWithoutVoiceDetection() async throws {

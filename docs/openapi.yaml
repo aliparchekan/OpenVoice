@@ -465,11 +465,17 @@ components:
           items:
             type: string
             enum: [polish_failed, polish_not_needed, translate_failed, summary_not_needed, summarize_failed, respond_failed, polish_skipped_empty, dictionary_truncated, context_truncated, language_uncertain, noise_removed]
+        asr_tokens: { type: integer, description: "Generated ASR tokens when reported by the local worker" }
         timings_ms:
           type: object
           properties:
             decode: { type: integer }
             asr: { type: integer }
+            asr_queue: { type: integer, description: "Local worker queue time, included in asr" }
+            asr_infer: { type: integer, description: "Local worker model execution time, included in asr" }
+            asr_encode: { type: integer, description: "Audio encoder to embedding construction" }
+            asr_prefill: { type: integer, description: "Embedding construction through the first token" }
+            asr_decode: { type: integer, description: "First token through completion of decoding" }
             polish: { type: integer }
             notes: { type: integer, description: "respond, with notes on: the notes lookup" }
             total: { type: integer }

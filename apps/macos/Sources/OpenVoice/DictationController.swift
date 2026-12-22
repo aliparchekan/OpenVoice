@@ -349,12 +349,12 @@ final class DictationController: ObservableObject {
         case .confirmAnswered:
             chat.actionSettled()
             if status == .listening { armSilenceTimer(after: .confirmAnswered) } else { waitForFinish() }
-        case .transcript(let text, let raw, _) where mode == .respond && drafting:
+        case .transcript(let text, let raw, _, _) where mode == .respond && drafting:
             armSilenceTimer(after: .answerDone)
             // To review: into the Agent window's box, asked only on Return.
             let heard = text.trimmingCharacters(in: .whitespacesAndNewlines)
             chat.addToDraft(heard.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : heard)
-        case .transcript(let text, let raw, let notes) where mode == .respond:
+        case .transcript(let text, let raw, let notes, _) where mode == .respond:
             armSilenceTimer(after: .answerDone)
             // Shown in the Agent window, never pasted: an answer landing in
             // whatever field has focus would be a surprise.
@@ -387,16 +387,23 @@ final class DictationController: ObservableObject {
             History.shared.add(heard, mode: .summarize, source: historySource)
             overlay.flash(.error(tr("Couldn't summarize, so what you said was copied: ", "摘要失败，已复制你说的内容：") + heard),
                           for: 4) { [weak self] in self?.sessionCard }
-        case .transcript(let text, let raw, _):
+        case .transcript(let text, let raw, _, let cleanUpFailed):
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { clearLiveText(); break }
+            // A refused or truncated edit can also trigger polish_failed. Only claim a cold start
+            // when this Mac is loading the model for that stage.
+            let loading = HostSupervisor.shared.states[.llm] == .starting && StageEndpoints.shared.endpoints[.llm] == nil
+            let notice = loading ? tr("Clean-up is still loading. Using the transcript.", "整理模型仍在加载，已使用原文。")
+                                 : tr("Clean-up was skipped. Using the transcript.", "未能整理，已使用原文。")
             if confirming {
                 draft += joiner.next(text)
                 let heard = mode == .translate ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : text
                 History.shared.add(heard, mode: mode, translation: mode == .translate ? text : nil,
                                    raw: raw, source: historySource)
                 if mode == .translate { translations.add(source: heard, translation: text, language: targetLanguage) }
-                if !overlay.isFlashing, let card = sessionCard { overlay.show(card) }
+                if cleanUpFailed {
+                    overlay.flash(.draft(draft + joiner.held, hint: notice), for: 2) { [weak self] in self?.sessionCard }
+                } else if !overlay.isFlashing, let card = sessionCard { overlay.show(card) }
                 break
             }
             let joined = mode == .transcribe || mode == .translate
@@ -425,7 +432,8 @@ final class DictationController: ObservableObject {
                 watchInput()
             }
             // Then back to what the session is doing; `done` hides the card.
-            overlay.flash(.result(heard, translation: translation), for: 2) { [weak self] in self?.sessionCard }
+            let card: OverlayContent = cleanUpFailed ? .draft(heard, hint: notice) : .result(heard, translation: translation)
+            overlay.flash(card, for: 2) { [weak self] in self?.sessionCard }
         case .sentenceFailed(let message, let retry):
             log.error("A sentence failed: \(message, privacy: .public)")
             if mode == .respond {

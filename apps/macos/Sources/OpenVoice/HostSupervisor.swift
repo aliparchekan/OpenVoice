@@ -105,9 +105,10 @@ final class HostSupervisor: ObservableObject {
 
     /// Whether a session in `mode` must wait, and why.
     func wait(for mode: DictationMode, fast: Bool) -> Wait? {
-        Self.wait(for: Self.needed(for: mode, fast: fast, fastOnly: Self.fastOnly(),
-                                   elsewhere: Set(StageEndpoints.shared.endpoints.keys)),
-                  in: states, switching: switchingSpeed)
+        let required = Self.needed(for: mode, fast: fast, fastOnly: Self.fastOnly(),
+                                   elsewhere: Set(StageEndpoints.shared.endpoints.keys))
+        if required.contains(.llm) { requestTextModel() }
+        return Self.wait(for: required, in: states, switching: switchingSpeed)
     }
 
     /// Whether any model server is loading its model, for the menu bar.
@@ -170,8 +171,43 @@ final class HostSupervisor: ObservableObject {
         }
     }
 
-    /// Starts everything this build carries; a build without the host only
-    /// looks for one already running.
+    enum TextStartup { case probeNow, afterSpeech, deferred }
+
+    /// Hotkeys are a single switch for all four modes. Keep local translation available even
+    /// when the text endpoint alone is remote. Retained services are probed immediately.
+    nonisolated static func textStartup(cleanUp: Bool, hotkeys: Bool, elsewhere: Set<Stage>,
+                                        installed: Bool, kept: Bool) -> TextStartup {
+        if kept || !installed { return .probeNow }
+        let usesText = (cleanUp || hotkeys) && !elsewhere.contains(.llm)
+        let translates = hotkeys && !elsewhere.contains(.mt)
+        return usesText || translates ? .afterSpeech : .deferred
+    }
+
+    private var textStartupPolicy: TextStartup {
+        let settings = AppSettings.shared
+        return Self.textStartup(cleanUp: settings.cleanUp, hotkeys: settings.useHotkeys,
+                                elsewhere: Set(StageEndpoints.shared.endpoints.keys),
+                                installed: Self.bundledRuntime != nil && Self.hasLocalTextModel,
+                                kept: kept[.llm] != nil)
+    }
+
+    @Published private(set) var textDeferred = false
+
+    func textSettingsChanged() {
+        if textDeferred && textStartupPolicy == .afterSpeech { requestTextModel() }
+    }
+
+    /// Turning a feature on or opening it from the menu can require a deferred model. Never stop
+    /// a running server on a settings change. It may be serving an in-flight request or another client.
+    func requestTextModel() {
+        guard textDeferred else { return }
+        textDeferred = false
+        guard states[.llm] == .off else { return }
+        states[.llm] = .starting
+        Task(priority: .utility) { await start(.llm) }
+    }
+
+    /// Start speech before loading new text weights. A build without the host only probes.
     func start() {
         guard processes.isEmpty else { return }
         let last = AppSettings.shared.keepModelsLoaded ? KeptModels.load() : nil
@@ -184,8 +220,19 @@ final class HostSupervisor: ObservableObject {
         // One after the other: a server the last quit kept for the other speed stops before this one's model loads.
         let speech = speechOrder
         speech.forEach { states[$0] = .starting }
-        Task { for service in speech { await start(service) } }
-        for service in Service.allCases where !speech.contains(service) {
+        let text = textStartupPolicy
+        textDeferred = text == .deferred
+        states[.llm] = textDeferred ? .off : .starting
+        let speechStartup = Task { for service in speech { await start(service) } }
+        if text == .afterSpeech {
+            Task(priority: .utility) {
+                await speechStartup.value
+                if states[.llm] == .starting { await start(.llm) }
+            }
+        } else if text == .probeNow {
+            Task { await start(.llm) }
+        }
+        for service in [Service.host, .embed] {
             Task { await start(service) }
         }
     }
@@ -235,6 +282,7 @@ final class HostSupervisor: ObservableObject {
             environment["PYTHONPATH"] = host.appending(path: "site-packages").path + ":" + host.appending(path: "src").path
             environment["OPENVOICE_PORT"] = String(service.port)
             environment["OPENVOICE_APP_VERSION"] = AppSettings.appVersion
+            if textDeferred { environment["OPENVOICE_WARM_TEXT_AT_START"] = "0" }
             let settings = notesAndToolsSettings(host)
             NotesAndTools.shared.write(settings)
             environment.merge(settings.environment) { _, new in new }
@@ -295,8 +343,16 @@ final class HostSupervisor: ObservableObject {
                     environment: environment)
     }
 
+    /// Notice startup quickly without probing a slow or stalled download ten times a second for minutes.
+    nonisolated static func probeInterval(after elapsed: Duration) -> Duration {
+        if elapsed < .seconds(5) { return .milliseconds(100) }
+        if elapsed < .seconds(15) { return .milliseconds(250) }
+        return .seconds(1)
+    }
+
     private func start(_ service: Service) async {
         guard processes[service] == nil else { return }
+        if service == .llm { textDeferred = false }
         states[service] = .starting
         // Kept by the last quit for the other speed (or by a version that ran both): stopped, not adopted.
         if service != .host, launch(service) == .notNeeded, let pid = kept.removeValue(forKey: service) { await Self.end(pid) }
@@ -344,16 +400,21 @@ final class HostSupervisor: ObservableObject {
             return
         }
         processes[service] = process
-        let deadline = ContinuousClock.now + service.readyTimeout
+        let launched = ContinuousClock.now
+        let deadline = launched + service.readyTimeout
         while processes[service] === process && ContinuousClock.now < deadline {
-            if await Self.probe(service) == .ours {
+            let ready = await Self.probe(service) == .ours
+            guard processes[service] === process else { return }
+            if ready {
                 states[service] = .running
                 await HostStatus.shared.refresh()
                 // The host indexes at start-up, likely before this model loaded, then waits minutes to try again.
                 if service == .embed { await NotesAndTools.shared.reindex() }
                 return
             }
-            try? await Task.sleep(for: .seconds(1))
+            do {
+                try await Task.sleep(for: Self.probeInterval(after: launched.duration(to: .now)))
+            } catch { return }
         }
         if processes[service] === process {
             states[service] = .failed(tr("It didn't answer in time.", "没有及时响应。"))
@@ -547,6 +608,7 @@ final class HostSupervisor: ObservableObject {
     /// The Model tab changed where a stage runs: the host restarts with it,
     /// as for Notes & tools, once no session is running.
     func applyEndpoints() {
+        textSettingsChanged()
         applyNotesAndTools()
     }
 

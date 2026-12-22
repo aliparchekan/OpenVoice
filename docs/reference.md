@@ -94,7 +94,8 @@ Without a token, the host serves only this machine's own pages: a request whose 
 - `language` is the hint the app sent, else the language the recognizer reported, else read from the transcript: `zh` when it is mostly Han characters, `en` when it has at least three common English words ("the", "and", "you"; words German, Dutch or Spanish share, such as "in" and "so", do not count) and no accented letters. Otherwise it stays `auto` with the warning `language_uncertain`. Hesitations are dropped only in `en` and `zh` (`clean_up`), so this matters with a recognizer that reports no language, such as vLLM serving Qwen3-ASR.
 - `warnings` values: `polish_failed` (`text` equals `raw`), `polish_not_needed` (the transcript had no fillers, repeats or dictionary aliases, so the clean-up model was skipped and `text` equals `raw`), `translate_failed` (`text` equals `raw`), `summary_not_needed` (under 40 words or 80 Chinese characters: nothing to shorten, so the model was skipped), `summarize_failed` (`text` is the transcript without hesitations), `respond_failed` (no answer; `text` is empty), `polish_skipped_empty`, `dictionary_truncated`, `context_truncated`, `language_uncertain`, `noise_removed` (a cough, sneeze or sound tag written as words, or an utterance of only hesitation, was left out of `text`; `raw` keeps it).
 - `notes` (respond mode only, present only when used): the absolute paths of the notes whose passages were given to the model. See [Notes folders](#notes-folders).
-- `timings_ms` is measured on the host. Apps add their own upload and insert times for end-to-end numbers.
+- `timings_ms` is measured on the host. The local MLX worker can report `asr_queue` (waiting for the worker) and `asr_infer` (running recognition). Both are already included in `asr`. Apps add their own upload and insert times for end-to-end numbers.
+- When available, `asr_tokens` counts generated speech tokens. Set `OPENVOICE_ASR_PROFILE=1` on the MLX worker for optional Qwen final-request wall times inside `asr_infer`. On mlx-audio 0.6.13, `asr_encode` runs from encoder entry to embedding construction, `asr_prefill` covers embedding construction through the first token, and `asr_decode` covers the remaining generation. They exclude audio preprocessing and final formatting. Unsupported paths omit these fields.
 - An empty recording gives `200` with `text: ""` and `raw: ""`, never an error.
 
 ### Errors
@@ -297,7 +298,7 @@ This is the one streaming route (#47). The client streams the microphone. The ho
 |---|---|---|
 | `ready` | `request_id` | once, after a valid `start` |
 | `speech_start` | `utterance`, `start_ms` | speech begins |
-| `partial` | `utterance`, `text` | about every 0.6 s of new speech, while the utterance lasts. Raw text that may still change; from the fast speech model when the host has one |
+| `partial` | `utterance`, `text` | after about 0.6 s, then at intervals of 0.6 to 2 s as the utterance grows, when recognition keeps up. Raw text that may still change; from the fast speech model when the host has one |
 | `speech_end` | `utterance`, `start_ms`, `end_ms` | the utterance ended and is queued for processing |
 | `speech_dropped` | `utterance`, `start_ms`, `end_ms` | under ~0.2 s of speech (a click, a cough); nothing more follows for it |
 | `transcript` | `utterance`, `raw`, `language` | recognition is done, before clean-up, translation or the answer |

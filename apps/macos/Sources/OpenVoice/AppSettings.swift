@@ -139,7 +139,10 @@ final class AppSettings: ObservableObject {
     /// are started from the menu bar dropdown and stopped with the card's
     /// Stop button (or Esc). On by default.
     @Published var useHotkeys: Bool {
-        didSet { UserDefaults.standard.set(useHotkeys, forKey: Keys.useHotkeys) }
+        didSet {
+            UserDefaults.standard.set(useHotkeys, forKey: Keys.useHotkeys)
+            if useHotkeys && !oldValue { HostSupervisor.shared.textSettingsChanged() }
+        }
     }
 
     /// Whether the model servers keep running after the app quits, so the
@@ -167,7 +170,10 @@ final class AppSettings: ObservableObject {
     }
 
     @Published var cleanUp: Bool {
-        didSet { UserDefaults.standard.set(cleanUp, forKey: Keys.cleanUp) }
+        didSet {
+            UserDefaults.standard.set(cleanUp, forKey: Keys.cleanUp)
+            if cleanUp && !oldValue { HostSupervisor.shared.textSettingsChanged() }
+        }
     }
 
     /// Whether a question spoken to Agent goes into the Agent window's box,

@@ -284,6 +284,8 @@ struct ModelsView: View {
             Button(tr("Try Again", "重试")) { supervisor.download(service) }
         case _ where supervisor.canDownload(service):
             Button(tr("Download", "下载")) { supervisor.download(service) }
+        case .off where service == .llm && supervisor.textDeferred:
+            Text(tr("Loads when needed", "按需加载")).font(.caption).foregroundStyle(.secondary)
         case .starting:
             Text(tr("Loading…", "加载中…")).font(.caption).foregroundStyle(.secondary)
         case .running, .external:

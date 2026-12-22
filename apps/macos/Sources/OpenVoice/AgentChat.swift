@@ -101,7 +101,9 @@ final class AgentChat: ObservableObject {
             return
         }
         // Only the text model answers a typed question.
-        if let wait = HostSupervisor.wait(for: [.llm], in: supervisor.states) {
+        let local = StageEndpoints.shared.endpoints[.llm] == nil
+        if local { supervisor.requestTextModel() }
+        if local, let wait = HostSupervisor.wait(for: [.llm], in: supervisor.states) {
             add(question: question, answer: tr("Failed: ", "失败：") + DictationController.describe(wait), failed: true)
             return
         }
@@ -211,6 +213,7 @@ final class AgentChat: ObservableObject {
     /// A floating window at the right of the screen. Closing it only hides
     /// it: the next session brings the same conversation back.
     func show() {
+        if StageEndpoints.shared.endpoints[.llm] == nil { HostSupervisor.shared.requestTextModel() }
         if window == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 560),
                                   styleMask: [.titled, .closable, .resizable, .miniaturizable],
