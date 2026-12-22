@@ -3,6 +3,12 @@ import Testing
 @testable import OpenVoice
 
 struct HostSupervisorTests {
+    @Test func probesQuicklyAtLaunchThenBacksOff() {
+        #expect(HostSupervisor.probeInterval(after: .zero) == .milliseconds(100))
+        #expect(HostSupervisor.probeInterval(after: .seconds(5)) == .milliseconds(250))
+        #expect(HostSupervisor.probeInterval(after: .seconds(15)) == .seconds(1))
+    }
+
     /// Transcribe waits only for speech; Translate and Agent for the text
     /// model too, since without it nothing is pasted.
     @Test func eachModeWaitsForTheModelsItNeeds() {

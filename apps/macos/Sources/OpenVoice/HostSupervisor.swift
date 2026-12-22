@@ -295,6 +295,13 @@ final class HostSupervisor: ObservableObject {
                     environment: environment)
     }
 
+    /// Notice startup quickly without probing a slow or stalled download ten times a second for minutes.
+    nonisolated static func probeInterval(after elapsed: Duration) -> Duration {
+        if elapsed < .seconds(5) { return .milliseconds(100) }
+        if elapsed < .seconds(15) { return .milliseconds(250) }
+        return .seconds(1)
+    }
+
     private func start(_ service: Service) async {
         guard processes[service] == nil else { return }
         states[service] = .starting
@@ -344,16 +351,21 @@ final class HostSupervisor: ObservableObject {
             return
         }
         processes[service] = process
-        let deadline = ContinuousClock.now + service.readyTimeout
+        let launched = ContinuousClock.now
+        let deadline = launched + service.readyTimeout
         while processes[service] === process && ContinuousClock.now < deadline {
-            if await Self.probe(service) == .ours {
+            let ready = await Self.probe(service) == .ours
+            guard processes[service] === process else { return }
+            if ready {
                 states[service] = .running
                 await HostStatus.shared.refresh()
                 // The host indexes at start-up, likely before this model loaded, then waits minutes to try again.
                 if service == .embed { await NotesAndTools.shared.reindex() }
                 return
             }
-            try? await Task.sleep(for: .seconds(1))
+            do {
+                try await Task.sleep(for: Self.probeInterval(after: launched.duration(to: .now)))
+            } catch { return }
         }
         if processes[service] === process {
             states[service] = .failed(tr("It didn't answer in time.", "没有及时响应。"))

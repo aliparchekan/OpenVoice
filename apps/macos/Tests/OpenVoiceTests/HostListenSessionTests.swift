@@ -132,6 +132,26 @@ struct HostListenSessionTests {
         #expect(Array(received.dropFirst()) == chunks.map { .data($0) })
     }
 
+    @Test func releasingDuringHandshakeSendsStopOnceAfterAudio() async throws {
+        let host = try SlowHost(delay: 0.25)
+        let port = try await host.start()
+        let session = HostListenSession(hostBaseURL: URL(string: "http://127.0.0.1:\(port)")!, mode: .transcribe, outputLanguage: nil,
+                                        endSilenceMs: 512, dictionary: [], speed: "accurate", cleanUp: false,
+                                        pushToTalk: true) { _ in }
+        defer { session.cancel(); host.listener.cancel() }
+        let chunk = Data(repeating: 1, count: 3200)
+        session.sendAudio(chunk)
+        session.stop()
+        session.sendAudio(chunk)
+        session.stop()
+        for _ in 0..<100 where host.received.count < 3 { try await Task.sleep(for: .milliseconds(20)) }
+        let messages = host.received
+        try #require(messages.count == 3)
+        #expect(messages[0] == .text(session.startMessage))
+        #expect(messages[1] == .data(chunk))
+        #expect(messages[2] == .text(#"{"type":"stop"}"#))
+    }
+
     @Test func holdingStartsAPushToTalkSessionWithoutVoiceDetection() async throws {
         let host = try SlowHost(delay: 0)
         let port = try await host.start()

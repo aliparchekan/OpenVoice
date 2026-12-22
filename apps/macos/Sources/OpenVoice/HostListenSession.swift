@@ -13,7 +13,7 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
     enum Event: Sendable {
         case ready
         case speechStart
-        /// The sentence being spoken so far, about every 0.6 s.
+        /// The sentence being spoken so far, first after about 0.6 s, then less often for long speech.
         case partial(String)
         case speechEnd
         /// What sounded like speech was too short or quiet to be a sentence;
@@ -56,6 +56,7 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
     private struct Flags {
         var isOpen = false
         var isOver = false
+        var stopRequested = false
         /// Audio captured before the handshake finished, sent after `start`.
         var pending: [Data] = []
         var pendingBytes = 0
@@ -134,13 +135,14 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         }
         // The host summarizes each utterance on its own: in Summary,
         // push-to-talk makes everything said until stop one utterance.
+        let partials = ProcessInfo.processInfo.environment["OPENVOICE_PARTIALS"] != "0"
         let start: [String: Any] = [
             "type": "start",
             "audio": ["encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1],
             "options": options,
             // Push-to-talk: no voice detection, so everything until stop is one utterance, pauses and all.
-            "vad": pushToTalk || mode == .summarize ? ["model": "off", "partials": true]
-                                                    : ["model": "silero", "end_silence_ms": endSilenceMs, "partials": true],
+            "vad": pushToTalk || mode == .summarize ? ["model": "off", "partials": partials]
+                                                    : ["model": "silero", "end_silence_ms": endSilenceMs, "partials": partials],
         ]
         let data = try! JSONSerialization.data(withJSONObject: start)
         startMessage = String(decoding: data, as: UTF8.self)
@@ -158,24 +160,26 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
     /// Audio from before the handshake finishes is kept and sent right
     /// after `start`, so a word spoken as soon as dictation starts isn't lost.
     func sendAudio(_ data: Data) {
-        let (sendNow, kept) = flags.withLock { flags in
-            if flags.isOver { return (false, false) }
-            if flags.isOpen { return (true, true) }
-            guard flags.pendingBytes + data.count <= Self.maxPendingBytes else { return (false, false) }
-            flags.pending.append(data)
-            flags.pendingBytes += data.count
-            return (false, true)
+        flags.withLock { flags in
+            guard !flags.isOver, !flags.stopRequested else { return }
+            if flags.isOpen {
+                task?.send(.data(data)) { _ in }  // receive() reports a failed connection
+            } else {
+                guard flags.pendingBytes + data.count <= Self.maxPendingBytes else { return }
+                flags.pending.append(data)
+                flags.pendingBytes += data.count
+            }
+            audio.append(data)  // keep the retry buffer in the same order as the WebSocket
         }
-        // Exactly what the host gets, so its times point at the same audio.
-        if kept { audio.append(data) }
-        guard sendNow else { return }
-        task?.send(.data(data)) { _ in }  // a failed send also fails receive(), which reports it
     }
 
-    /// Ends the session: the host finishes the sentence in progress,
-    /// answers it, then sends `done`.
+    /// A quick release can beat the handshake. Send stop exactly once, after start and all accepted audio.
     func stop() {
-        send(["type": "stop"])
+        flags.withLock { flags in
+            guard !flags.isOver, !flags.stopRequested else { return }
+            flags.stopRequested = true
+            if flags.isOpen { send(["type": "stop"]) }
+        }
     }
 
     /// Answers a `confirmRequest`.
@@ -206,10 +210,13 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         // startup audio, all under the lock, so sendAudio (on the audio
         // thread) queues nothing of its own until isOpen is set.
         flags.withLock { flags in
+            guard !flags.isOver, !flags.isOpen else { return }
             task?.send(.string(startMessage)) { _ in }
             for data in flags.pending { task?.send(.data(data)) { _ in } }
             flags.pending = []
+            flags.pendingBytes = 0
             flags.isOpen = true
+            if flags.stopRequested { send(["type": "stop"]) }
         }
     }
 
