@@ -15,12 +15,12 @@ Three settings per stage, read when the host starts:
 | `asr` | `OPENVOICE_ASR_URL` | `OPENVOICE_ASR_MODEL` | `OPENVOICE_ASR_KEY` |
 | `asr_fast` | `OPENVOICE_ASR_FAST_URL` | `OPENVOICE_ASR_FAST_MODEL` | `OPENVOICE_ASR_FAST_KEY` |
 | `llm` | `OPENVOICE_LLM_URL` | `OPENVOICE_LLM_MODEL` | `OPENVOICE_LLM_KEY` |
-| `mt` | `OPENVOICE_MT_URL` | `OPENVOICE_MT_MODEL` | `OPENVOICE_MT_KEY` (the `llm` key when `mt` uses the `llm` server) |
+| `mt` | `OPENVOICE_MT_URL` | `OPENVOICE_MT_MODEL` | `OPENVOICE_MT_KEY` |
 | `embed` | `OPENVOICE_EMBED_URL` | `OPENVOICE_EMBED_MODEL` | `OPENVOICE_EMBED_KEY` |
 | `tts` (Labs) | `OPENVOICE_TTS_URL` | `OPENVOICE_TTS_MODEL` | `OPENVOICE_TTS_KEY` |
 
 - **The server** is the base URL, without `/v1`. The host adds the OpenAI-compatible routes `/v1/audio/transcriptions` (speech), `/v1/chat/completions` (text, translation), `/v1/embeddings` (notes) or `/v1/audio/speech` (speech output).
-- **The key** goes as `Authorization: Bearer <key>` to that stage's server and to no other. It is never logged and never returned by any route.
+- **The key** goes as `Authorization: Bearer <key>` on requests for its stage, even when stages share a base URL. It is never logged and never returned by any route. Translation uses the text connection, including its key, when both `OPENVOICE_MT_URL` and `OPENVOICE_MT_KEY` are unset. A model-only override keeps that connection. Set `OPENVOICE_MT_KEY` to an empty value to use the default server without authorization. An explicit `OPENVOICE_MT_URL` uses its own optional key.
 - **No key without https.** A key for a server off this device needs an `https` URL; otherwise the host refuses to start. A server on this device (`127.0.0.1`, `localhost`, `::1`) may use `http`.
 - **Health.** `GET /v1/health` reports each stage's `local` (on this device or not) and `host` (the server's host name; never its path or key), so a client can show where each stage runs.
   A stage counts as answering when its model is in the server's `/v1/models` list. For a stage off this device, the host also checks the stage's own list, where some servers (OpenRouter) keep those models: speech recognition in `/v1/audio/transcriptions/models`, embeddings in `/v1/embeddings/models`, speech output in `/v1/audio/speech/models`.

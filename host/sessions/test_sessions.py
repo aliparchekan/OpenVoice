@@ -107,6 +107,75 @@ def test_translation_uses_the_text_models_key_only_on_the_same_server(backend, m
     assert app_module.router.load()["mt"].key == "sk-mt"
 
 
+@pytest.mark.parametrize("llm_key, mt, mt_key", [
+    pytest.param("text-key", {"URL": "https://text.example.com/api", "KEY": "mt-key"}, "mt-key", id="same-base-distinct-keys"),
+    pytest.param("text-key", {"URL": "https://text.example.com/api"}, "", id="same-base-keyless-mt"),
+    pytest.param("", {"URL": "https://text.example.com/api", "KEY": "mt-key"}, "mt-key", id="same-base-keyless-llm"),
+    pytest.param("text-key", {"URL": "https://mt.example.org/api", "KEY": "mt-key"}, "mt-key", id="different-hosts"),
+    pytest.param("text-key", {"URL": "https://text.example.com/api/mt"}, "", id="nested-keyless-mt"),
+    pytest.param("text-key", {}, "text-key", id="default-mt"),
+    pytest.param("text-key", {"MODEL": "other-model"}, "text-key", id="mt-model-only"),
+    pytest.param("text-key", {"KEY": "mt-key"}, "mt-key", id="mt-key-only"),
+    pytest.param("text-key", {"KEY": ""}, "", id="explicit-empty-mt-key"),
+])
+def test_model_requests_use_each_stages_key(monkeypatch, backend, llm_key, mt, mt_key):
+    llm_url = "https://text.example.com/api"
+    mt_url = mt.get("URL", llm_url)
+    monkeypatch.setenv("OPENVOICE_LLM_URL", llm_url)
+    monkeypatch.setenv("OPENVOICE_LLM_MODEL", "shared-model")
+    monkeypatch.setenv("OPENVOICE_LLM_KEY", llm_key)
+    for setting, value in mt.items():
+        monkeypatch.setenv("OPENVOICE_MT_" + setting, value)
+    calls = []
+
+    def serve(req):
+        calls.append((req.method, str(req.url), req.headers.get("Authorization")))
+        if req.method == "GET":
+            assert req.url.path.endswith("/v1/models")
+            return httpx.Response(200, json={"data": [{"id": "shared-model"}, {"id": "other-model"}]})
+        assert req.url.path.endswith("/v1/chat/completions")
+        if json.loads(req.read()).get("stream"):
+            return sse_chat("Hi there.")
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Hi there."}, "finish_reason": "stop"}]})
+
+    with connect((httpx.MockTransport(serve), calls)) as c:
+        assert c.post("/v1/translate", json={"text": "Bonjour", "output_language": "en"}).json()["text"] == "Hi there."
+        assert c.post("/v1/respond", json={"text": "Say hi."}).json()["text"] == "Hi there."
+    mt_auth = f"Bearer {mt_key}" if mt_key else None
+    llm_auth = f"Bearer {llm_key}" if llm_key else None
+    assert calls == [
+        ("GET", mt_url + "/v1/models", mt_auth),
+        ("POST", mt_url + "/v1/chat/completions", mt_auth),
+        ("GET", llm_url + "/v1/models", llm_auth),
+        ("POST", llm_url + "/v1/chat/completions", llm_auth),
+    ]
+
+
+def test_health_probes_same_model_with_each_stages_key(monkeypatch, backend):
+    monkeypatch.setenv("OPENVOICE_LLM_URL", "https://api.example.com")
+    monkeypatch.setenv("OPENVOICE_MT_URL", "https://api.example.com")
+    monkeypatch.setenv("OPENVOICE_LLM_MODEL", "shared-model")
+    monkeypatch.setenv("OPENVOICE_LLM_KEY", "text-key")
+    monkeypatch.setenv("OPENVOICE_MT_KEY", "mt-key")
+    keys = []
+
+    def serve(req):
+        assert req.url.path == "/v1/models"
+        if req.url.host == "127.0.0.1":
+            return httpx.Response(200, json={"data": [{"id": "Qwen/Qwen3-ASR-1.7B"}]})
+        keys.append(req.headers.get("Authorization"))
+        if keys[-1] == "Bearer text-key":
+            return httpx.Response(200, json={"data": [{"id": "shared-model"}]})
+        return httpx.Response(403)
+
+    with TestClient(create_app(httpx.MockTransport(serve)), base_url="http://127.0.0.1") as c:
+        health = c.get("/v1/health").json()
+    assert health["status"] == "ok"
+    assert len(keys) == 2 and set(keys) == {"Bearer mt-key", "Bearer text-key"}
+    assert health["backends"]["llm"]["ok"] is True
+    assert health["backends"]["mt"]["ok"] is False
+
+
 def test_a_key_is_never_sent_off_the_device_without_https(monkeypatch):
     monkeypatch.setenv("OPENVOICE_ASR_URL", "http://192.168.1.20:8000")
     monkeypatch.setenv("OPENVOICE_ASR_KEY", "sk-test")
@@ -145,27 +214,40 @@ def test_health_finds_cloud_embed_and_tts_models_in_their_stage_lists(tmp_path, 
     monkeypatch.setenv("OPENVOICE_LABS", "1")  # speech output on (Labs)
     monkeypatch.setenv("OPENVOICE_EMBED_URL", "https://openrouter.ai/api")
     monkeypatch.setenv("OPENVOICE_EMBED_MODEL", "baai/bge-base-en-v1.5")
+    monkeypatch.setenv("OPENVOICE_EMBED_KEY", "embed-key")
     monkeypatch.setenv("OPENVOICE_TTS_URL", "https://openrouter.ai/api")
     monkeypatch.setenv("OPENVOICE_TTS_MODEL", "assemblyai/assemblyai-tts-1")
+    monkeypatch.setenv("OPENVOICE_TTS_KEY", "tts-key")
     lists = {"/v1/models": ["Qwen/Qwen3-ASR-1.7B", "mlx-community/Qwen3-4B-Instruct-2507-4bit"],
              "/api/v1/models": ["qwen/qwen3-14b"],  # the embed and tts models are not in the main list
              "/api/v1/embeddings/models": ["baai/bge-base-en-v1.5"],
              "/api/v1/audio/speech/models": ["assemblyai/assemblyai-tts-1"]}
-    paths = []
+    calls = []
+    clip = wav(b"\1\0" * 2400)
     def serve(req):
-        paths.append(req.url.path)
+        calls.append((req.url.path, req.headers.get("Authorization")))
+        if req.url.path == "/api/v1/embeddings":
+            texts = json.loads(req.read())["input"]
+            return httpx.Response(200, json={"data": [{"index": i, "embedding": [1.0, 0.0]} for i in range(len(texts))]})
+        if req.url.path == "/api/v1/audio/speech":
+            return httpx.Response(200, content=clip)
         return httpx.Response(200, json={"data": [{"id": i} for i in lists.get(req.url.path, [])]})
     with TestClient(create_app(httpx.MockTransport(serve)), base_url="http://127.0.0.1") as c:
         health = c.get("/v1/health").json()
+        assert indexed(c)["passages"] == 2
+        assert c.post("/v1/speak", json={"text": "Hello"}).content == clip
     assert health["status"] == "ok" and health["backends"]["embed"] == dict(
         ok=True, model="baai/bge-base-en-v1.5", local=False, host="openrouter.ai")
     assert health["backends"]["tts"] == dict(ok=True, model="assemblyai/assemblyai-tts-1", local=False, host="openrouter.ai")
     # Each cloud stage is looked up in its own list exactly once; a stage whose model the main list already
     # has is never tried against a separate list.
-    assert paths.count("/api/v1/embeddings/models") == 1 and paths.count("/api/v1/audio/speech/models") == 1
-    assert "/v1/audio/transcriptions/models" not in paths
+    assert calls.count(("/api/v1/embeddings/models", "Bearer embed-key")) == 1
+    assert calls.count(("/api/v1/audio/speech/models", "Bearer tts-key")) == 1
+    assert ("/api/v1/models", "Bearer embed-key") in calls and ("/api/v1/models", "Bearer tts-key") in calls
+    assert ("/api/v1/embeddings", "Bearer embed-key") in calls and ("/api/v1/audio/speech", "Bearer tts-key") in calls
+    assert all(path != "/v1/audio/transcriptions/models" for path, _ in calls)
     lists["/api/v1/embeddings/models"] = ["another/model"]  # a model the server doesn't have is still down
-    paths.clear()
+    calls.clear()
     with TestClient(create_app(httpx.MockTransport(serve)), base_url="http://127.0.0.1") as c:
         health = c.get("/v1/health").json()
     assert health["backends"]["embed"]["ok"] is False
@@ -198,6 +280,15 @@ def test_dictate(backend):
         assert result["warnings"] == [] and result["models"] == {"asr": "Qwen/Qwen3-ASR-1.7B"}
         assert b"OpenVoice" in backend[1][-1].content  # dictionary terms go to the speech model as hints
         assert post(c).json()["request_id"] != post(c).json()["request_id"]
+
+
+def test_asr_and_fast_asr_use_their_own_keys_on_loopback(backend, monkeypatch):
+    monkeypatch.setenv("OPENVOICE_ASR_KEY", "speech-key")
+    monkeypatch.setenv("OPENVOICE_ASR_FAST_URL", "http://127.0.0.1:8100")
+    with connect(backend) as c:
+        for speed in ("accurate", "fast"):
+            assert post(c, {"mode": "transcribe", "speed": speed}).status_code == 200
+    assert [r.headers.get("Authorization") for r in backend[1]] == ["Bearer speech-key", None]
 
 
 def test_openai_style_transcription_gives_the_clean_text(backend):
@@ -2169,6 +2260,31 @@ def test_the_host_warms_each_model_when_it_starts(backend, monkeypatch):
         assert wait_for(seen, 3) == [("/v1/audio/transcriptions", "Qwen/Qwen3-ASR-1.7B"),
                                      ("/v1/audio/transcriptions", "Qwen3-ASR-1.7B-4bit"),  # tried again once it is up
                                      ("/v1/chat/completions", "mlx-community/Qwen3-4B-Instruct-2507-4bit")]
+
+
+def test_local_mt_warmup_uses_its_own_key_on_the_text_server(backend, monkeypatch):
+    monkeypatch.setenv("OPENVOICE_WARM_UP", "1")
+    monkeypatch.setenv("OPENVOICE_LLM_KEY", "text-key")
+    monkeypatch.setenv("OPENVOICE_MT_URL", "http://127.0.0.1:8101")
+    monkeypatch.setenv("OPENVOICE_MT_KEY", "mt-key")
+    monkeypatch.setattr(app_module, "WARM_GAP", 0)
+    keys = []
+    transport = warm_backend([])
+
+    def serve(req):
+        if req.url.path == "/v1/chat/completions":
+            keys.append(req.headers.get("Authorization"))
+        return transport.handle_request(req)
+
+    with TestClient(create_app(httpx.MockTransport(serve), vad_factory=FakeVAD), base_url="http://127.0.0.1") as c:
+        assert wait_for(keys, 2) == ["Bearer mt-key", "Bearer text-key"]
+        keys.clear()
+        with c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+            ws.send_json({**START, "options": {"mode": "translate", "output_language": "zh"}})
+            assert ws.receive_json()["type"] == "ready"
+            assert wait_for(keys, 1) == ["Bearer mt-key"]
+            ws.send_json({"type": "stop"})
+            listen_events(ws, "done")
 
 
 @pytest.mark.parametrize("options, models", [

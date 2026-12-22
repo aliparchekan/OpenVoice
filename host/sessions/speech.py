@@ -38,10 +38,10 @@ def has_audio(wav):
     return False
 
 
-async def synthesize(client, url, model, text, voice="", language="auto"):
+async def synthesize(client, route, text, voice="", language="auto"):
     """WAV bytes for `text`. Raises httpx.RequestError or TimeoutError when the server can't be reached or doesn't
     finish in MAX_SECONDS, TooLong when the model stopped at its length limit, SpeechFailed otherwise."""
-    body = dict(model=model, input=text, response_format="wav")
+    body = dict(model=route.model, input=text, response_format="wav")
     if voice:
         body["voice"] = voice
     if name := LANGUAGES.get(language.split("-")[0].lower()):
@@ -49,7 +49,7 @@ async def synthesize(client, url, model, text, voice="", language="auto"):
     audio = bytearray()
     # The server sends nothing until the whole clip is made, so the read waits as long as the call may take.
     async with asyncio.timeout(MAX_SECONDS), client.stream(
-            "POST", url + "/v1/audio/speech", json=body, headers={"Accept-Encoding": "identity"},
+            "POST", route.url + "/v1/audio/speech", json=body, headers={"Accept-Encoding": "identity", **route.headers},
             timeout=MAX_SECONDS) as r:
         if r.status_code != 200:
             raise SpeechFailed(f"HTTP {r.status_code}")
