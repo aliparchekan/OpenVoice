@@ -2361,3 +2361,116 @@ def test_without_stutter_the_clean_up_is_unchanged():
     r, chats = styled("My name is Joe, Joe, John.", {})
     assert "The speaker stutters." not in chats[0][0]["content"]
     assert json.loads(chats[0][1]["content"])["transcript"] == "My name is Joe, Joe, John."
+
+
+@pytest.mark.parametrize("fast_key, count", [("same", 1), ("other", 2)])
+def test_fast_only_warms_each_distinct_route_once(backend, monkeypatch, fast_key, count):
+    monkeypatch.setenv("OPENVOICE_WARM_UP", "1")
+    monkeypatch.setenv("OPENVOICE_ASR_URL", "http://127.0.0.1:8103/")
+    monkeypatch.setenv("OPENVOICE_ASR_MODEL", "Qwen3-ASR-1.7B-4bit")
+    monkeypatch.delenv("OPENVOICE_ASR_FAST_URL")
+    monkeypatch.setenv("OPENVOICE_ASR_KEY", "same")
+    monkeypatch.setenv("OPENVOICE_ASR_FAST_KEY", fast_key)
+    transport, calls = backend
+    with listening(transport) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, "options": {"speed": "fast"}})
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json({"type": "stop"})
+        assert ws.receive_json()["type"] == "done"
+    warms = [r for r in calls if r.url.path == "/v1/audio/transcriptions"]
+    assert len(warms) == count
+    assert all(r.headers.get("X-OpenVoice-Work") == "warm" for r in warms)
+    assert {r.headers["Authorization"] for r in warms} == {"Bearer same", f"Bearer {fast_key}"}
+
+
+def test_stop_cancels_preview_before_final_and_preserves_last_short_frame(backend):
+    started, cancelled = threading.Event(), threading.Event()
+    audio = b"\1\0" * 11201
+    seen = []
+
+    async def serve(req):
+        if req.headers.get("X-OpenVoice-Work") == "partial":
+            started.set()
+            try:
+                await asyncio.sleep(3)
+            finally:
+                cancelled.set()
+        seen.append((cancelled.is_set(), wav(audio) in req.read()))
+        return httpx.Response(200, json={"text": "complete"})
+
+    with listening(httpx.MockTransport(serve)) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, "vad": {"model": "off"}, "options": {"mode": "transcribe"}})
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_bytes(audio)
+        assert started.wait(2)
+        ws.send_json({"type": "stop"})
+        events = listen_events(ws, "done")
+    assert seen == [(True, True)]
+    assert [e["type"] for e in events] == ["speech_start", "speech_end", "transcript", "final", "done"]
+
+
+def test_long_push_to_talk_limits_prefix_copies_and_keeps_the_complete_final(backend, monkeypatch):
+    monkeypatch.setenv("OPENVOICE_MAX_AUDIO_SECONDS", "60")
+    copies = []
+    original = app_module.vad_module.Segmenter.audio
+
+    def snapshot(segment):
+        data = original(segment)
+        copies.append(len(data))
+        return data
+
+    monkeypatch.setattr(app_module.vad_module.Segmenter, "audio", snapshot)
+    with listening(backend[0]) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, "vad": {"model": "off"}, "options": {"mode": "transcribe"}})
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws, 0, 30, 0)
+        ws.send_json({"type": "stop"})
+        events = listen_events(ws, "done")
+    assert copies[1] == 19 * 1024  # first preview at 608 ms
+    assert len(copies) <= 24  # one initial pre-roll and at most 23 previews, not a copy per 32 ms
+    calls = backend[1]
+    assert all(r.headers.get("X-OpenVoice-Work") == "partial" for r in calls[:-1])
+    assert "X-OpenVoice-Work" not in calls[-1].headers and wav(b"\1\0" * 480000) in calls[-1].read()
+    assert [e["result"]["text"] for e in events if e["type"] == "final"] == ["um hi there"]
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_worker_timing_fields_are_optional_local_and_filtered(backend, monkeypatch, remote):
+    if remote:
+        monkeypatch.setenv("OPENVOICE_ASR_URL", "https://asr.example")
+    requests = []
+
+    def serve(req):
+        requests.append(req)
+        return httpx.Response(200, json={"text": "complete", "asr_tokens": 7, "timings_ms": {
+            "asr_queue": 0, "asr_infer": True, "asr_prefill": 0, "asr_encode": -1, "total": -7, "extra": "hidden"}})
+
+    with listening(httpx.MockTransport(serve)) as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        ws.send_json({**START, "options": {"mode": "transcribe"}})
+        assert ws.receive_json()["type"] == "ready"
+        speak(ws)
+        events = listen_events(ws, "final")
+    assert len(requests) > 1
+    assert ("X-OpenVoice-Work" in requests[0].headers) is not remote
+    timings = events[-1]["result"]["timings_ms"]
+    assert ("asr_queue" in timings) is not remote
+    assert ("asr_prefill" in timings) is not remote and "asr_encode" not in timings
+    assert events[-1]["result"].get("asr_tokens") == (None if remote else 7)
+    assert "asr_infer" not in timings and "extra" not in timings and timings["total"] >= 0
+
+
+@pytest.mark.parametrize("context, expected", [(4096, 86), (80, 80)])
+def test_cleanup_budget_tracks_input_and_never_pastes_a_cutoff(backend, context, expected):
+    def serve(req):
+        if req.url.path.endswith("transcriptions"):
+            return httpx.Response(200, json={"text": "um hi there", "language": "en"})
+        if req.url.path.endswith("models"):
+            return httpx.Response(200, json={"data": [{"id": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+                                                       "max_model_len": context}]})
+        assert json.loads(req.read())["max_tokens"] == expected
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Hi there."}, "finish_reason": "length"}]})
+
+    with listening(httpx.MockTransport(serve)) as c:
+        body = post(c).json()
+    assert body["text"] == body["raw"] == "um hi there"
+    assert body["warnings"] == ["polish_failed"]

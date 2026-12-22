@@ -295,13 +295,16 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
     async def warm(name, tries=1):
         """One tiny real request to a model server; failures are ignored (a real request reports them). Only servers on
         this device: a cloud model has no weights here to page in, and each warm-up would be a billed request."""
+        if name == "asr_fast" and routes[name] == routes["asr"]:
+            name = "asr"  # Fast-only installs can point both routes (including credentials) at one worker.
         if not warm_on or not routes[name].local or time.monotonic() - warmed.get(name, -WARM_GAP) < WARM_GAP:
             return
         warmed[name] = time.monotonic()
         for attempt in range(tries):
             try:
                 if name.startswith("asr"):
-                    r = await app.state.client.post(urls[name] + "/v1/audio/transcriptions", headers=routes[name].headers,
+                    r = await app.state.client.post(urls[name] + "/v1/audio/transcriptions",
+                                                    headers=routes[name].headers | {"X-OpenVoice-Work": "warm"},
                                                     data={"model": models[name]},
                                                     files={"file": ("warm.wav", wav(WARM_AUDIO), "audio/wav")})
                 elif name == "embed":
@@ -483,7 +486,8 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         """The clean-up model's edit of `raw`, or None when it fails or the guard rejects it."""
         try:
             r = await app.state.client.post(urls["llm"] + "/v1/chat/completions", headers=routes["llm"].headers, json={
-                "model": models["llm"], "messages": prompts.messages(raw, opts), "temperature": 0})
+                "model": models["llm"], "messages": prompts.messages(raw, opts), "temperature": 0,
+                "max_tokens": await room("llm", 2 * len(raw) + 64)})
             r.raise_for_status()
             choice = r.json()["choices"][0]
             candidate = choice["message"]["content"]
@@ -619,7 +623,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         answer.set_result(bool(approve))
         return True
 
-    async def process(opts, pcm, start, decode_ms, emit=None, speaker=None, session_terms=None):
+    async def process(opts, pcm, start, decode_ms, emit=None, speaker=None, session_terms=None, *, preview=False):
         """speaker: in a labelled listen session, returns this utterance's label (or None) once the transcript is
         out, so the model is told who is talking. session_terms: in a listen session, terms from the user's notes
         found in earlier utterances; the recognizer gets them after the user's own."""
@@ -642,7 +646,10 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             if words:
                 data["prompt"] = ", ".join(words)
             try:
-                r = await app.state.client.post(urls[asr] + "/v1/audio/transcriptions", headers=routes[asr].headers, data=data,
+                headers = routes[asr].headers
+                if preview and routes[asr].local:
+                    headers["X-OpenVoice-Work"] = "partial"
+                r = await app.state.client.post(urls[asr] + "/v1/audio/transcriptions", headers=headers, data=data,
                                                 files={"file": ("audio.wav", wav(pcm), "audio/wav")})
                 if r.status_code == 503:
                     raise Fault(503, "backend_unavailable", "Recognizer is unavailable.")
@@ -662,6 +669,14 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             except (httpx.HTTPStatusError, ValueError, KeyError, TypeError):
                 raise Fault(502, "asr_failed", "Recognizer returned an invalid response.") from None
             timings["asr"] = round((time.monotonic()-t)*1000)
+            if routes[asr].local and isinstance(body.get("timings_ms"), dict):
+                for key in ("asr_queue", "asr_infer", "asr_encode", "asr_prefill", "asr_decode"):
+                    ms = body["timings_ms"].get(key)
+                    if type(ms) is int and 0 <= ms <= timings["asr"]:
+                        timings[key] = ms  # components of asr, never added to total
+                count = body.get("asr_tokens")
+                if type(count) is int and 0 <= count <= 1_000_000:
+                    extra["asr_tokens"] = count
             heard, raw = raw, without_noise(raw)
             if raw != heard:
                 warnings.append("noise_removed")  # a cough or sneeze written as a word, or only hesitation
@@ -1140,6 +1155,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         await ws.accept()
         # Bounded: while recognition lags, reading the socket pauses, so audio can't pile up (backpressure).
         lock, queue, tasks, labeller = asyncio.Lock(), asyncio.Queue(maxsize=QUEUED_UTTERANCES), [], None
+        partial_task = None
         waiting = [None]  # id of the action this session was last asked to confirm
         # With the utterance queue full, reading the socket pauses, so a spoken answer or a confirm message may only be
         # read after the 60 s wait: the action is then declined (safe). POST /v1/confirm still answers in time.
@@ -1266,7 +1282,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                 async def partial(n, pcm):
                     p = opts.model_copy(update=dict(mode="transcribe", output_language="", **partial_route))
                     try:
-                        result = await process(p, pcm, time.monotonic(), 0, session_terms=list(session_terms))
+                        result = await process(p, pcm, time.monotonic(), 0, session_terms=list(session_terms), preview=True)
                         if result["text"] and seg.active and current[0] == n:
                             await send(dict(type="partial", utterance=n, text=result["text"]))
                     except Fault:
@@ -1274,7 +1290,7 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
 
                 worker = asyncio.create_task(utterances())
                 tasks.append(worker)
-                buf, current, last_partial, partial_task = bytearray(), [0], 0, None
+                buf, current, last_partial = bytearray(), [0], 0
                 fed = started = 0  # bytes of audio scored so far; where the current utterance began (32 bytes = 1 ms)
 
                 def span():
@@ -1301,12 +1317,14 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                                                                    start_label(event[1], pause))))
                         elif event[0] == "end":
                             await queue.put((current[0], event[1], start_label(event[1], pause)))
-                    elif seg.active and partials:
-                        heard = len(seg.audio())
-                        if heard - last_partial >= 19200 and not (partial_task and not partial_task.done()):
-                            last_partial = heard  # about every 0.6 s of new speech, one at a time
+                    elif seg.active and partials and prob >= seg.end_prob:
+                        # Only join the chunks when sending a preview. As the prefix gets more expensive,
+                        # space full re-decodes 0.6–2 s apart. Keep the first previews responsive.
+                        heard = fed - started
+                        interval = max(19200, min(64000, last_partial // 5))
+                        if heard - last_partial >= interval and (partial_task is None or partial_task.done()):
+                            last_partial = heard
                             partial_task = asyncio.create_task(partial(current[0], seg.audio()))
-                            tasks.append(partial_task)
                 while True:
                     frame = await asyncio.wait_for(ws.receive(), timeout=30)
                     if frame["type"] == "websocket.disconnect":
@@ -1322,6 +1340,9 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                             continue
                         if msg != {"type": "stop"}:
                             raise invalid()
+                        partials = False  # the last short piece must not launch another preview
+                        if partial_task:
+                            partial_task.cancel()
                         if buf:  # the last piece, under 32 ms: scored padded, kept at its real length
                             await step(bytes(buf), vad(bytes(buf).ljust(vad_module.CHUNK_BYTES, b"\0")))
                         event = seg.flush()
@@ -1347,6 +1368,8 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
         except Exception as exc:
             await ws_fail(ws, exc)
         finally:
+            if partial_task:
+                partial_task.cancel()
             for task in tasks:
                 task.cancel()
             if labeller:
