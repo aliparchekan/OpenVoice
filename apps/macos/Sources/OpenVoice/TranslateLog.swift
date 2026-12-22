@@ -88,6 +88,12 @@ final class TranslateLog: ObservableObject {
         guard HostSupervisor.shared.hostIsUsable else {
             return .failure(Failure(message: tr("the host isn't running.", "主机没有运行。")))
         }
+        if StageEndpoints.shared.endpoints[.mt] == nil {
+            HostSupervisor.shared.requestTextModel()
+            if let wait = HostSupervisor.wait(for: [.llm], in: HostSupervisor.shared.states) {
+                return .failure(Failure(message: DictationController.describe(wait)))
+            }
+        }
         var request = URLRequest(url: HostAddress.httpURL(AppSettings.hostURL).appendingPathComponent("v1/translate"),
                                  timeoutInterval: 60)
         request.httpMethod = "POST"

@@ -348,6 +348,9 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             keeper = asyncio.create_task(keep_notes()) if index else None
             names = [k for k in ("asr", "asr_fast", "llm") if k in urls] + (["embed"] if index else [])
             names += ["mt"] if separate_mt else []
+            if os.getenv("OPENVOICE_WARM_TEXT_AT_START") == "0":
+                # No ten-minute retry loop for a text server intentionally left unloaded by the app.
+                names = [n for n in names if n not in ("llm", "mt") or urls[n] != "http://127.0.0.1:8101"]
             warmers = [asyncio.create_task(warm(n, WARM_TRIES)) for n in names]
             worker = asyncio.create_task(work_jobs()) if jobs_on else None
             for job in jobs.all():  # what a restart interrupted resumes, oldest first

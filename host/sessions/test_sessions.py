@@ -2474,3 +2474,15 @@ def test_cleanup_budget_tracks_input_and_never_pastes_a_cutoff(backend, context,
         body = post(c).json()
     assert body["text"] == body["raw"] == "um hi there"
     assert body["warnings"] == ["polish_failed"]
+
+
+def test_deferred_local_text_model_skips_startup_only(backend, monkeypatch):
+    monkeypatch.setenv("OPENVOICE_WARM_TEXT_AT_START", "0")
+    monkeypatch.setenv("OPENVOICE_WARM_UP", "1")
+    seen = []
+    with listening(warm_backend(seen)) as c:
+        assert wait_for(seen, 1) == [("/v1/audio/transcriptions", "Qwen/Qwen3-ASR-1.7B")]
+        with c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+            ws.send_json({**START, "options": {"mode": "polish"}})
+            assert ws.receive_json()["type"] == "ready"
+            assert wait_for(seen, 2)[1][0] == "/v1/chat/completions"

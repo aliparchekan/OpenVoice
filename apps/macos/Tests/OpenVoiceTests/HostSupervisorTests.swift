@@ -3,6 +3,22 @@ import Testing
 @testable import OpenVoice
 
 struct HostSupervisorTests {
+    @Test func textStartupRespectsHotkeysEndpointsAndRetainedServices() {
+        func policy(_ clean: Bool, _ keys: Bool, _ remote: Set<Stage> = [], installed: Bool = true,
+                    kept: Bool = false) -> HostSupervisor.TextStartup {
+            HostSupervisor.textStartup(cleanUp: clean, hotkeys: keys, elsewhere: remote, installed: installed, kept: kept)
+        }
+        #expect(policy(true, true) == .afterSpeech)
+        #expect(policy(true, false) == .afterSpeech)
+        #expect(policy(false, true) == .afterSpeech)
+        #expect(policy(false, false) == .deferred)
+        #expect(policy(false, false, kept: true) == .probeNow)
+        #expect(policy(false, false, installed: false) == .probeNow)
+        #expect(policy(true, true, [.llm]) == .afterSpeech)
+        #expect(policy(true, true, [.llm, .mt]) == .deferred)
+        #expect(policy(true, false, [.llm]) == .deferred)
+    }
+
     @Test func probesQuicklyAtLaunchThenBacksOff() {
         #expect(HostSupervisor.probeInterval(after: .zero) == .milliseconds(100))
         #expect(HostSupervisor.probeInterval(after: .seconds(5)) == .milliseconds(250))
