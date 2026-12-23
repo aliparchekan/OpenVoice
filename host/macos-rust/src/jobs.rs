@@ -337,7 +337,8 @@ impl Jobs {
         Ok((inner, job))
     }
 
-    pub async fn create(self, req: Request) -> Response {
+    /// `slots`: the four request slots /v1/dictate takes from.
+    pub async fn create(self, req: Request, slots: Arc<Semaphore>) -> Response {
         let inner = match self.on() {
             Ok(inner) => inner.clone(),
             Err(response) => return response,
@@ -354,7 +355,7 @@ impl Jobs {
                 .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
             return response;
         };
-        match accept(&inner, req).await {
+        match accept(&inner, req, &slots).await {
             Ok(job) => (StatusCode::ACCEPTED, Json(job)).into_response(),
             Err(response) => response,
         }
@@ -441,7 +442,10 @@ impl Jobs {
     }
 }
 
-async fn accept(inner: &Arc<Inner>, req: Request) -> Result<Value, Response> {
+async fn accept(inner: &Arc<Inner>, req: Request, slots: &Semaphore) -> Result<Value, Response> {
+    // As Python's `slot()`: reading the upload and decoding it (ffmpeg)
+    // count against the request slots.
+    let slot = slots.try_acquire().map_err(|_| dictate::busy())?;
     let max_pcm = inner.max_seconds * 32000;
     let (audio, given) = dictate::read_form(req, max_pcm, UPLOAD).await?;
     let options =
@@ -456,7 +460,8 @@ async fn accept(inner: &Arc<Inner>, req: Request) -> Result<Value, Response> {
             "A job transcribes, cleans up or translates.",
         ));
     }
-    let pcm = dictate::decode(audio.as_deref(), max_pcm)?;
+    let pcm = dictate::decode(audio.as_ref(), inner.max_seconds).await?;
+    drop(slot);
     if pcm.is_empty() {
         return Err(fail(
             StatusCode::BAD_REQUEST,
@@ -464,7 +469,6 @@ async fn accept(inner: &Arc<Inner>, req: Request) -> Result<Value, Response> {
             "The audio is empty.",
         ));
     }
-    let pcm = audio.as_ref().map(|a| a.slice_ref(pcm)).unwrap_or_default();
     let options = given.unwrap_or_else(|| json!({}));
     // Cutting and writing hours of audio stays off the session thread.
     let store = inner.clone();

@@ -181,6 +181,7 @@ fn app(
     // As Python's `slot()`: at most four HTTP requests run a model at once.
     let slots = Arc::new(tokio::sync::Semaphore::new(4));
     let dictate = dictate::Dictate::new(worker.clone(), slots.clone());
+    let job_slots = slots.clone();
     let openai = dictate.clone();
     let (translate_text, summarize_text, respond_text) = (
         text::Text::new(worker.clone(), slots.clone()),
@@ -219,7 +220,7 @@ fn app(
         .route(
             "/v1/jobs",
             get(move || async move { list.list() })
-                .post(move |req: Request| create.clone().create(req)),
+                .post(move |req: Request| create.clone().create(req, job_slots.clone())),
         )
         .route(
             "/v1/jobs/{id}",
@@ -314,7 +315,7 @@ fn capabilities(worker: Option<&worker::Worker>, jobs: &jobs::Jobs) -> Json<Valu
             modes.push("summarize");
         }
         let mut response = json!({
-            "contract": "0.9", "modes": modes, "audio_formats":["pcm_s16le"],
+            "contract": "0.9", "modes": modes, "audio_formats":["wav","pcm_s16le","m4a","webm","mp3"],
             "listen": {"available":true,"vad":"silero","vad_models":["silero","level","off"],
                        "speakers":diarizer::available(),
                        "speaker_model":diarizer::available().then_some(diarizer::MODEL_ID)},
