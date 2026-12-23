@@ -314,7 +314,7 @@ fn capabilities(worker: Option<&worker::Worker>, jobs: &jobs::Jobs) -> Json<Valu
             modes.push("summarize");
         }
         let mut response = json!({
-            "contract": "0.9", "modes": modes, "audio_formats":["pcm_s16le"],
+            "contract": "0.9", "modes": modes, "audio_formats":["wav","pcm_s16le","m4a","webm","mp3"],
             "listen": {"available":true,"vad":"silero","vad_models":["silero","level","off"],
                        "speakers":diarizer::available(),
                        "speaker_model":diarizer::available().then_some(diarizer::MODEL_ID)},

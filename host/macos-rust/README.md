@@ -622,12 +622,23 @@ so the sections below apply: `transcribe`, plus `polish`, `translate` and
 there. The response is a `DictateResult`. Without a chat stub, an omitted
 mode (polish) fails with `400 unsupported_option`.
 
-- Audio must be RIFF WAVE, PCM16, 16 kHz, mono (other chunks are skipped).
-  There is no ffmpeg: anything else gets `415 bad_audio`. All-zero audio
+- A RIFF WAVE file in PCM16, 16 kHz, mono is read as it is (other chunks
+  are skipped). As in Python, anything else (m4a, webm, mp3, another WAV)
+  goes through the `ffmpeg` on the host's `PATH`, with Python's command:
+  only pipe input is permitted, the first audio stream is taken and the
+  output stops a second past the limit. A file ffmpeg cannot read gets `415
+  bad_audio`, and so does one that takes it longer than the audio limit (30 s
+  when the limit is shorter), or an m4a whose index is at its end, since a
+  pipe cannot seek. Unlike Python, which answers `500`, a host without
+  ffmpeg answers `415` too. ffmpeg is stopped when its time is up or the
+  client leaves. All-zero audio
   gives `200` with empty `raw` and `text`, without a worker call.
 - PCM over `max_audio_seconds` (600 s, 19,200,000 bytes, by default) gets `413
   audio_too_long`. So does a body over the audio plus 1 MiB for options and
   framing, refused from `Content-Length` before reading, or as it arrives.
+  Unlike Python, that holds for a file ffmpeg would shorten too: a 48 kHz
+  stereo WAV is six times the size of its 16 kHz mono PCM, so it is refused
+  past a sixth of the limit.
 - Malformed multipart, a repeated `audio` or `options` part, missing audio,
   or options that are not a JSON object get `400 bad_request`. Unknown
   parts are ignored. The body must arrive within 60 seconds, else `408
@@ -651,10 +662,9 @@ with `response_format=text`.
 - The text is what `/v1/dictate` gives in polish mode with default options;
   a `model` of `transcribe` gives the plain transcript. Without a chat stub
   any other `model` gets `400 unsupported_option`, as dictate's omitted mode.
-- Audio, limits, slots and errors are dictate's: WAV PCM16 16 kHz mono only
-  (there is no ffmpeg, so a compressed recording gets `415 bad_audio`), `413`
-  over `max_audio_seconds`, one of the four request slots, and `502` or `503`
-  when recognition fails. As in Python, an empty file is silence (`200` with
+- Audio, limits, slots and errors are dictate's: the plain WAV or anything
+  ffmpeg reads, `413` over `max_audio_seconds`, one of the four request
+  slots, and `502` or `503` when recognition fails. As in Python, an empty file is silence (`200` with
   empty text), a second `file` or more than eight other fields is `400
   bad_request`, the last of a repeated field counts and other OpenAI fields
   are ignored.
@@ -686,7 +696,7 @@ and `host/jobs/__init__.py`, with the same routes, statuses and errors
   recording. Capabilities report `jobs: {enabled, modes, max_seconds}`, or
   `{enabled: false}`; `modes` lists `transcribe`, then `polish` and
   `translate` when configured.
-- **Submitting:** `POST /v1/jobs` takes the same multipart form and WAV as
+- **Submitting:** `POST /v1/jobs` takes the same multipart form and audio as
   dictate, up to the job limit, within 600 seconds. Options are parsed as
   for dictate; a mode other than transcribe, polish or translate gets `400
   unsupported_option`, and empty audio `400 bad_audio`. One upload runs at
@@ -859,7 +869,7 @@ Chinese names a dictionary lacks and PDF layout as Python finds them (see
 Notes), speech output (`/v1/speak`), the `instructions`
 and `stutter` options, options Python accepts in every mode (`style`,
 `clean_up`), dictate streaming (`?stream=1`), result caching by
-`request_id`, compressed audio and browser CORS support. Jobs persist only
+`request_id` and browser CORS support. Jobs persist only
 their own folder. Unsupported requests have no success stubs. Passing these
 focused checks and the [shared black-box suite](../../tests/contract/README.md)
 establishes neither parity nor architecture acceptance.

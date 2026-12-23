@@ -456,7 +456,7 @@ async fn accept(inner: &Arc<Inner>, req: Request) -> Result<Value, Response> {
             "A job transcribes, cleans up or translates.",
         ));
     }
-    let pcm = dictate::decode(audio.as_deref(), max_pcm)?;
+    let pcm = dictate::decode(audio.as_ref(), inner.max_seconds).await?;
     if pcm.is_empty() {
         return Err(fail(
             StatusCode::BAD_REQUEST,
@@ -464,7 +464,6 @@ async fn accept(inner: &Arc<Inner>, req: Request) -> Result<Value, Response> {
             "The audio is empty.",
         ));
     }
-    let pcm = audio.as_ref().map(|a| a.slice_ref(pcm)).unwrap_or_default();
     let options = given.unwrap_or_else(|| json!({}));
     // Cutting and writing hours of audio stays off the session thread.
     let store = inner.clone();

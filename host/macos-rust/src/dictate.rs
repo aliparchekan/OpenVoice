@@ -1,5 +1,6 @@
 // POST /v1/dictate: one finished recording, processed like one /v1/listen
-// utterance by `listen::process`. Only WAV PCM16 16 kHz mono is decoded.
+// utterance by `listen::process`. WAV PCM16 16 kHz mono is read as it is;
+// anything else goes through ffmpeg, as in Python.
 use crate::{
     listen::{self, Failure, Mode, Options, Waiter},
     worker::Worker,
@@ -12,8 +13,13 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
-use tokio::{sync::Semaphore, time::timeout};
+use std::{ffi::OsStr, process::Stdio, sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+    sync::Semaphore,
+    time::timeout,
+};
 
 pub(crate) const UPLOAD: Duration = Duration::from_secs(60);
 
@@ -41,13 +47,13 @@ impl Dictate {
     }
 
     async fn dictate(&self, req: Request) -> Result<Value, Response> {
-        let max_pcm = self.worker.as_ref().map_or(0, Worker::seconds) * 32000;
-        let (audio, given) = read_form(req, max_pcm, UPLOAD).await?;
+        let seconds = self.worker.as_ref().map_or(0, Worker::seconds);
+        let (audio, given) = read_form(req, seconds * 32000, UPLOAD).await?;
         let options =
             listen::options(given.as_ref(), self.worker.as_ref()).map_err(option_error)?;
         let worker = self.worker_for(&options)?;
-        let pcm = decode(audio.as_deref(), max_pcm)?;
-        processed(worker, pcm, &options).await
+        let pcm = decode(audio.as_ref(), seconds).await?;
+        processed(worker, &pcm, &options).await
     }
 
     /// The worker, when this host offers the options' mode.
@@ -193,20 +199,83 @@ fn split_form(body: &Bytes, boundary: &str) -> Result<(Option<Bytes>, Option<Val
     Ok((audio.map(|a| body.slice_ref(a)), given))
 }
 
-/// The PCM of a WAV upload of at most `max_pcm` bytes.
-pub(crate) fn decode(audio: Option<&[u8]>, max_pcm: usize) -> Result<&[u8], Response> {
+/// The PCM of an upload of at most `seconds`, as Python's `decode`: a WAV in
+/// PCM16, 16 kHz, mono is read as it is, anything else goes through the
+/// `ffmpeg` on this host's PATH, for at most the longer of 30 s and `seconds`.
+pub(crate) async fn decode(audio: Option<&Bytes>, seconds: usize) -> Result<Bytes, Response> {
     let audio = audio.ok_or_else(|| bad("Missing audio."))?;
-    let pcm = pcm(audio).ok_or_else(|| {
-        fail(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "bad_audio",
-            "Expected WAV PCM16 16 kHz mono.",
-        )
-    })?;
-    if pcm.len() > max_pcm {
+    match pcm(audio) {
+        Some(pcm) if pcm.len() > seconds * 32000 => Err(too_long()),
+        Some(pcm) => Ok(audio.slice_ref(pcm)),
+        None => {
+            let wait = Duration::from_secs(seconds.max(30) as u64);
+            converted(audio, seconds, "ffmpeg".as_ref(), wait).await
+        }
+    }
+}
+
+fn bad_audio(message: &str) -> Response {
+    fail(StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_audio", message)
+}
+
+/// `audio` as 16 kHz mono PCM16, by Python's ffmpeg command: only pipe input
+/// is permitted, including for nested protocols, and the output ends a
+/// second past the limit, so a longer recording is seen to be too long.
+async fn converted(
+    audio: &Bytes,
+    seconds: usize,
+    program: &OsStr,
+    wait: Duration,
+) -> Result<Bytes, Response> {
+    let limit = (seconds + 1).to_string();
+    // Unlike Python, which answers 500: without ffmpeg only the WAV is read.
+    let missing = || bad_audio("Expected WAV PCM16 16 kHz mono: no ffmpeg to convert this.");
+    let mut child = Command::new(program)
+        .args(["-nostdin", "-v", "error", "-xerror"])
+        .args([
+            "-protocol_whitelist",
+            "pipe",
+            "-i",
+            "pipe:0",
+            "-map",
+            "0:a:0",
+        ])
+        .args([
+            "-t", &limit, "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        // A timeout, or a client that leaves, stops it.
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| missing())?;
+    let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err(missing());
+    };
+    let mut pcm = Vec::new();
+    let run = async {
+        // ffmpeg may stop reading before the end (a broken file, the time
+        // limit): its exit status says which, not the failed write.
+        let feed = async move {
+            let _ = stdin.write_all(audio).await;
+        };
+        let (_, read) = tokio::join!(feed, stdout.read_to_end(&mut pcm));
+        read?;
+        child.wait().await
+    };
+    let Ok(status) = timeout(wait, run).await else {
+        // Stopped and waited for, as Python does, so that no process is left.
+        let _ = child.kill().await;
+        return Err(bad_audio("Audio decoding timed out."));
+    };
+    if pcm.len() > seconds * 32000 {
         return Err(too_long());
     }
-    Ok(pcm)
+    match status {
+        Ok(status) if status.success() => Ok(pcm.into()),
+        _ => Err(bad_audio("Cannot decode audio.")),
+    }
 }
 
 pub(crate) fn option_error(code: &'static str) -> Response {
@@ -373,6 +442,127 @@ mod tests {
             .unwrap_or_else(|_| panic!("the form was refused"));
         assert!(audio.is_none());
         assert_eq!(given, Some(serde_json::json!({})));
+    }
+
+    /// A stand-in for ffmpeg: a shell script in a folder of its own.
+    fn script(name: &str, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ov-ffmpeg-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("ffmpeg");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// `audio` through the stand-in at `program`, with a limit of `seconds`.
+    fn convert(
+        program: &std::path::Path,
+        audio: &'static [u8],
+        seconds: usize,
+        wait: Duration,
+    ) -> Result<Bytes, StatusCode> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let audio = Bytes::from_static(audio);
+        runtime
+            .block_on(converted(&audio, seconds, program.as_ref(), wait))
+            .map_err(|response| response.status())
+    }
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    // Python's command: only pipe input, the first audio stream, a second
+    // over the limit so that a longer recording is seen to be too long.
+    #[test]
+    fn ffmpeg_gets_pythons_command_and_the_upload_on_its_pipe() {
+        let program = script(
+            "ok",
+            r#"printf '%s ' "$@" > "$0.args"; /bin/cat > "$0.in"; printf abcd"#,
+        );
+        assert_eq!(convert(&program, b"an upload", 3, WAIT).unwrap(), "abcd");
+        let read = |suffix: &str| {
+            let mut path = program.clone().into_os_string();
+            path.push(suffix);
+            std::fs::read_to_string(path).unwrap()
+        };
+        assert_eq!(
+            read(".args"),
+            "-nostdin -v error -xerror -protocol_whitelist pipe -i pipe:0 -map 0:a:0 -t 4 \
+             -ac 1 -ar 16000 -f s16le pipe:1 "
+        );
+        assert_eq!(read(".in"), "an upload");
+    }
+
+    #[test]
+    fn a_failed_or_missing_ffmpeg_is_bad_audio() {
+        let program = script("fails", "printf abcd; exit 1");
+        assert_eq!(
+            convert(&program, b"x", 3, WAIT),
+            Err(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        );
+        let missing = program.with_file_name("no-such-program");
+        assert_eq!(
+            convert(&missing, b"x", 3, WAIT),
+            Err(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        );
+    }
+
+    // As Python: the length is checked before ffmpeg's exit status.
+    #[test]
+    fn more_than_the_limit_is_too_long() {
+        let program = script(
+            "long",
+            "/bin/dd if=/dev/zero bs=32002 count=1 2>/dev/null; exit 1",
+        );
+        assert_eq!(
+            convert(&program, b"x", 1, WAIT),
+            Err(StatusCode::PAYLOAD_TOO_LARGE)
+        );
+        let program = script("fits", "/bin/dd if=/dev/zero bs=32000 count=1 2>/dev/null");
+        assert_eq!(convert(&program, b"x", 1, WAIT).unwrap().len(), 32000);
+    }
+
+    // ffmpeg may write before it reads, and may stop reading: neither
+    // blocks, whatever the pipes hold.
+    #[test]
+    fn output_before_input_and_unread_input_do_not_block() {
+        static UPLOAD: [u8; 1 << 20] = [7; 1 << 20];
+        let program = script(
+            "eager",
+            "/bin/dd if=/dev/zero bs=1000 count=200 2>/dev/null; /bin/cat > /dev/null",
+        );
+        assert_eq!(convert(&program, &UPLOAD, 10, WAIT).unwrap().len(), 200_000);
+        let program = script("deaf", "printf abcd");
+        assert_eq!(convert(&program, &UPLOAD, 10, WAIT).unwrap(), "abcd");
+    }
+
+    #[test]
+    fn a_stuck_ffmpeg_times_out_and_is_stopped() {
+        let program = script("stuck", r#"echo $$ > "$0.pid"; exec /bin/sleep 30"#);
+        assert_eq!(
+            convert(&program, b"x", 3, Duration::from_secs(1)),
+            Err(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        );
+        let mut path = program.into_os_string();
+        path.push(".pid");
+        let pid = std::fs::read_to_string(path).unwrap();
+        let alive = || {
+            std::process::Command::new("/bin/kill")
+                .args(["-0", pid.trim()])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let end = std::time::Instant::now() + WAIT;
+        while alive() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(), "the process was left running");
     }
 
     fn wav(pcm: &[u8], format: [u8; 16]) -> Vec<u8> {

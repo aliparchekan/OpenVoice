@@ -42,9 +42,9 @@ impl Dictate {
     /// Dictation's clean text (polish mode with default options), or the
     /// plain transcript, and whether to answer with bare text.
     async fn transcribe(&self, req: Request) -> Result<(String, bool), Response> {
-        let max_pcm = self.worker.as_ref().map_or(0, Worker::seconds) * 32000;
+        let seconds = self.worker.as_ref().map_or(0, Worker::seconds);
         let (file, plain, as_text) =
-            dictate::read_parts(req, max_pcm, dictate::UPLOAD, split).await?;
+            dictate::read_parts(req, seconds * 32000, dictate::UPLOAD, split).await?;
         let given = if plain {
             json!({"mode":"transcribe"})
         } else {
@@ -54,14 +54,14 @@ impl Dictate {
         let worker = self.worker_for(&options)?;
         // As Python: an empty file is silence.
         let pcm = if file.is_empty() {
-            &[]
+            file
         } else {
-            dictate::decode(Some(&file), max_pcm)?
+            dictate::decode(Some(&file), seconds).await?
         };
         let text = if options.mode == Mode::Polish && pcm.len() > LONG {
-            long(worker, file.slice_ref(pcm), options).await?
+            long(worker, pcm, options).await?
         } else {
-            text(dictate::processed(worker, pcm, &options).await?)
+            text(dictate::processed(worker, &pcm, &options).await?)
         };
         Ok((text, as_text))
     }

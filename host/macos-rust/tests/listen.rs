@@ -65,7 +65,9 @@ impl Host {
             .env("OPENVOICE_MAX_AUDIO_SECONDS", "3")
             .env("OPENVOICE_EXPERIMENTAL_WORKER_TIMEOUT_MS", "3000")
             // --app warms its models; only the warm-up tests want that.
-            .env("OPENVOICE_WARM_UP", "0");
+            .env("OPENVOICE_WARM_UP", "0")
+            // No ffmpeg, wherever this runs, unless a test supplies one.
+            .env("PATH", "/var/empty");
         configure(&mut command, stub.local_addr().unwrap());
         let mut child = command
             .stdout(Stdio::piped())
@@ -662,7 +664,7 @@ fn configured_discovery_advertises_silero_level_and_off() {
     let host = Host::launch(false, true);
     assert_eq!(
         capabilities(&host),
-        json!({"contract":"0.9","modes":["transcribe"],"audio_formats":["pcm_s16le"],
+        json!({"contract":"0.9","modes":["transcribe"],"audio_formats":["wav","pcm_s16le","m4a","webm","mp3"],
         "listen":{"available":true,"vad":"silero","vad_models":["silero","level","off"],"speakers":false,"speaker_model":null},"max_audio_seconds":3,"jobs":{"enabled":false},
         "speeds":["accurate"],"max_dictionary_terms":500,"languages":["auto","en","zh"],
         "tools":{"enabled":false,"mcp":[]},"notes":{"enabled":false}})

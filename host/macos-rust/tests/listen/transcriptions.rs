@@ -7,7 +7,7 @@ use super::*;
 const SLOW: Duration = Duration::from_secs(30);
 
 /// A multipart form: the `file`, then text fields.
-fn form(file: Option<&[u8]>, fields: &[(&str, &str)]) -> Vec<u8> {
+pub(super) fn form(file: Option<&[u8]>, fields: &[(&str, &str)]) -> Vec<u8> {
     let mut body = Vec::new();
     if let Some(file) = file {
         body.extend(format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n").bytes());
@@ -54,7 +54,7 @@ fn send(addr: SocketAddr, method: &str, body: &[u8]) -> (u16, String, String) {
     )
 }
 
-fn post(addr: SocketAddr, body: &[u8]) -> (u16, Value) {
+pub(super) fn post(addr: SocketAddr, body: &[u8]) -> (u16, Value) {
     let (status, _, body) = send(addr, "POST", body);
     (status, serde_json::from_str(&body).unwrap())
 }
