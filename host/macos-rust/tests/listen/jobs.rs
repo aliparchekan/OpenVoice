@@ -412,3 +412,50 @@ fn a_large_upload_does_not_stall_other_requests() {
     eprintln!("probes {probes}, slowest {slowest:?}");
     assert!(slowest < Duration::from_millis(250), "slowest {slowest:?}");
 }
+
+// As Python: anything but the plain WAV goes through the `ffmpeg` on the
+// host's PATH, on every route that takes a recording. A stand-in here: what
+// it writes is what gets recognized.
+#[test]
+fn other_formats_go_through_ffmpeg_on_every_upload_route() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = Data::new();
+    let pcm = speech(100);
+    let out = data.0.join("out.pcm");
+    std::fs::write(&out, &pcm).unwrap();
+    let ffmpeg = data.0.join("ffmpeg");
+    let script = format!(
+        "#!/bin/sh\n/bin/cat > /dev/null\nexec /bin/cat '{}'\n",
+        out.display()
+    );
+    std::fs::write(&ffmpeg, script).unwrap();
+    std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let host = Host::configured(|cmd, addr| {
+        cmd.env("OPENVOICE_EXPERIMENTAL_ASR_PORT", addr.port().to_string())
+            .env("OPENVOICE_JOBS", "1")
+            .env("OPENVOICE_DATA_DIR", &data.0)
+            .env("PATH", &data.0);
+    });
+    let (addr, ogg) = (host.addr, &b"OggS not a wav"[..]);
+    // /v1/dictate: also a WAV that is not PCM16, 16 kHz, mono.
+    for upload in [ogg.to_vec(), wav(&speech(50), 2)] {
+        let body = form(Some(&upload), Some(TRANSCRIBE));
+        let client = std::thread::spawn(move || super::dictate::post(addr, &body));
+        reply(host.upload(&pcm), 200, &text("heard"));
+        let (status, result) = client.join().unwrap();
+        assert_eq!((status, &result["text"]), (200, &json!("heard")));
+    }
+    let body = super::transcriptions::form(Some(ogg), &[("model", "transcribe")]);
+    let client = std::thread::spawn(move || super::transcriptions::post(addr, &body));
+    reply(host.upload(&pcm), 200, &text("heard"));
+    assert_eq!(client.join().unwrap(), (200, json!({"text":"heard"})));
+    let head = format!("Content-Type: multipart/form-data; boundary={BOUNDARY}\r\n");
+    let body = form(Some(ogg), Some(TRANSCRIBE));
+    let (status, job) = http(&host, "POST", "/v1/jobs", &head, &body);
+    assert_eq!(status, 202, "{job}");
+    let (stream, size) = piece(&host);
+    assert_eq!(size, pcm.len());
+    reply(stream, 200, &text("heard"));
+    let id = job["id"].as_str().unwrap();
+    assert_eq!(poll(&host, id, "done")["text"], "heard");
+}
