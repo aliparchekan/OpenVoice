@@ -1,0 +1,2479 @@
+{
+ "source": "The Python prototype of talking with the Agent (host/sessions/talk.py, branch demo/talk-cua), Python 3.12.",
+ "backchannel": [
+  {
+   "text": "Yeah.",
+   "bare": "yeah",
+   "is_backchannel": true
+  },
+  {
+   "text": "Okay. Okay.",
+   "bare": "okayokay",
+   "is_backchannel": true
+  },
+  {
+   "text": "mm-hm",
+   "bare": "mmhm",
+   "is_backchannel": true
+  },
+  {
+   "text": "嗯嗯",
+   "bare": "嗯嗯",
+   "is_backchannel": true
+  },
+  {
+   "text": "",
+   "bare": "",
+   "is_backchannel": true
+  },
+  {
+   "text": "Okay, stop.",
+   "bare": "okaystop",
+   "is_backchannel": false
+  },
+  {
+   "text": "yeah",
+   "bare": "yeah",
+   "is_backchannel": true
+  },
+  {
+   "text": "Yes",
+   "bare": "yes",
+   "is_backchannel": true
+  },
+  {
+   "text": "uh-huh",
+   "bare": "uhhuh",
+   "is_backchannel": true
+  },
+  {
+   "text": "Right, right.",
+   "bare": "rightright",
+   "is_backchannel": true
+  },
+  {
+   "text": "I see.",
+   "bare": "isee",
+   "is_backchannel": true
+  },
+  {
+   "text": "Oh, okay.",
+   "bare": "ohokay",
+   "is_backchannel": true
+  },
+  {
+   "text": "Okay then, read it.",
+   "bare": "okaythenreadit",
+   "is_backchannel": false
+  },
+  {
+   "text": "no",
+   "bare": "no",
+   "is_backchannel": false
+  },
+  {
+   "text": "Hmm.",
+   "bare": "hmm",
+   "is_backchannel": true
+  },
+  {
+   "text": "好的",
+   "bare": "好的",
+   "is_backchannel": true
+  },
+  {
+   "text": "好的，继续",
+   "bare": "好的继续",
+   "is_backchannel": false
+  },
+  {
+   "text": "对对对",
+   "bare": "对对对",
+   "is_backchannel": true
+  },
+  {
+   "text": "Wow, really?",
+   "bare": "wowreally",
+   "is_backchannel": true
+  },
+  {
+   "text": "Stop.",
+   "bare": "stop",
+   "is_backchannel": false
+  },
+  {
+   "text": "MM",
+   "bare": "mm",
+   "is_backchannel": true
+  },
+  {
+   "text": "…",
+   "bare": "",
+   "is_backchannel": true
+  },
+  {
+   "text": "?!",
+   "bare": "",
+   "is_backchannel": true
+  },
+  {
+   "text": "ok ok ok",
+   "bare": "okokok",
+   "is_backchannel": true
+  },
+  {
+   "text": "Sure thing",
+   "bare": "surething",
+   "is_backchannel": false
+  },
+  {
+   "text": "um",
+   "bare": "um",
+   "is_backchannel": true
+  },
+  {
+   "text": "Um, what?",
+   "bare": "umwhat",
+   "is_backchannel": false
+  },
+  {
+   "text": "是啊",
+   "bare": "是啊",
+   "is_backchannel": true
+  },
+  {
+   "text": "cool",
+   "bare": "cool",
+   "is_backchannel": true
+  },
+  {
+   "text": "Cool beans",
+   "bare": "coolbeans",
+   "is_backchannel": false
+  },
+  {
+   "text": "Nice!",
+   "bare": "nice",
+   "is_backchannel": true
+  },
+  {
+   "text": "great",
+   "bare": "great",
+   "is_backchannel": true
+  },
+  {
+   "text": "uh",
+   "bare": "uh",
+   "is_backchannel": true
+  },
+  {
+   "text": "o k",
+   "bare": "ok",
+   "is_backchannel": true
+  }
+ ],
+ "unfinished": [
+  {
+   "text": "Should I use a?",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "Can you tell me about?",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "I went to the",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "What is.",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "How are you?",
+   "sounds_unfinished": false
+  },
+  {
+   "text": "What is it like?",
+   "sounds_unfinished": false
+  },
+  {
+   "text": "Where are you from?",
+   "sounds_unfinished": false
+  },
+  {
+   "text": "",
+   "sounds_unfinished": false
+  },
+  {
+   "text": "I want to go to",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "Who is it from?",
+   "sounds_unfinished": false
+  },
+  {
+   "text": "And then...",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "Well,",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "Tell me because",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "It's mine",
+   "sounds_unfinished": false
+  },
+  {
+   "text": "So",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "That is so",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "I’m",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "What's it about",
+   "sounds_unfinished": false
+  },
+  {
+   "text": "Read the email from",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "Send it to Dana",
+   "sounds_unfinished": false
+  },
+  {
+   "text": "if",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "Maybe…",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "The",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "I think I should",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "Where is that",
+   "sounds_unfinished": false
+  },
+  {
+   "text": "He said that",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "Is it like that",
+   "sounds_unfinished": true
+  },
+  {
+   "text": "…",
+   "sounds_unfinished": false
+  },
+  {
+   "text": "?",
+   "sounds_unfinished": false
+  },
+  {
+   "text": "It was my",
+   "sounds_unfinished": true
+  }
+ ],
+ "clauses": [
+  {
+   "text": "Yes, cats are easier, and",
+   "first": [
+    "Yes, cats are easier,",
+    " and"
+   ],
+   "later": [
+    null,
+    "Yes, cats are easier, and"
+   ],
+   "all": [
+    "Yes, cats are easier,"
+   ],
+   "rest": " and"
+  },
+  {
+   "text": "Go at 3.5 km",
+   "first": [
+    null,
+    "Go at 3.5 km"
+   ],
+   "later": [
+    null,
+    "Go at 3.5 km"
+   ],
+   "all": [],
+   "rest": "Go at 3.5 km"
+  },
+  {
+   "text": "One, two, three",
+   "first": [
+    null,
+    "One, two, three"
+   ],
+   "later": [
+    null,
+    "One, two, three"
+   ],
+   "all": [],
+   "rest": "One, two, three"
+  },
+  {
+   "text": "今天天气很好，我们",
+   "first": [
+    "今天天气很好，",
+    "我们"
+   ],
+   "later": [
+    null,
+    "今天天气很好，我们"
+   ],
+   "all": [
+    "今天天气很好，"
+   ],
+   "rest": "我们"
+  },
+  {
+   "text": "Hello! How can I help you today?",
+   "first": [
+    "Hello!",
+    " How can I help you today?"
+   ],
+   "later": [
+    "Hello!",
+    " How can I help you today?"
+   ],
+   "all": [
+    "Hello!"
+   ],
+   "rest": " How can I help you today?"
+  },
+  {
+   "text": "Sure. I can do that. Give me a moment",
+   "first": [
+    "Sure.",
+    " I can do that. Give me a moment"
+   ],
+   "later": [
+    "Sure.",
+    " I can do that. Give me a moment"
+   ],
+   "all": [
+    "Sure.",
+    "I can do that."
+   ],
+   "rest": " Give me a moment"
+  },
+  {
+   "text": "Once upon a time, in a quiet village nestled between misty mountains, there was a clockmaker named Elara. Her shop was small.",
+   "first": [
+    "Once upon a time,",
+    " in a quiet village nestled between misty mountains, there was a clockmaker named Elara. Her shop was small."
+   ],
+   "later": [
+    "Once upon a time, in a quiet village nestled between misty mountains, there was a clockmaker named Elara.",
+    " Her shop was small."
+   ],
+   "all": [
+    "Once upon a time,",
+    "in a quiet village nestled between misty mountains, there was a clockmaker named Elara."
+   ],
+   "rest": " Her shop was small."
+  },
+  {
+   "text": "No.",
+   "first": [
+    null,
+    "No."
+   ],
+   "later": [
+    null,
+    "No."
+   ],
+   "all": [],
+   "rest": "No."
+  },
+  {
+   "text": "Well; yes: it is. Go on",
+   "first": [
+    "Well; yes: it is.",
+    " Go on"
+   ],
+   "later": [
+    "Well; yes: it is.",
+    " Go on"
+   ],
+   "all": [
+    "Well; yes: it is."
+   ],
+   "rest": " Go on"
+  },
+  {
+   "text": "It costs $3.50, which is fine. Next!",
+   "first": [
+    "It costs $3.50,",
+    " which is fine. Next!"
+   ],
+   "later": [
+    "It costs $3.50, which is fine.",
+    " Next!"
+   ],
+   "all": [
+    "It costs $3.50,",
+    "which is fine."
+   ],
+   "rest": " Next!"
+  },
+  {
+   "text": "好的。我来处理，请稍等！然后呢",
+   "first": [
+    "好的。",
+    "我来处理，请稍等！然后呢"
+   ],
+   "later": [
+    "好的。",
+    "我来处理，请稍等！然后呢"
+   ],
+   "all": [
+    "好的。",
+    "我来处理，请稍等！"
+   ],
+   "rest": "然后呢"
+  },
+  {
+   "text": "A, b, c, d. E",
+   "first": [
+    "A, b, c,",
+    " d. E"
+   ],
+   "later": [
+    "A, b, c, d.",
+    " E"
+   ],
+   "all": [
+    "A, b, c,",
+    "d."
+   ],
+   "rest": " E"
+  },
+  {
+   "text": "Dr. Smith said hi. Then he left.",
+   "first": [
+    "Dr.",
+    " Smith said hi. Then he left."
+   ],
+   "later": [
+    "Dr.",
+    " Smith said hi. Then he left."
+   ],
+   "all": [
+    "Dr.",
+    "Smith said hi."
+   ],
+   "rest": " Then he left."
+  },
+  {
+   "text": "Wait...what? Yes.",
+   "first": [
+    "Wait...what?",
+    " Yes."
+   ],
+   "later": [
+    "Wait...what?",
+    " Yes."
+   ],
+   "all": [
+    "Wait...what?"
+   ],
+   "rest": " Yes."
+  },
+  {
+   "text": "One two three, four five six seven, eight.",
+   "first": [
+    "One two three,",
+    " four five six seven, eight."
+   ],
+   "later": [
+    null,
+    "One two three, four five six seven, eight."
+   ],
+   "all": [
+    "One two three,"
+   ],
+   "rest": " four five six seven, eight."
+  },
+  {
+   "text": "Dana Park, meeting rescheduled. Hi Sam,the meeting moved",
+   "first": [
+    "Dana Park, meeting rescheduled.",
+    " Hi Sam,the meeting moved"
+   ],
+   "later": [
+    "Dana Park, meeting rescheduled.",
+    " Hi Sam,the meeting moved"
+   ],
+   "all": [
+    "Dana Park, meeting rescheduled."
+   ],
+   "rest": " Hi Sam,the meeting moved"
+  },
+  {
+   "text": "",
+   "first": [
+    null,
+    ""
+   ],
+   "later": [
+    null,
+    ""
+   ],
+   "all": [],
+   "rest": ""
+  },
+  {
+   "text": "   ",
+   "first": [
+    null,
+    "   "
+   ],
+   "later": [
+    null,
+    "   "
+   ],
+   "all": [],
+   "rest": "   "
+  },
+  {
+   "text": "No punctuation at all here",
+   "first": [
+    null,
+    "No punctuation at all here"
+   ],
+   "later": [
+    null,
+    "No punctuation at all here"
+   ],
+   "all": [],
+   "rest": "No punctuation at all here"
+  },
+  {
+   "text": "Yes,\nit is.\nReally",
+   "first": [
+    "Yes,\nit is.",
+    "\nReally"
+   ],
+   "later": [
+    "Yes,\nit is.",
+    "\nReally"
+   ],
+   "all": [
+    "Yes,\nit is."
+   ],
+   "rest": "\nReally"
+  },
+  {
+   "text": "这是，好的，没问题。行",
+   "first": [
+    "这是，好的，没问题。",
+    "行"
+   ],
+   "later": [
+    "这是，好的，没问题。",
+    "行"
+   ],
+   "all": [
+    "这是，好的，没问题。"
+   ],
+   "rest": "行"
+  }
+ ],
+ "speakable": [
+  {
+   "text": "Great! 🚗 It’s **20°C**, 好的",
+   "speakable": "Great! It’s 20°C, 好的"
+  },
+  {
+   "text": "# Title\n\n- one\n- two",
+   "speakable": "Title - one - two"
+  },
+  {
+   "text": "`code` and _emphasis_ and *stars*",
+   "speakable": "code and emphasis and stars"
+  },
+  {
+   "text": "Café déjà vu",
+   "speakable": "Café déjà vu"
+  },
+  {
+   "text": "Á b",
+   "speakable": "A b"
+  },
+  {
+   "text": "Smile 😀👍🏽 done",
+   "speakable": "Smile done"
+  },
+  {
+   "text": "Price: ^5 ~ 3",
+   "speakable": "Price: 5 ~ 3"
+  },
+  {
+   "text": "a   b\t\nc",
+   "speakable": "a b c"
+  },
+  {
+   "text": "™ © ® ✓ →",
+   "speakable": "→"
+  },
+  {
+   "text": "Temperature 20°C or 68°F",
+   "speakable": "Temperature 20°C or 68°F"
+  },
+  {
+   "text": "Why don't scientists trust atoms? 😄",
+   "speakable": "Why don't scientists trust atoms?"
+  },
+  {
+   "text": "x² + y³",
+   "speakable": "x² + y³"
+  },
+  {
+   "text": "¨ ´ ` ˜",
+   "speakable": ""
+  },
+  {
+   "text": "",
+   "speakable": ""
+  },
+  {
+   "text": "🙂",
+   "speakable": ""
+  },
+  {
+   "text": "Tabs\tand spaces",
+   "speakable": "Tabs and spaces"
+  },
+  {
+   "text": "Yes, cats are easier, and",
+   "speakable": "Yes, cats are easier, and"
+  },
+  {
+   "text": "Go at 3.5 km",
+   "speakable": "Go at 3.5 km"
+  },
+  {
+   "text": "One, two, three",
+   "speakable": "One, two, three"
+  },
+  {
+   "text": "今天天气很好，我们",
+   "speakable": "今天天气很好，我们"
+  },
+  {
+   "text": "Hello! How can I help you today?",
+   "speakable": "Hello! How can I help you today?"
+  },
+  {
+   "text": "Sure. I can do that. Give me a moment",
+   "speakable": "Sure. I can do that. Give me a moment"
+  },
+  {
+   "text": "Once upon a time, in a quiet village nestled between misty mountains, there was a clockmaker named Elara. Her shop was small.",
+   "speakable": "Once upon a time, in a quiet village nestled between misty mountains, there was a clockmaker named Elara. Her shop was small."
+  },
+  {
+   "text": "No.",
+   "speakable": "No."
+  },
+  {
+   "text": "Well; yes: it is. Go on",
+   "speakable": "Well; yes: it is. Go on"
+  },
+  {
+   "text": "It costs $3.50, which is fine. Next!",
+   "speakable": "It costs $3.50, which is fine. Next!"
+  },
+  {
+   "text": "好的。我来处理，请稍等！然后呢",
+   "speakable": "好的。我来处理，请稍等！然后呢"
+  },
+  {
+   "text": "A, b, c, d. E",
+   "speakable": "A, b, c, d. E"
+  },
+  {
+   "text": "Dr. Smith said hi. Then he left.",
+   "speakable": "Dr. Smith said hi. Then he left."
+  },
+  {
+   "text": "Wait...what? Yes.",
+   "speakable": "Wait...what? Yes."
+  },
+  {
+   "text": "One two three, four five six seven, eight.",
+   "speakable": "One two three, four five six seven, eight."
+  },
+  {
+   "text": "Dana Park, meeting rescheduled. Hi Sam,the meeting moved",
+   "speakable": "Dana Park, meeting rescheduled. Hi Sam,the meeting moved"
+  },
+  {
+   "text": "",
+   "speakable": ""
+  },
+  {
+   "text": "   ",
+   "speakable": ""
+  },
+  {
+   "text": "No punctuation at all here",
+   "speakable": "No punctuation at all here"
+  },
+  {
+   "text": "Yes,\nit is.\nReally",
+   "speakable": "Yes, it is. Really"
+  },
+  {
+   "text": "这是，好的，没问题。行",
+   "speakable": "这是，好的，没问题。行"
+  }
+ ],
+ "for_voice": [
+  {
+   "text": "Budget meeting moved. From: Dana Kowalski. 10:42.",
+   "for_voice": "Budget meeting moved. From: Dana Kowalski. ten forty-two."
+  },
+  {
+   "text": "Due at 09:05, or 14:00, or 5:30 PM, or 10:00.",
+   "for_voice": "Due at nine oh five, or fourteen hundred, or five thirty p.m., or ten o'clock."
+  },
+  {
+   "text": "Call me at 416-555-0199 after 5 pm.",
+   "for_voice": "Call me at four one six, five five five, zero one nine nine after 5 p.m."
+  },
+  {
+   "text": "It costs $1,250.50, due on 3/15.",
+   "for_voice": "It costs one thousand two hundred fifty dollars and fifty cents, due on three fifteen."
+  },
+  {
+   "text": "Send it to dana@example.com.",
+   "for_voice": "Send it to dana at example dot com."
+  },
+  {
+   "text": "The latest release is v0.5.",
+   "for_voice": "The latest release is version zero point five."
+  },
+  {
+   "text": "The file is in ~/Documents/reports/2026.",
+   "for_voice": "The file is in Documents, reports, 2026."
+  },
+  {
+   "text": "It takes approx. 3 hrs, i.e. a while.",
+   "for_voice": "It takes approximately 3 hours, that is a while."
+  },
+  {
+   "text": "12 times 8 is 96, and 70% is fine at 23°C on 2026-12-23.",
+   "for_voice": "12 times 8 is 96, and 70% is fine at 23°C on 2026-12-23."
+  },
+  {
+   "text": "I am here; the ratio is 16:9:4 and and/or works.",
+   "for_voice": "I am here; the ratio is 16:9:4 and and, or works."
+  },
+  {
+   "text": "会议改到 10:42 了。",
+   "for_voice": "会议改到 10:42 了。"
+  },
+  {
+   "text": "From HR Team. Hr. Vs. nobody, 3 mins.",
+   "for_voice": "From HR Team. Hr. Vs. nobody, 3 minutes."
+  },
+  {
+   "text": "$1 or $2.05 or $1000000 or $999,999.99 or $12.345 or $1,2505",
+   "for_voice": "one dollar or two dollars and five cents or $1000000 or nine hundred ninety-nine thousand nine hundred ninety-nine dollars and ninety-nine cents or twelve dollars.345 or one dollar,2505"
+  },
+  {
+   "text": "Meet at 0:05, 12:00 am, 12:00, 23:59, 24:00, 7:60, 9:00 p.m. sharp",
+   "for_voice": "Meet at zero oh five, twelve a.m., twelve o'clock, twenty-three fifty-nine, 24:00, 7:60, nine p.m. sharp"
+  },
+  {
+   "text": "v1.2.3 and V2.0 and v10 and rev2.1",
+   "for_voice": "version one point two point three and V2.0 and v10 and rev2.1"
+  },
+  {
+   "text": "Dates 12/8/2026, 1/2, 31/12, 2026/12/23 and 5/6.",
+   "for_voice": "Dates 12, 8, 2026, one two, thirty-one twelve, 2026, 12, 23 and five six."
+  },
+  {
+   "text": "Ring 416.555.0199 or 416 555 0199 or 4165550199",
+   "for_voice": "Ring four one six, five five five, zero one nine nine or four one six, five five five, zero one nine nine or 4165550199"
+  },
+  {
+   "text": "a.b+c@mail.example.co.uk, x@y",
+   "for_voice": "a.b+c at mail dot example dot co dot uk, x@y"
+  },
+  {
+   "text": "e.g. this, vs. that, approx. 5 hr, 10 mins, 2 hrs.",
+   "for_voice": "for example this, versus that, approximately 5 hour, 10 minutes, 2 hours."
+  },
+  {
+   "text": "It is 7PM, 7 pm., 11a.m. and 3 P.M.",
+   "for_voice": "It is 7 p.m., 7 p.m., 11 a.m. and 3 p.m."
+  },
+  {
+   "text": "1 hr, 2 hrs, 3 mins later; chr and mins alone",
+   "for_voice": "1 hour, 2 hours, 3 minutes later; chr and mins alone"
+  },
+  {
+   "text": "~/a/b and x/y/z and 1/x",
+   "for_voice": "a, b and x, y, z and 1, x"
+  },
+  {
+   "text": "Version v0.05 costs $0.99",
+   "for_voice": "Version version zero point zero five costs zero dollars and ninety-nine cents"
+  },
+  {
+   "text": "At 10:5 or 1:234 or 100:20",
+   "for_voice": "At 10:5 or 1:234 or 100:20"
+  },
+  {
+   "text": "",
+   "for_voice": ""
+  },
+  {
+   "text": "No figures here.",
+   "for_voice": "No figures here."
+  },
+  {
+   "text": "His email is first.last@uni.edu.",
+   "for_voice": "His email is first.last at uni dot edu."
+  },
+  {
+   "text": "The score was 3:0 at 15:30.",
+   "for_voice": "The score was 3:0 at fifteen thirty."
+  },
+  {
+   "text": "Pay $5, $50, $500, $5,000.",
+   "for_voice": "Pay five dollars, fifty dollars, five hundred dollars, five thousand dollars."
+  }
+ ],
+ "number": [
+  {
+   "n": 0,
+   "words": "zero"
+  },
+  {
+   "n": 7,
+   "words": "seven"
+  },
+  {
+   "n": 13,
+   "words": "thirteen"
+  },
+  {
+   "n": 19,
+   "words": "nineteen"
+  },
+  {
+   "n": 20,
+   "words": "twenty"
+  },
+  {
+   "n": 21,
+   "words": "twenty-one"
+  },
+  {
+   "n": 40,
+   "words": "forty"
+  },
+  {
+   "n": 99,
+   "words": "ninety-nine"
+  },
+  {
+   "n": 100,
+   "words": "one hundred"
+  },
+  {
+   "n": 101,
+   "words": "one hundred one"
+  },
+  {
+   "n": 110,
+   "words": "one hundred ten"
+  },
+  {
+   "n": 342,
+   "words": "three hundred forty-two"
+  },
+  {
+   "n": 999,
+   "words": "nine hundred ninety-nine"
+  },
+  {
+   "n": 1000,
+   "words": "one thousand"
+  },
+  {
+   "n": 1001,
+   "words": "one thousand one"
+  },
+  {
+   "n": 1250,
+   "words": "one thousand two hundred fifty"
+  },
+  {
+   "n": 20000,
+   "words": "twenty thousand"
+  },
+  {
+   "n": 999999,
+   "words": "nine hundred ninety-nine thousand nine hundred ninety-nine"
+  }
+ ],
+ "when": [
+  {
+   "value": "2026-12-23 17:00",
+   "when": "Wednesday, December 23 at 5 PM"
+  },
+  {
+   "value": "2026-12-24T09:05",
+   "when": "Thursday, December 24 at 9:05 AM"
+  },
+  {
+   "value": "2026-13-45 99:00",
+   "when": "2026-13-45 99:00"
+  },
+  {
+   "value": "2026-12-23",
+   "when": "2026-12-23"
+  },
+  {
+   "value": "2026-02-29 10:00",
+   "when": "2026-02-29 10:00"
+  },
+  {
+   "value": "2028-02-29 00:00",
+   "when": "Tuesday, February 29 at 12 AM"
+  },
+  {
+   "value": "2026-12-23 12:30:59",
+   "when": "Wednesday, December 23 at 12:30 PM"
+  },
+  {
+   "value": "tomorrow at 5",
+   "when": "tomorrow at 5"
+  },
+  {
+   "value": "2026-01-01 12:00",
+   "when": "Thursday, January 1 at 12 PM"
+  },
+  {
+   "value": "1999-07-04 23:59",
+   "when": "Sunday, July 4 at 11:59 PM"
+  },
+  {
+   "value": "2026-12-23 5:00",
+   "when": "2026-12-23 5:00"
+  },
+  {
+   "value": "0000-01-01 00:00",
+   "when": "0000-01-01 00:00"
+  }
+ ],
+ "question": [
+  {
+   "action": {
+    "name": "create_reminder",
+    "arguments": {
+     "title": "Send slides to Dana",
+     "due": "2026-12-23 17:00",
+     "in_minutes": 0
+    }
+   },
+   "order": [
+    "title",
+    "due",
+    "in_minutes"
+   ],
+   "question": "Create reminder: Send slides to Dana, Wednesday, December 23 at 5 PM. Shall I go ahead?"
+  },
+  {
+   "action": {
+    "name": "create_reminder",
+    "arguments": {
+     "title": "Call Sam",
+     "due": "",
+     "in_minutes": 10
+    }
+   },
+   "order": [
+    "title",
+    "due",
+    "in_minutes"
+   ],
+   "question": "Create reminder: Call Sam, 10. Shall I go ahead?"
+  },
+  {
+   "action": {
+    "name": "run_shortcut",
+    "arguments": {
+     "name": "Morning"
+    }
+   },
+   "order": [
+    "name"
+   ],
+   "question": "Run shortcut: Morning. Shall I go ahead?"
+  },
+  {
+   "action": {
+    "name": "open_url",
+    "arguments": {}
+   },
+   "order": [],
+   "question": "Open url. Shall I go ahead?"
+  },
+  {
+   "action": {
+    "name": "open_url"
+   },
+   "order": [],
+   "question": "Open url. Shall I go ahead?"
+  },
+  {
+   "action": {
+    "kind": "app",
+    "label": "Let the agent use Outlook?",
+    "name": "do_on_mac"
+   },
+   "order": [],
+   "question": "Let the agent use Outlook?"
+  },
+  {
+   "action": {
+    "kind": "plan",
+    "label": "Open Mail and read the newest message ",
+    "name": "do_on_mac"
+   },
+   "order": [],
+   "question": "Open Mail and read the newest message. Shall I go ahead?"
+  },
+  {
+   "action": {
+    "name": "make_folder",
+    "arguments": {
+     "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+   },
+   "order": [
+    "name"
+   ],
+   "question": "Make folder: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx. Shall I go ahead?"
+  },
+  {
+   "action": {
+    "name": "set_volume",
+    "arguments": {
+     "level": 7,
+     "mute": false,
+     "note": null
+    }
+   },
+   "order": [
+    "level",
+    "mute",
+    "note"
+   ],
+   "question": "Set volume: 7. Shall I go ahead?"
+  },
+  {
+   "action": {
+    "name": "ring",
+    "arguments": {
+     "who": "Sam"
+    }
+   },
+   "order": [
+    "who"
+   ],
+   "question": "Ring: Sam. Shall I go ahead?"
+  },
+  {
+   "action": {
+    "name": "send_message",
+    "arguments": {
+     "to": "Dana",
+     "text": "",
+     "when": "2026-12-24T09:05",
+     "urgent": true
+    }
+   },
+   "order": [
+    "to",
+    "text",
+    "when",
+    "urgent"
+   ],
+   "question": "Send message: Dana, Thursday, December 24 at 9:05 AM, True. Shall I go ahead?"
+  },
+  {
+   "action": {
+    "kind": "plan",
+    "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "name": "do_on_mac"
+   },
+   "order": [],
+   "question": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx. Shall I go ahead?"
+  },
+  {
+   "action": {
+    "name": "note",
+    "arguments": {
+     "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+     "title": "Zürich"
+    }
+   },
+   "order": [
+    "text",
+    "title"
+   ],
+   "question": "Note: éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé. Shall I go ahead?"
+  }
+ ],
+ "heard": [
+  {
+   "chunks": [
+    [
+     "a b",
+     100
+    ],
+    [
+     "c d e f",
+     420
+    ]
+   ],
+   "played": 310,
+   "heard": "a b c d"
+  },
+  {
+   "chunks": [
+    [
+     "Hello there.",
+     900
+    ]
+   ],
+   "played": 0,
+   "heard": ""
+  },
+  {
+   "chunks": [
+    [
+     "Hello there.",
+     900
+    ]
+   ],
+   "played": 450,
+   "heard": "Hello"
+  },
+  {
+   "chunks": [
+    [
+     "Hello there.",
+     900
+    ]
+   ],
+   "played": 900,
+   "heard": "Hello there."
+  },
+  {
+   "chunks": [
+    [
+     "One two three four five six",
+     100
+    ]
+   ],
+   "played": 50,
+   "heard": ""
+  },
+  {
+   "chunks": [],
+   "played": 100,
+   "heard": ""
+  },
+  {
+   "chunks": [
+    [
+     "A.",
+     300
+    ],
+    [
+     "B c d.",
+     600
+    ],
+    [
+     "E f.",
+     400
+    ]
+   ],
+   "played": 1000,
+   "heard": "A. B c d."
+  },
+  {
+   "chunks": [
+    [
+     "好的，我来处理。",
+     1200
+    ]
+   ],
+   "played": 600,
+   "heard": ""
+  },
+  {
+   "chunks": [
+    [
+     "x",
+     0
+    ]
+   ],
+   "played": 0,
+   "heard": "x"
+  },
+  {
+   "chunks": [
+    [
+     "a b c",
+     250.5
+    ]
+   ],
+   "played": 125.25,
+   "heard": "a"
+  }
+ ],
+ "echo": [
+  {
+   "heard": "send me your slides for the Thursday demo",
+   "said": "Hi Sam, could you send me your slides for the Thursday demo by Wednesday at five?",
+   "echo": true
+  },
+  {
+   "heard": "Wait, which Thursday?",
+   "said": "your slides for the Thursday demo",
+   "echo": false
+  },
+  {
+   "heard": "Stop.",
+   "said": "Stop it now",
+   "echo": false
+  },
+  {
+   "heard": "",
+   "said": "anything",
+   "echo": false
+  },
+  {
+   "heard": "No, read me the other one instead",
+   "said": "I need to merge them before the dry run.",
+   "echo": false
+  },
+  {
+   "heard": "the the the",
+   "said": "the",
+   "echo": true
+  },
+  {
+   "heard": "Merge them before the dry run.",
+   "said": "I need to merge them before the dry run.",
+   "echo": true
+  },
+  {
+   "heard": "好的 好的",
+   "said": "好的 没问题",
+   "echo": true
+  },
+  {
+   "heard": "Hello World",
+   "said": "hello world again",
+   "echo": true
+  },
+  {
+   "heard": "a b c d e f g h i j",
+   "said": "a b c d e f g",
+   "echo": true
+  }
+ ],
+ "quiet_start": [
+  {
+   "samples": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    8192,
+    8192,
+    8192,
+    8192,
+    8192,
+    8192,
+    8192,
+    8192,
+    8192,
+    8192
+   ],
+   "start": 1040
+  },
+  {
+   "samples": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "start": 10
+  },
+  {
+   "samples": [
+    700,
+    700,
+    700
+   ],
+   "start": 0
+  },
+  {
+   "samples": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    -651,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "start": 0
+  },
+  {
+   "samples": [
+    650,
+    -650,
+    651
+   ],
+   "start": 0
+  },
+  {
+   "samples": [],
+   "start": 0
+  }
+ ]
+}

@@ -1,0 +1,82 @@
+<svg viewBox="0 0 1280 632" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="talk-structure-title talk-structure-desc">
+<title id="talk-structure-title">How talking with the Agent is built</title>
+<desc id="talk-structure-desc">The microphone and speaker connect over one socket to turn control in the host, which drives the speech, text and voice model servers; the text model can use tools.</desc>
+<defs>
+<marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+<polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+</marker>
+<marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+<polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+</marker>
+</defs>
+<rect width="1280" height="632" fill="#f5f5f5"/>
+<text x="40" y="62" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="26" font-weight="700" fill="#2d3142" text-anchor="start" letter-spacing="0">How talking with the Agent is built</text>
+<rect x="40" y="92" width="1200" height="476" rx="8" fill="none" stroke="#bfc0c0" stroke-width="1.4"/>
+<text x="60" y="120" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace" font-size="13" font-weight="500" fill="#4f5d75" text-anchor="start" letter-spacing="1">ON THIS MAC</text>
+<rect x="768" y="148" width="284" height="372" rx="8" fill="#ececec" stroke="#bfc0c0" stroke-width="1.4"/>
+<text x="910" y="172" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace" font-size="13" font-weight="500" fill="#4f5d75" text-anchor="middle" letter-spacing="1">MODEL SERVERS</text>
+<path d="M 252 232 H 368" fill="none" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="262.0" y="205" width="96.0" height="18" fill="#f5f5f5"/>
+<text x="310" y="218" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace" font-size="13" font-weight="500" fill="#4f5d75" text-anchor="middle" letter-spacing="0.6">YOUR VOICE</text>
+<path d="M 372 444 H 256" fill="none" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="285.5" y="417" width="53.0" height="18" fill="#f5f5f5"/>
+<text x="312" y="430" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace" font-size="13" font-weight="500" fill="#4f5d75" text-anchor="middle" letter-spacing="0.6">REPLY</text>
+<rect x="259.7" y="457" width="104.6" height="18" fill="#f5f5f5"/>
+<text x="312" y="470" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace" font-size="13" font-weight="500" fill="#4f5d75" text-anchor="middle" letter-spacing="0.6">PAUSE, STOP</text>
+<path d="M 648 212 H 784" fill="none" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="679.5" y="187" width="53.0" height="18" fill="#f5f5f5"/>
+<text x="706" y="200" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace" font-size="13" font-weight="500" fill="#4f5d75" text-anchor="middle" letter-spacing="0.6">AUDIO</text>
+<path d="M 788 244 H 652" fill="none" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="679.5" y="253" width="53.0" height="18" fill="#f5f5f5"/>
+<text x="706" y="266" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace" font-size="13" font-weight="500" fill="#4f5d75" text-anchor="middle" letter-spacing="0.6">WORDS</text>
+<path d="M 910 268 V 308" fill="none" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M 910 388 V 428" fill="none" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="919" y="401" width="44.4" height="18" fill="#f5f5f5"/>
+<text x="924" y="414" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace" font-size="13" font-weight="500" fill="#4f5d75" text-anchor="start" letter-spacing="0.6">TEXT</text>
+<path d="M 788 468 H 652" fill="none" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="679.5" y="441" width="53.0" height="18" fill="#f5f5f5"/>
+<text x="706" y="454" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace" font-size="13" font-weight="500" fill="#4f5d75" text-anchor="middle" letter-spacing="0.6">VOICE</text>
+<path d="M 1032 332 H 1084" fill="none" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M 1088 364 H 1036" fill="none" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M 1158 392 V 436" fill="none" stroke="#4f5d75" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+<rect x="64" y="184" width="188" height="96" rx="6" fill="#f5f5f5"/>
+<rect x="64" y="184" width="188" height="96" rx="6" fill="#ececec" stroke="#4f5d75" stroke-width="1.4"/>
+<text x="158.0" y="227.0" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="18" font-weight="600" fill="#2d3142" text-anchor="middle" letter-spacing="0">Microphone</text>
+<text x="158.0" y="251.0" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="15" font-weight="400" fill="#5a6580" text-anchor="middle" letter-spacing="0">the client removes echo</text>
+<rect x="64" y="396" width="188" height="96" rx="6" fill="#f5f5f5"/>
+<rect x="64" y="396" width="188" height="96" rx="6" fill="#ececec" stroke="#4f5d75" stroke-width="1.4"/>
+<text x="158.0" y="450.0" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="18" font-weight="600" fill="#2d3142" text-anchor="middle" letter-spacing="0">Speaker</text>
+<rect x="372" y="160" width="276" height="360" rx="6" fill="#fbece6" stroke="#bf4520" stroke-width="1.6"/>
+<text x="510" y="200" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="22" font-weight="600" fill="#bf4520" text-anchor="middle" letter-spacing="0">Turn control</text>
+<text x="510" y="224" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="15" font-weight="400" fill="#5a6580" text-anchor="middle" letter-spacing="0">in the host, on /v1/listen</text>
+<text x="396" y="272" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="17" font-weight="600" fill="#2d3142" text-anchor="start" letter-spacing="0">Hears</text>
+<text x="396" y="294" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="15" font-weight="400" fill="#5a6580" text-anchor="start" letter-spacing="0">when you start and stop</text>
+<text x="396" y="332" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="17" font-weight="600" fill="#2d3142" text-anchor="start" letter-spacing="0">Pauses</text>
+<text x="396" y="354" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="15" font-weight="400" fill="#5a6580" text-anchor="start" letter-spacing="0">the voice when you talk</text>
+<text x="396" y="392" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="17" font-weight="600" fill="#2d3142" text-anchor="start" letter-spacing="0">Decides</text>
+<text x="396" y="414" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="15" font-weight="400" fill="#5a6580" text-anchor="start" letter-spacing="0">carry on, or stop and listen</text>
+<text x="396" y="452" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="17" font-weight="600" fill="#2d3142" text-anchor="start" letter-spacing="0">Remembers</text>
+<text x="396" y="474" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="15" font-weight="400" fill="#5a6580" text-anchor="start" letter-spacing="0">what you heard, what it did</text>
+<rect x="788" y="188" width="244" height="80" rx="6" fill="#f5f5f5"/>
+<rect x="788" y="188" width="244" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1.4"/>
+<text x="910.0" y="223.0" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="18" font-weight="600" fill="#2d3142" text-anchor="middle" letter-spacing="0">Speech to text</text>
+<text x="910.0" y="247.0" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="15" font-weight="400" fill="#5a6580" text-anchor="middle" letter-spacing="0">/v1/audio/transcriptions</text>
+<rect x="788" y="308" width="244" height="80" rx="6" fill="#f5f5f5"/>
+<rect x="788" y="308" width="244" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1.4"/>
+<text x="910.0" y="343.0" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="18" font-weight="600" fill="#2d3142" text-anchor="middle" letter-spacing="0">Text model</text>
+<text x="910.0" y="367.0" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="15" font-weight="400" fill="#5a6580" text-anchor="middle" letter-spacing="0">/v1/chat/completions</text>
+<rect x="788" y="428" width="244" height="80" rx="6" fill="#f5f5f5"/>
+<rect x="788" y="428" width="244" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1.4"/>
+<text x="910.0" y="463.0" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="18" font-weight="600" fill="#2d3142" text-anchor="middle" letter-spacing="0">Voice</text>
+<text x="910.0" y="487.0" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="15" font-weight="400" fill="#5a6580" text-anchor="middle" letter-spacing="0">/v1/audio/speech, streamed</text>
+<rect x="1088" y="304" width="140" height="88" rx="6" fill="#f5f5f5"/>
+<rect x="1088" y="304" width="140" height="88" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1.4"/>
+<text x="1158.0" y="332.0" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="18" font-weight="600" fill="#2d3142" text-anchor="middle" letter-spacing="0">Tools</text>
+<text x="1158.0" y="356.0" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="14" font-weight="400" fill="#5a6580" text-anchor="middle" letter-spacing="0">weather, web,</text>
+<text x="1158.0" y="378.0" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="14" font-weight="400" fill="#5a6580" text-anchor="middle" letter-spacing="0">MCP actions</text>
+<rect x="1088" y="436" width="140" height="80" rx="6" fill="#f5f5f5"/>
+<rect x="1088" y="436" width="140" height="80" rx="6" fill="#f5f5f5" stroke="#4f5d75" stroke-width="1.4" stroke-dasharray="6,4"/>
+<text x="1158.0" y="471.0" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="18" font-weight="600" fill="#2d3142" text-anchor="middle" letter-spacing="0">Next</text>
+<text x="1158.0" y="495.0" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="14" font-weight="400" fill="#5a6580" text-anchor="middle" letter-spacing="0">computer use</text>
+<text x="40" y="604" font-family="'Segoe UI','Helvetica Neue',Arial,'Microsoft YaHei',sans-serif" font-size="17" font-weight="400" fill="#4f5d75" text-anchor="start" letter-spacing="0">Only weather and web lookups, when turned on, leave the Mac. Actions wait for your yes.</text>
+</svg>

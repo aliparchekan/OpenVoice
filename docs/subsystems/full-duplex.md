@@ -1,5 +1,89 @@
 # Full-Duplex
 
-Status: to be written (TBD).
+Status: Labs, off by default, until the Converse milestone. In the macOS Rust host (`host/macos-rust`, `src/listen/converse.rs` and `src/talk.rs`); the Python host does not have it, and no client in this repository uses it yet. The protocol is in the [reference](../reference.md#websocket-get-v1listen-the-streaming-route) ("Talking").
 
-Full-duplex barge-in: users can interrupt or rewind playback at any time. Covers barge-in latency and state recovery. Planned for the Converse milestone.
+**Owns:** talking with the Agent. The answers of a respond-mode session are spoken, and the user can talk over them. **Not a mode of its own:** it is Agent with a voice, so the same questions, tools, confirmations and history.
+
+## What changed
+
+Before, a session listened and then wrote: the microphone went in, text came out, and a spoken answer took a second request (`POST /v1/speak`) after the text was done. Now one `/v1/listen` socket carries the microphone in and the voice out at the same time, and the host listens, speaks and writes together:
+
+- The voice starts on the first sentence while the model is still writing the rest.
+- The microphone stays open while the voice plays, so the user can interrupt.
+- An answer can be taken back: the host starts on it early, and throws it away unseen if the user goes on.
+
+![How talking with the Agent is built](../talk-structure.svg)
+
+What did not change: sessions without `"talk": true` behave as before, there is still one streaming route (AGENTS.md), actions still ask first, and nothing leaves the device unless a stage is set to a cloud server or the web lookups are on.
+
+## Turning it on
+
+- The host runs with `OPENVOICE_LABS=1` and `OPENVOICE_TTS_URL`, an OpenAI-compatible `/v1/audio/speech` server that streams 24 kHz mono 16-bit PCM for `{"response_format": "pcm", "stream": true}`. `GET /v1/capabilities` then shows `listen.talk: true`.
+- A client sends `"talk": true` in `start`, in respond mode. Without the speech server, `start` gets `speak_off`.
+- `host/workers/start_local.sh` starts no such server on a Mac yet ([model-workers](model-workers.md)).
+
+## When a turn ends
+
+The host finds turns with the same voice detector as dictation, with its own timing:
+
+| Quiet after speech | What happens |
+|---|---|
+| 160 ms | The host starts on the answer: recognition, then the text model. Nothing is shown, spoken or done yet. |
+| 400 ms | The answer is shown and spoken. |
+| 1200 ms | The same, when the words sound unfinished ("Can you tell me about", "and"). |
+
+If the user goes on before then, the answer is thrown away unseen, and both parts are heard again as one request. The same holds when the user talks over the first second of an answer: it came too early.
+
+![What happens when you talk](../talk-turns.svg)
+
+## Talking over the voice
+
+- The voice is turned down as soon as speech is detected, about 0.1 s after it starts (`voice_pause`).
+- After 0.5 s, or when the user stops, the words decide. "Yeah", "okay", no words at all, or the voice's own words caught by the microphone: it goes on where it paused (`voice_resume`). Anything else stops it (`voice_stop`, `interrupted`) and is the next request.
+- While the user keeps talking, the words are read again every 0.3 s; after 3 s of nothing but such sounds, the voice goes on.
+- The conversation keeps an interrupted answer only as far as it was heard. The client reports what it played (`played`), so the model is never told it said something the user did not hear.
+
+## The voice
+
+- An answer goes to the speech model clause by clause: the first piece is a clause of three words or more, the later ones whole sentences. `say` names each piece as its voice starts.
+- Emoji and Markdown marks are left out, and English figures are given in words: the 0.6B voice said "10:42" as "ten to forty-two" and lost the end of a sentence with a phone number in it. What is shown stays as written.
+- The silence most pieces start with (up to 0.45 s) is cut.
+- The answer is written for listening: one or two sentences, no lists or symbols, longer only for a story, a joke or advice.
+
+## Actions
+
+- No tool runs, and no confirmation is asked, before the turn has ended: never for half a request.
+- A confirmation is spoken as well as sent: the action's name and what it is given ("Create reminder: Call Sam, Friday, December 25 at 5 PM. Shall I go ahead?"), so a yes is to something the user heard. A spoken yes or no answers it, also over the question. Anything else declines it and is a new request. "Go ahead." within 4 s of a yes means the same yes.
+- A tool that has started is not cut off. What the user says meanwhile is answered after it, and is never joined with the request that started it, so an action can't run twice. If the tool takes more than 0.2 s in silence, the voice says "One moment."
+- The model is shown the tool calls of earlier turns and their results, not only the words: without them it learned from its own answers to say things were done without calling the tool.
+
+## Speed
+
+- **Reading the instructions early.** When a talk opens (`--app`), the text model is sent the instructions and tools with a greeting whose answer is thrown away, so the first real answer does not wait for them.
+- **Staying warm.** macOS takes an idle model's memory back after about 15 s. While a talk lasts and nobody is speaking, the speech and text models get a tiny request every 5 s.
+- **The fast speech model** is used whenever the host has one.
+
+**Checked** on an M1 Max (32 GB) with Qwen3-ASR-1.7B 4-bit, Qwen3-4B-Instruct-2507 4-bit and Qwen3-TTS 0.6B in one local worker process, a scripted client playing recorded clips as the microphone in real time:
+
+| From | To | Time |
+|---|---|---|
+| the user's speech ends (160 ms after the last sound) | the voice starts | 0.5 s |
+| the user makes a sound over the voice | the voice is turned down | 0.08–0.09 s |
+| the voice is turned down for "Yeah." | it goes on | 0.7–0.8 s |
+| the user starts to interrupt | the voice has stopped | 0.8 s |
+| the interruption ends | the new answer is written; spoken | 0.4 s; 0.8–1.0 s |
+| a request for an action ends | its question is shown; spoken | 0.8–1.0 s; 1.3–1.4 s |
+
+Five conversations: two with a "yeah" and an interruption, three with an action confirmed by voice. That worker is not in the repository yet, so this is one machine and one set of models.
+
+## Echo
+
+The client removes its own playback from the microphone. The host only checks the words: sounds over the voice that are mostly the voice's own last words are not an interruption.
+
+## Not yet
+
+- A client: the macOS app does not talk yet.
+- The tone of voice (cheerful or gentle answers, matched to how the user sounds).
+- Computer use beside the conversation, with spoken progress.
+- The spoken question is English; "One moment." is English or Chinese.
+- Playback commands ("go back a paragraph") and rewind, in the [planned sequence](../full-duplex-sequence.svg).
