@@ -16,6 +16,9 @@ final class HostSupervisor: ObservableObject {
         case host, asr, asrFast, llm
         /// The embedding model for notes folders, run only while notes are on.
         case embed
+        /// Labs: the talk window's worker (host/workers/mlx_agent.py): the voice, with
+        /// the fast speech and text models in the same process (`carrying`).
+        case voice
 
         var id: String { rawValue }
         var port: Int {
@@ -25,6 +28,7 @@ final class HostSupervisor: ObservableObject {
             case .asrFast: 8103
             case .llm: 8101
             case .embed: 8106
+            case .voice: 8107
             }
         }
         @MainActor var label: String {
@@ -34,6 +38,7 @@ final class HostSupervisor: ObservableObject {
             case .asrFast: tr("Fast speech model", "快速语音模型")
             case .llm: tr("Text model", "文本模型")
             case .embed: tr("Notes model", "笔记模型")
+            case .voice: tr("Voice model", "语音输出模型")
             }
         }
         var logURL: URL { HostSupervisor.logDirectory.appending(path: "\(rawValue).log") }
@@ -58,6 +63,21 @@ final class HostSupervisor: ObservableObject {
     }
 
     @Published private(set) var states: [Service: State] = [:]
+
+    /// The talk window is on and its three models are on this Mac: one worker runs the voice, the fast speech model
+    /// and the text model, and the last two don't run on their own. Side by side, the servers slowed each other down.
+    @Published private(set) var carrying = false
+
+    private static var canCarry: Bool {
+        AppSettings.shared.agentTalk && bundledRuntime != nil && [SpeechModel.qwen.repo, textModel, voiceModel].allSatisfy(isDownloaded)
+    }
+
+    /// The process that answers for `service` now.
+    func server(of service: Service) -> Service { Self.server(of: service, carrying: carrying) }
+
+    nonisolated static func server(of service: Service, carrying: Bool) -> Service {
+        carrying && (service == .asrFast || service == .llm) ? .voice : service
+    }
 
     /// A model download's bytes so far and in all; `total` is 0 until known.
     struct Transfer: Equatable { var done: Int64 = 0, total: Int64 = 0 }
@@ -92,7 +112,7 @@ final class HostSupervisor: ObservableObject {
     /// `switching`, the speech server may be stopped under a session.
     nonisolated static func wait(for needed: [Service], in states: [Service: State], switching: Bool = false) -> Wait? {
         for service in needed {
-            if switching, service == .asr || service == .asrFast { return .loading(service) }
+            if switching, [.asr, .asrFast, .voice].contains(service) { return .loading(service) }
             switch states[service] {
             case .starting?: return .loading(service)
             case .notDownloaded?, .downloading?, .installing?: return .notDownloaded(service)
@@ -105,9 +125,13 @@ final class HostSupervisor: ObservableObject {
 
     /// Whether a session in `mode` must wait, and why.
     func wait(for mode: DictationMode, fast: Bool) -> Wait? {
-        Self.wait(for: Self.needed(for: mode, fast: fast, fastOnly: Self.fastOnly(),
-                                   elsewhere: Set(StageEndpoints.shared.endpoints.keys)),
-                  in: states, switching: switchingSpeed)
+        wait(for: Self.needed(for: mode, fast: fast, fastOnly: Self.fastOnly(),
+                              elsewhere: Set(StageEndpoints.shared.endpoints.keys)))
+    }
+
+    /// Whether something that needs `services` must wait, and why.
+    func wait(for services: [Service]) -> Wait? {
+        Self.wait(for: services.map(server(of:)), in: states, switching: switchingSpeed)
     }
 
     /// Whether any model server is loading its model, for the menu bar.
@@ -193,6 +217,8 @@ final class HostSupervisor: ObservableObject {
     }
     /// A speed change (or the fast model's install) waits for the session to end: it stops a speech server.
     private var speedPending = false
+    /// So does turning the talk window on or off (applyTalk).
+    private var talkPending = false
     /// Speed and speech-model switches, run one at a time: two at once could start 8100 twice (#321 review).
     private let switches = SerialTasks()
     /// One speech server is stopping and the other starting: no session starts (`wait`).
@@ -202,6 +228,7 @@ final class HostSupervisor: ObservableObject {
 
     func sessionEnded() {
         sessionRunning = false
+        if talkPending { applyTalk() }
         if speedPending { applySpeed() } else if restartPending { applyNotesAndTools() }
     }
 
@@ -222,6 +249,7 @@ final class HostSupervisor: ObservableObject {
         }), ours: Set(Self.ourPythons()))
         Self.stopLeftovers(sparing: Set(kept.values))
         exits = [:]
+        carrying = Self.canCarry
         // One after the other: a server the last quit kept for the other speed stops before this one's model loads.
         let speech = speechOrder
         speech.forEach { states[$0] = .starting }
@@ -240,7 +268,7 @@ final class HostSupervisor: ObservableObject {
     func stop() {
         var keep: [Service: pid_t] = [:]
         if AppSettings.shared.keepModelsLoaded {
-            for service in [Service.asr, .asrFast, .llm, .embed] where states[service] == .running {  // one still loading isn't kept
+            for service in [Service.asr, .asrFast, .llm, .embed, .voice] where states[service] == .running {  // one still loading isn't kept
                 if let pid = processes[service]?.processIdentifier ?? adopted[service] { keep[service] = pid }
             }
             let servers = Dictionary(uniqueKeysWithValues: keep.map { ($0.key.rawValue, $0.value) })
@@ -308,6 +336,13 @@ final class HostSupervisor: ObservableObject {
             // Passages are about 800 characters. Left to vLLM's defaults (32,768 tokens), it holds a 21 GB
             // cache and the text model can't start beside it.
             extra = ["--runner", "pooling", "--max-model-len", "2048", "--kv-cache-memory-bytes", "536870912"]
+        case .voice:
+            guard carrying, let voice = Self.snapshot(Self.voiceModel), let speech = Self.snapshot(SpeechModel.qwen.repo),
+                  let text = Self.snapshot(Self.textModel)
+            else { return AppSettings.shared.agentTalk && !Self.isDownloaded(Self.voiceModel) ? .notDownloaded : .notNeeded }
+            environment["PYTHONPATH"] = paths.joined(separator: ":")
+            return .run(executable: python, arguments: Self.talkArguments(speech: speech.path, text: text.path, voice: voice.path, host: host.path),
+                        environment: environment)
         case .asr, .asrFast:
             // Halves the speech servers' memory (start_local.sh).
             paths.append(host.appending(path: "src/host/workers/mlx_cache_profile").path)
@@ -322,7 +357,8 @@ final class HostSupervisor: ObservableObject {
             } else {
                 // A Cohere model is faster than the fast model already; the host is told there is none.
                 // With Accurate chosen it doesn't run either: one speech model in memory, not two.
-                guard !SpeechModel.chosen.isCohere, SpeechSpeed.chosen == .fast else { return .notNeeded }
+                guard !SpeechModel.chosen.isCohere, SpeechSpeed.chosen == .fast, server(of: .asrFast) == .asrFast
+                else { return .notNeeded }
                 if SpeechRuntime.chosen == .mlx {
                     guard let snapshot = Self.snapshot(SpeechModel.qwen.repo) else { return .notDownloaded }
                     environment["PYTHONPATH"] = paths.joined(separator: ":")
@@ -335,6 +371,7 @@ final class HostSupervisor: ObservableObject {
                 extra = ["--served-model-name", Self.fastName]
             }
         case .llm:
+            guard server(of: .llm) == .llm else { return .notNeeded }
             model = Self.textModel
             guard Self.isDownloaded(model) else { return .notDownloaded }
             extra = ["--max-model-len", "4096", "--max-num-seqs", "1", "--kv-cache-memory-bytes", "1073741824",
@@ -469,7 +506,7 @@ final class HostSupervisor: ObservableObject {
         var files = NotesAndTools.shared.hostFiles(
             python: host?.appending(path: "python/bin/python3").path,
             pythonPath: host.map { $0.appending(path: "site-packages").path + ":" + $0.appending(path: "src").path } ?? "")
-        files.environment.merge(Self.hostEnvironment(speech: .chosen, fastOnly: Self.fastOnly(),
+        files.environment.merge(Self.hostEnvironment(speech: .chosen, fastOnly: Self.fastOnly(), talking: carrying,
                                                      endpoints: StageEndpoints.shared.environment())) { $1 }
         return files
     }
@@ -477,13 +514,17 @@ final class HostSupervisor: ObservableObject {
     /// The host's speech settings: the chosen local model's, unless the user
     /// sent speech to another server, whose settings win.
     /// Only one speech server runs: with Accurate the host is told there is no fast one; with Fast both its speech
-    /// routes go to the fast one.
-    nonisolated static func hostEnvironment(speech: SpeechModel, fastOnly: Bool = false,
+    /// routes go to the fast one. While `talking`, the one worker has the fast speech model, the text model and the voice.
+    nonisolated static func hostEnvironment(speech: SpeechModel, fastOnly: Bool = false, talking: Bool = false,
                                             endpoints: [String: String]) -> [String: String] {
         let speed: [String: String] = speech.isCohere ? [:]
             : fastOnly ? ["OPENVOICE_ASR_URL": "http://127.0.0.1:\(Service.asrFast.port)", "OPENVOICE_ASR_MODEL": fastName]
             : ["OPENVOICE_ASR_FAST_URL": "none"]
-        return speech.hostEnvironment.merging(speed) { $1 }.merging(endpoints) { $1 }
+        let worker = "http://127.0.0.1:\(Service.voice.port)"
+        var talk = talking ? ["OPENVOICE_LABS": "1", "OPENVOICE_ASR_FAST_URL": worker, "OPENVOICE_LLM_URL": worker,
+                              "OPENVOICE_TTS_URL": worker, "OPENVOICE_TTS_MODEL": voiceModel] : [:]
+        if talking, fastOnly { talk["OPENVOICE_ASR_URL"] = worker }
+        return speech.hostEnvironment.merging(speed) { $1 }.merging(talk) { $1 }.merging(endpoints) { $1 }
     }
 
     nonisolated static let fastName = "Qwen3-ASR-1.7B-4bit"
@@ -497,6 +538,30 @@ final class HostSupervisor: ObservableObject {
 
     nonisolated static var fastInstalled: Bool {
         FileManager.default.fileExists(atPath: fastModel.appending(path: "model.safetensors").path)
+    }
+
+    /// The talk window's one worker, from the downloaded files of its three models.
+    nonisolated static func talkArguments(speech: String, text: String, voice: String, host: String) -> [String] {
+        ["-s", host + "/src/host/workers/mlx_agent.py", "--asr", speech, "--asr-bits", "4", "--llm", text, "--tts", voice,
+         "--port", String(Service.voice.port)]
+    }
+
+    /// The talk window was turned on or off, or one of its models came or went: what the one worker takes over stops
+    /// before it loads the same models, and starts again after it. Waits for a running session to end.
+    func applyTalk() {
+        guard !sessionRunning else { talkPending = true; return }
+        talkPending = false
+        switches.run { [self] in
+            carrying = Self.canCarry
+            let servers: [Service] = [.asrFast, .llm, .voice]
+            for service in servers where launch(service) == .notNeeded && (processes[service] != nil || adopted[service] != nil) {
+                await restart(service)  // stops it: nothing starts in its place
+            }
+            for service in servers where Self.needsStart(states[service], hasProcess: processes[service] != nil || adopted[service] != nil) {
+                await start(service)
+            }
+            applyNotesAndTools()
+        }
     }
 
     /// How the speech server on port 8100 runs `model`, from its downloaded files:
@@ -696,7 +761,8 @@ final class HostSupervisor: ObservableObject {
                                 : DownloadedModel(name: SpeechModel.qwen.name + " · Fast, for vLLM (unused)",
                                                   folder: fast, service: nil),
                DownloadedModel(name: "Qwen3 4B Instruct", folder: cached(textModel), service: .llm),
-               DownloadedModel(name: "Qwen3 Embedding 0.6B", folder: cached(embedModel), service: .embed)]
+               DownloadedModel(name: "Qwen3 Embedding 0.6B", folder: cached(embedModel), service: .embed),
+               DownloadedModel(name: "Qwen3 TTS 0.6B", folder: cached(voiceModel), service: .voice)]
         return all.filter { FileManager.default.fileExists(atPath: $0.folder.path) }
     }
 
@@ -746,7 +812,12 @@ final class HostSupervisor: ObservableObject {
     /// is still starting, and nothing is being downloaded or installed for it.
     func canRemove(_ model: DownloadedModel) -> Bool {
         guard let service = model.service else { return true }
-        return Self.canRemove(servers: Self.servers(from: service), states: states, installing: installer != nil)
+        return Self.canRemove(servers: servers(using: service), states: states, installing: installer != nil)
+    }
+
+    /// The servers that read `service`'s files: its own, and the talk window's worker.
+    private func servers(using service: Service) -> [Service] {
+        Self.servers(from: service) + (carrying && [.asr, .llm].contains(service) ? [.voice] : [])
     }
 
     /// `canRemove` for the servers that run from a model's files: none answers without the app having
@@ -766,7 +837,7 @@ final class HostSupervisor: ObservableObject {
     func remove(_ model: DownloadedModel) async -> Int64 {
         guard canRemove(model) else { return 0 }
         let folder = model.folder
-        let servers = model.service.map { Self.servers(from: $0) } ?? []
+        let servers = model.service.map(servers(using:)) ?? []
         let (children, kept) = Self.takeOut(servers, processes: &processes, adopted: &adopted)
         for process in children {
             process.terminate()
@@ -781,6 +852,7 @@ final class HostSupervisor: ObservableObject {
         }
         // Without the local text model, translation may follow the text model (StageEndpoints.environment).
         if model.service == .llm { applyEndpoints() }
+        if carrying != Self.canCarry { applyTalk() }
         // Without the fast model, the accurate one answers (`fastOnly`).
         if servers.contains(.asrFast) { applySpeed() }
         await HostStatus.shared.refresh()
@@ -854,6 +926,7 @@ final class HostSupervisor: ObservableObject {
         case .asr: SpeechModel.chosen.repo
         case .llm: textModel
         case .embed: embedModel
+        case .voice: voiceModel
         case .host, .asrFast: nil
         }
     }
@@ -924,7 +997,10 @@ final class HostSupervisor: ObservableObject {
             // its turn shows as loading, not as missing.
             let servers = Self.servers(from: service)
             servers.dropFirst().forEach { states[$0] = .starting }
-            Task { for server in servers { await start(server) } }
+            Task {
+                for server in servers { await start(server) }
+                if carrying != Self.canCarry { applyTalk() }  // the last of the talk window's three models
+            }
         } else {
             states[service] = .failed(tr("The download didn't finish; try again in the Model tab.",
                                          "下载没有完成，请在「模型」标签页重试。"))
@@ -959,6 +1035,8 @@ final class HostSupervisor: ObservableObject {
     nonisolated static let textModel = "mlx-community/Qwen3-4B-Instruct-2507-4bit"
     /// The host's default embedding model (OPENVOICE_EMBED_MODEL).
     nonisolated static let embedModel = "Qwen/Qwen3-Embedding-0.6B"
+    /// The talk window's voice (OPENVOICE_TTS_MODEL).
+    nonisolated static let voiceModel = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
     nonisolated private static let fastModel = modelDirectory.appending(path: "qwen3-asr-1.7b-q4")
 
     /// Whether a Hugging Face model is in the local cache, where

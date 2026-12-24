@@ -43,7 +43,7 @@ final class KnownWindows: ObservableObject {
     func kind(of window: NSWindow) -> OnboardingRules.OtherWindow? {
         if window === settings { return .settings }
         if window === permissionsCheck { return .permissionsCheck }
-        if window === AgentChat.shared.visibleWindow { return .agent }
+        if window === AgentChat.shared.visibleWindow || window === TalkChat.shared.visibleWindow { return .agent }
         if window === TranslateLog.shared.visibleWindow { return .translate }
         return nil
     }

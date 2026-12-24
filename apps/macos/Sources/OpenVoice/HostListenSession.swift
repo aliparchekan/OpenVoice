@@ -38,6 +38,8 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         case confirmRequest(id: String, label: String, timeoutSeconds: Int)
         /// Agent: the user's spoken yes or no to a `confirmRequest`.
         case confirmAnswered
+        /// Labs: what happened in a talk (`voice`), instead of the events above.
+        case talk(TalkEvent)
         /// One sentence failed; the session goes on. `retry`: its audio, to
         /// send again, when the host says trying again may help.
         case sentenceFailed(String, retry: SentenceAudio?)
@@ -81,6 +83,9 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
     }()
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
+    /// Talking: plays the Agent's voice. The host's voice pieces and orders go
+    /// to it from `queue`, without waiting for the main thread.
+    private let voice: TalkAudio?
 
     /// The host's mode for `mode`. Transcribe with clean-up is the host's
     /// `polish`: fillers, stutters and spoken self-corrections are removed,
@@ -105,11 +110,13 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
     /// `context`: where the text goes (AppContext).
     /// `form`: Summary's paragraph or bullets. `draft`: Agent writes the
     /// question down for the user to review (see hostMode).
+    /// `voice`: Labs, the session is a talk, and this plays its answers.
     init(hostBaseURL: URL, mode: DictationMode, outputLanguage: String?, endSilenceMs: Int,
          dictionary: [Vocabulary.Term], replacements: [Vocabulary.Replacement] = [], speed: String, cleanUp: Bool, history: [[String: String]] = [],
-         context: [String: String] = [:], form: String? = nil, pushToTalk: Bool = false, draft: Bool = false,
+         context: [String: String] = [:], form: String? = nil, pushToTalk: Bool = false, draft: Bool = false, voice: TalkAudio? = nil,
          onEvent: @escaping @MainActor @Sendable (Event) -> Void) {
         self.onEvent = onEvent
+        self.voice = voice
         var options: [String: Any] = ["mode": Self.hostMode(mode, cleanUp: cleanUp, draft: draft), "language": "auto", "speed": speed]
         if let outputLanguage {
             options["output_language"] = outputLanguage
@@ -134,14 +141,18 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
         }
         // The host summarizes each utterance on its own: in Summary,
         // push-to-talk makes everything said until stop one utterance.
-        let start: [String: Any] = [
+        var start: [String: Any] = [
             "type": "start",
             "audio": ["encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1],
             "options": options,
-            // Push-to-talk: no voice detection, so everything until stop is one utterance, pauses and all.
-            "vad": pushToTalk || mode == .summarize ? ["model": "off", "partials": true]
-                                                    : ["model": "silero", "end_silence_ms": endSilenceMs, "partials": true],
         ]
+        if voice != nil {
+            start["talk"] = true  // the host has its own rules for when a turn ends
+        } else {
+            // Push-to-talk: no voice detection, so everything until stop is one utterance, pauses and all.
+            start["vad"] = pushToTalk || mode == .summarize ? ["model": "off", "partials": true]
+                                                            : ["model": "silero", "end_silence_ms": endSilenceMs, "partials": true]
+        }
         let data = try! JSONSerialization.data(withJSONObject: start)
         startMessage = String(decoding: data, as: UTF8.self)
         self.options = try! JSONSerialization.data(withJSONObject: options)
@@ -181,6 +192,11 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
     /// Answers a `confirmRequest`.
     func confirm(id: String, approve: Bool) {
         send(["type": "confirm", "id": id, "approve": approve])
+    }
+
+    /// Talking: how much of the voice was played so far.
+    func played(ms: Double) {
+        send(["type": "played", "ms": Int(ms)])
     }
 
     /// Agent: the host forgets this session's exchanges, after answering
@@ -228,8 +244,11 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
             case .success(.string(let text)):
                 self.handle(text)
                 if !self.flags.withLock({ $0.isOver }) { self.receive() }
+            case .success(.data(let pcm)):
+                self.voice?.play(pcm)  // only a talk has any
+                self.receive()
             case .success:
-                self.receive()  // the host sends only text frames
+                self.receive()
             }
         }
     }
@@ -237,6 +256,14 @@ final class HostListenSession: NSObject, URLSessionWebSocketDelegate, @unchecked
     private func handle(_ text: String) {
         guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
               let type = object["type"] as? String else { return }
+        if let voice {
+            switch type {
+            case "voice_pause": return voice.pause()
+            case "voice_resume": return voice.resume()
+            case "voice_stop": return voice.drop()
+            default: if let event = TalkEvent(object) { return deliver(.talk(event)) }
+            }
+        }
         switch type {
         case "ready":
             deliver(.ready)

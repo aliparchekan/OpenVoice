@@ -159,7 +159,10 @@ struct OnboardingView: View {
     /// uncover it. Hidden, they keep what they show, as when closed.
     private func hideBlockedWindows() {
         let stage = KnownWindows.shared.walkthrough
-        if OnboardingRules.blocks(.agent, during: stage) { AgentChat.shared.visibleWindow?.orderOut(nil) }
+        if OnboardingRules.blocks(.agent, during: stage) {
+            AgentChat.shared.visibleWindow?.orderOut(nil)
+            TalkChat.shared.close()
+        }
         if OnboardingRules.blocks(.translate, during: stage) { TranslateLog.shared.visibleWindow?.orderOut(nil) }
     }
 
@@ -719,7 +722,7 @@ private struct ModelDownloadRow: View {
                     Text(detail).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                switch supervisor.states[service] {
+                switch supervisor.states[supervisor.server(of: service)] {
                 case .downloading:
                     Button(tr("Cancel", "取消")) { supervisor.cancelDownload(service) }
                 case .failed where supervisor.canDownload(service):

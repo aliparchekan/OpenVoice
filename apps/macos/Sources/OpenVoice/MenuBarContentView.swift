@@ -92,6 +92,12 @@ struct MenuBarContentView: View {
                     AgentChat.shared.open()
                 }
                 .disabled(blocked(.agent))
+                if settings.agentTalk {
+                    MenuRow(title: tr("Talk Window", "对话窗口")) {
+                        TalkChat.shared.open()
+                    }
+                    .disabled(blocked(.agent))
+                }
                 MenuRow(title: tr("Settings…", "设置…")) {
                     openWindow(id: "settings")
                     NSApp.activate(ignoringOtherApps: true)

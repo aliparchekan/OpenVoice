@@ -81,7 +81,7 @@ private struct MenuBarIcon: View {
         let agent = AgentChat.shared
         return controller.status == .listening || controller.status == .finishing
             || agent.isListening || agent.isThinking || agent.isAsking || agent.pendingAction != nil
-            || TranslateLog.shared.isListening
+            || TranslateLog.shared.isListening || TalkChat.shared.isLive
     }
 
     /// Opens the walkthrough in front, as OnboardingRules.opening says.

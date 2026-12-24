@@ -184,6 +184,23 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
   in the common `mcpServers` format); Reload applies an edit. A change
   restarts the built-in host, which takes a few seconds; the models keep
   running. A host the app didn't start keeps its own settings.
+- **Talk with Agent aloud (Labs)**, in Settings → Labs, off by default:
+  adds a **Talk** tab and a **Talk Window** row in the menu bar, which open
+  the talk window. It floats over other apps like the Agent window; Agent
+  answers with a voice, and you can talk over it. Words that interrupt stop
+  it, "yeah" doesn't. An action asks first, aloud and with buttons, and is
+  shown as done once its tool reports back. The talk lasts until **End**,
+  Esc in the window or closing it; dictation and the Agent hotkey wait until
+  then. macOS removes the Mac's own sound from the microphone (voice
+  processing), so speakers work, not only headphones.
+  - **Needs** the Rust host and three models: Qwen3-ASR and the text model,
+    which the app uses anyway, and the voice (Qwen3 TTS 0.6B, 2.5 GB,
+    downloaded in the Model tab). While this is on they run in one process
+    (`host/workers/mlx_agent.py`, port 8107) instead of a server each, and
+    the other modes use it too. With Accurate speech chosen, that server
+    runs as well.
+  - **Not yet:** typing in this window, a hotkey, and going on when the
+    microphone or speaker changes (the talk ends and says so).
 - **Model**: a dropdown for each stage, with Download and its state
   beside it. Speech: Qwen3-ASR 1.7B Accurate (the default) or Fast (the
   host's smaller model, sent as `options.speed`, installed here),

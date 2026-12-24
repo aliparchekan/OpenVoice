@@ -101,7 +101,7 @@ final class AgentChat: ObservableObject {
             return
         }
         // Only the text model answers a typed question.
-        if let wait = HostSupervisor.wait(for: [.llm], in: supervisor.states) {
+        if let wait = supervisor.wait(for: [.llm]) {
             add(question: question, answer: tr("Failed: ", "失败：") + DictationController.describe(wait), failed: true)
             return
         }

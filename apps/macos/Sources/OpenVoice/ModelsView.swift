@@ -76,6 +76,13 @@ struct ModelsView: View {
                     }
                     progress(of: .embed)
                 }
+                if settings.agentTalk {
+                    HStack {
+                        LabeledContent(tr("Talk window's voice", "对话窗口的声音"), value: "Qwen3 TTS 0.6B (2.5 GB)")
+                        state(of: .voice)
+                    }
+                    progress(of: .voice)
+                }
                 notes
             }
 
@@ -297,7 +304,7 @@ struct ModelsView: View {
 
     /// Download, its progress or Try Again, Loading or Ready, for the model `service` runs.
     @ViewBuilder private func state(of service: HostSupervisor.Service) -> some View {
-        switch supervisor.states[service] {
+        switch supervisor.states[supervisor.server(of: service)] {
         case .downloading:
             Button(tr("Cancel", "取消")) { supervisor.cancelDownload(service) }
         case .failed where supervisor.canDownload(service):
@@ -364,7 +371,7 @@ struct ModelsView: View {
                 Spacer()
                 Button(tr("Install", "安装")) { supervisor.installFastModel() }
             }
-        } else if !host.fastAvailable && supervisor.states[.asrFast] != .starting && !supervisor.switchingSpeed {
+        } else if !host.fastAvailable && supervisor.states[supervisor.server(of: .asrFast)] != .starting && !supervisor.switchingSpeed {
             // With Fast chosen, the fast model is the only speech server (HostSupervisor.fastOnly).
             Text(HostSupervisor.fastOnly()
                  ? tr("The fast speech model isn't answering, so dictation can't run. Choose Accurate, or quit and reopen OpenVoice.",
@@ -385,7 +392,7 @@ struct ModelsView: View {
         case "embed": .embed
         default: nil
         }
-        return service.map { supervisor.states[$0] == .starting } ?? false
+        return service.map { supervisor.states[supervisor.server(of: $0)] == .starting } ?? false
     }
 
     private func label(for key: String) -> String {
