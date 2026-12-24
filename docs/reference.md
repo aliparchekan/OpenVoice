@@ -4,7 +4,7 @@ This is the only interface between OpenVoice clients (desktop input method, phon
 
 Machine-readable form of the HTTP part: [`openapi.yaml`](openapi.yaml). The one WebSocket, `/v1/listen`, is specified below only (OpenAPI has no WebSocket type).
 
-**Status:** all of this API is on `main` (`host/`). The speaker fields in `/v1/listen` are a Labs feature until the Meetings milestone, and `POST /v1/speak` until the Speak milestone. How the host is built behind it: [subsystems/](subsystems/README.md).
+**Status:** all of this API is on `main` (`host/`). The speaker fields in `/v1/listen` are a Labs feature until the Meetings milestone, and `POST /v1/speak` until the Speak milestone. `talk` in `/v1/listen` is a Labs feature until Converse, in the macOS Rust host (`host/macos-rust`) only. How the host is built behind it: [subsystems/](subsystems/README.md).
 
 ## Principles
 
@@ -137,7 +137,7 @@ The LLM never causes an error response; its failures become `warnings: ["polish_
   "contract": "0.9",
   "modes": ["transcribe", "polish", "translate", "respond", "summarize"],
   "listen": {"available": true, "vad": "silero", "vad_models": ["silero", "level", "off"],
-             "speakers": true, "speaker_model": "nemotron-3-diarization-q8_0"},
+             "speakers": true, "speaker_model": "nemotron-3-diarization-q8_0", "talk": false},
   "speeds": ["accurate", "fast"],
   "output_languages": ["ar", "bn", "cs", "de", "en", "es", "fa", "fr", "gu", "he", "hi", "id", "it", "ja", "km", "ko",
                        "mr", "ms", "my", "nl", "pl", "pt", "ru", "ta", "te", "th", "tl", "tr", "uk", "ur", "vi", "yue",
@@ -276,11 +276,12 @@ This is the one streaming route (#47). The client streams the microphone. The ho
 
 | Message | When | Notes |
 |---|---|---|
-| `start` | first, within 30 s | `{"type": "start", "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}, "options"?: DictateOptions, "vad"?: {"model": "silero" \| "level" \| "off", "end_silence_ms": 512, "partials": true}, "speakers"?: false}`. `audio` must be exactly this. |
+| `start` | first, within 30 s | `{"type": "start", "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}, "options"?: DictateOptions, "vad"?: {"model": "silero" \| "level" \| "off", "end_silence_ms": 512, "partials": true}, "speakers"?: false, "talk"?: false}`. `audio` must be exactly this. |
 | audio | after `start`, continuously, silence included | Raw PCM16 LE, 16 kHz, mono. Any length up to 64000 bytes (2 s), in whole samples (an even number of bytes). |
 | `{"type": "stop"}` | the user ends the session | The utterance in progress ends; the host answers everything queued, sends `done` and closes with 1000. |
 | `{"type": "reset"}` | respond mode | Forgets the conversation. The host answers `reset`. |
 | `{"type": "confirm", "id": "...", "approve": true}` | after a `confirm` event | Answers it (see MCP tools above). |
+| `{"type": "played", "ms": 1234}` | talking (Labs), while the voice plays | The milliseconds of voice played in the whole session (see Talking below). |
 
 - **`vad`:**
   - `end_silence_ms` must be 200–4000. Raise it (800–1200) if pauses such as "uh … " split a sentence, and further (up to 4000) for speakers who stutter or pause for long, such as a block mid-word; each sentence is then pasted later.
@@ -353,6 +354,29 @@ In respond mode the session keeps the conversation (20 turns) for the life of th
 - In respond mode the model is told who spoke: each request it sees starts with `[Speaker S1]`, so it keeps track of who said what. `raw` and `text` stay untagged.
 - Labels are a hint for display, notes and the conversation. They never authorise an action.
 
+**Talking** (Labs, opt-in; when `GET /v1/capabilities` shows `listen.talk: true`): with `"talk": true` in `start`, the answers of a respond-mode session are spoken, and the user can talk over them. The rules, and what an interruption does to an action: [full-duplex](subsystems/full-duplex.md).
+- It is on only when the host runs with `OPENVOICE_LABS=1` and `OPENVOICE_TTS_URL`; otherwise `start` gets `speak_off`. The host has its own rules for when a turn ends, so `vad` and `speakers` can't be sent with it, and the mode must be `respond` (`bad_request`).
+- `ready` has `"voice": {"encoding": "pcm_s16le", "sample_rate": 24000, "channels": 1}`. Binary frames from the host are the voice in that format, sent faster than it plays: queue it.
+- The client keeps sending the microphone while the voice plays, with its own playback removed (echo cancellation).
+- The client sends `{"type": "played", "ms": 1234}`, the milliseconds of voice played in the whole session, about every 50 ms while it plays. The host needs it to know whether the user is talking over the voice, and what they heard. Voice dropped at `voice_stop` is not played, so it does not count.
+- `stop` ends the session at once: an answer in progress is dropped.
+- The conversation is kept as it was heard: an answer the user interrupted is remembered up to the last word played. `history` in `start` seeds it and `reset` forgets it.
+
+| Event | Fields | What the client does |
+|---|---|---|
+| `say` | `utterance`, `text`, `aside`? | the voice starts on this piece of the answer: show it, as it is said. `aside: true`: words that are no part of the answer ("One moment.") |
+| `voice_pause` | | falls silent now, and keeps what is queued |
+| `voice_resume` | `heard` | plays on: "yeah" or "okay" was no interruption |
+| `voice_stop` | | drops what is queued |
+| `interrupted` | `utterance`, `joined` | the user talked over the answer; `utterance` is the new turn. `joined: true`: the answer came too early, and what the user says is the rest of the same request, with the same `utterance` |
+| `tool_done` | `utterance`, `name`, `ok` | a lookup or action has ended; `ok: false` when it failed |
+
+What differs from a session without `talk`:
+- `transcript`, `delta` and `final` can come again for the same `utterance`, with more words, when the user went on after a pause: they replace the first.
+- `speech_dropped` has only `utterance`, and can follow `speech_end`: nothing was said (a cough), or "go ahead" repeated a yes.
+- A `confirm` is also asked aloud. A spoken reply to it gets `speech_start` and `transcript` with `answer`, and no `speech_end`.
+- A failed answer is an `error` with `utterance`; `tts_failed` when it could not be spoken. The session goes on.
+
 ## Settings
 
 The host reads these environment variables at start-up. The others are described where they apply: `OPENVOICE_TOKEN` ([Auth](#auth)), `OPENVOICE_STYLES` (App-aware styles), `OPENVOICE_TOOLS` and `OPENVOICE_CONTACT` (respond mode), `OPENVOICE_MCP` ([MCP tools](#mcp-tools-and-confirmations)), `OPENVOICE_NOTES`, `OPENVOICE_DATA_DIR`, `OPENVOICE_EMBED_URL` and `OPENVOICE_EMBED_MODEL` ([Notes folders](#notes-folders)), `OPENVOICE_MAX_SESSIONS` (`/v1/listen`), `OPENVOICE_LABS`, `OPENVOICE_DIAR_LIB` and `OPENVOICE_DIAR_MODEL` (speaker labels), and `OPENVOICE_LABS` with `OPENVOICE_TTS_URL` (speech output).
@@ -365,7 +389,7 @@ The host reads these environment variables at start-up. The others are described
 | `OPENVOICE_ASR_FAST_URL`, `OPENVOICE_ASR_FAST_MODEL` | `http://127.0.0.1:8103`, `Qwen3-ASR-1.7B-4bit` | The fast speech model, for `speed: "fast"` and live partials. `none` turns it off. |
 | `OPENVOICE_LLM_URL`, `OPENVOICE_LLM_MODEL` | `http://127.0.0.1:8101`, `mlx-community/Qwen3-4B-Instruct-2507-4bit` | The text model: clean-up, summaries and answers. |
 | `OPENVOICE_MT_URL`, `OPENVOICE_MT_MODEL` | the text model | The translation model. |
-| `OPENVOICE_TTS_URL`, `OPENVOICE_TTS_MODEL` | none, `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` | The speech output model for `POST /v1/speak` (Labs, with `OPENVOICE_LABS=1`). Unset or `none`: no speech output. |
+| `OPENVOICE_TTS_URL`, `OPENVOICE_TTS_MODEL` | none, `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` | The speech output model for `POST /v1/speak` and for talking in `/v1/listen` (Labs, with `OPENVOICE_LABS=1`). Unset or `none`: no speech output. |
 | `OPENVOICE_MAX_AUDIO_SECONDS` | `600` | `max_audio_seconds`: the longest recording accepted (see [Audio](#audio)). |
 | `OPENVOICE_JOBS` | unset | `1` turns on [long recordings](#long-recordings-v1jobs), stored in `OPENVOICE_DATA_DIR/jobs`; unset, that folder is deleted at start-up. |
 | `OPENVOICE_MAX_JOB_SECONDS` | `14400` | `jobs.max_seconds`: the longest recording a job accepts. |
@@ -390,6 +414,6 @@ Listen runs on vLLM (on a GPU) and vllm-metal (on a Mac), both OpenAI-compatible
 ## Out of scope for the Listen milestone (reserved)
 
 - Speech output (TTS) beyond the Labs `POST /v1/speak`: streamed audio, expressive reading and the director, in the Speak milestone (`docs/subsystems/tts-director.md`).
-- Full-duplex conversation: the Converse milestone (`full-duplex.md`).
+- Full-duplex conversation beyond the Labs `talk` in `/v1/listen`: the Converse milestone (`docs/subsystems/full-duplex.md`).
 - `mode: "rewrite"` and `mode: "command"` (reserved).
 - User accounts, sync and history on the server.

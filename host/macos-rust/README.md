@@ -778,6 +778,65 @@ Unlike Python: a
 and a busy
 host refuses `?stream=1` with 429 before the stream starts.
 
+## Talking with the Agent (Labs)
+
+`"talk": true` in the `start` of a respond-mode `/v1/listen` session: the
+answers are spoken, and the user can talk over them
+([full-duplex](../../docs/subsystems/full-duplex.md), and "Talking" in the
+[reference](../../docs/reference.md)). The Python host does not have it; the
+turn rules come from a Python prototype that was never part of this
+repository.
+
+- On with `OPENVOICE_LABS=1` and `OPENVOICE_TTS_URL` (`_MODEL`, `_KEY`), in
+  either start-up form; capabilities then show `listen.talk: true`.
+  Otherwise `talk: true` gets `speak_off`. With `vad`, `speakers` or another
+  mode it is `bad_request`.
+- `src/talk.rs` holds the rules that need no model: what counts as a
+  listener's "yeah", when a sentence sounds unfinished, how an answer is
+  cut into pieces for the voice, figures in words, an action's question,
+  and what the user heard of an answer that was cut off. They come from
+  that prototype: `tests/fixtures/talk_prototype.py` holds its functions as
+  they were, and `tests/fixtures/talk_parity.py` runs them on 224 cases and
+  writes `talk-parity.json`, which the tests check. Rerun it after changing
+  the cases (`PYTHONPATH=. python3.12 host/macos-rust/tests/fixtures/talk_parity.py`,
+  with numpy).
+- `src/listen/converse.rs` is the session: the socket, the turns,
+  interruptions, the wait before an action and the history. Each answer,
+  its voice and each look at what was said over the voice is a task of its
+  own; they share one state that no task holds across a wait, and the tasks
+  end with the session. Recognition and the answer run through the same
+  `process` as other sessions.
+- `src/listen/converse/engine.rs` is the models, behind three calls: what
+  was said, the answer to a turn, and the voice for a piece of it. Today it
+  is a pipeline of three servers; a model that hears and speaks by itself
+  would be a second kind there, with the session unchanged.
+- Everything for the client goes through one queue with a limit. At most
+  5 s of voice waits for the socket: the voice, which is made faster than
+  it plays, then waits, and the host stops reading the speech server. A
+  client 1,024 messages behind is dropped. At most 32 pieces of an answer
+  wait for the voice; the text model then waits. `stop` drops what still
+  waits.
+- `respond` is told the answer is spoken (`Ask::spoken`): the prompt asks
+  for one or two plain sentences, the conversation is given as messages
+  with its tool calls, and before each tool call it sends `hold` and waits
+  until the host is sure the user has finished. `hold`, `trace` and
+  `tool_done` exist only for spoken answers.
+- With `--app` and warm-up on, a talk sends the text model its
+  instructions when it opens and keeps the speech and text models warm
+  every 5 s while nobody speaks.
+
+`tests/listen/talk.rs` runs the host against stub speech, text, voice and
+MCP servers: an answer spoken clause by clause, a "yeah" and an
+interruption over the voice, an answer taken back, a tool that must wait for
+the end of the request, a spoken yes, no and something else to an action,
+the warm-up, and a client that stops reading while eleven minutes of voice
+are offered. Not covered: live partials in a talk, a failing voice
+server, and timing.
+
+Not ported from the prototype: the tone of voice, computer use beside the
+conversation with spoken progress, and "Ah, yes" as a yes (`yes_or_no` is
+Python's, shared with every session).
+
 ## Notes (`OPENVOICE_NOTES`, #318)
 
 As Python's `host/sessions/notes.py`: the index, answers from it and terms in
@@ -881,7 +940,7 @@ use a test labeller (`OPENVOICE_EXPERIMENTAL_SPEAKERS=fake`).
 ## Remaining gaps
 
 Chinese names a dictionary lacks and PDF layout as Python finds them (see
-Notes), speech output (`/v1/speak`), the `instructions`
+Notes), speech output as a file (`/v1/speak`), the `instructions`
 and `stutter` options, options Python accepts in every mode (`style`,
 `clean_up`), dictate streaming (`?stream=1`) and browser CORS support. Jobs persist only
 their own folder. Unsupported requests have no success stubs. Passing these
