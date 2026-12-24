@@ -5,11 +5,11 @@ use super::silero::Silero;
 
 const CHUNK: usize = 1024;
 const PRE_ROLL: usize = 8;
-const ONSET: usize = 3;
+pub(super) const ONSET: usize = 3;
 const MIN_SPEECH: usize = 6;
 // Silero probabilities: hysteresis keeps a span open through softer speech.
-const START_PROB: f32 = 0.5;
-const END_PROB: f32 = 0.35;
+pub(super) const START_PROB: f32 = 0.5;
+pub(super) const END_PROB: f32 = 0.35;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Model {

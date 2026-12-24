@@ -1,3 +1,4 @@
+mod converse;
 mod segment;
 pub(crate) mod silero;
 use crate::{
@@ -50,6 +51,7 @@ const PARTIAL_BYTES: usize = 19200;
 const BAD: &str = "bad_request";
 const UNSUPPORTED: &str = "unsupported_option";
 const DISCONNECTED: &str = "disconnected";
+const SPEAK_OFF: &str = "speak_off";
 pub(crate) const INTERNAL: &str = "internal";
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -192,6 +194,9 @@ pub(crate) struct Start {
     partials: bool,
     /// `speakers: true`: each sentence gets its speaker's label (Labs).
     speakers: bool,
+    /// `talk: true`: the answers are spoken, and the user can talk over
+    /// them (Labs until Converse).
+    talk: bool,
     options: Options,
 }
 
@@ -224,7 +229,7 @@ fn start(value: Value, worker: Option<&Worker>) -> Result<Start> {
     if value.as_object().ok_or(BAD)?.keys().any(|k| {
         !matches!(
             k.as_str(),
-            "type" | "audio" | "options" | "vad" | "speakers"
+            "type" | "audio" | "options" | "vad" | "speakers" | "talk"
         )
     }) {
         return Err(UNSUPPORTED);
@@ -262,6 +267,21 @@ fn start(value: Value, worker: Option<&Worker>) -> Result<Start> {
         _ => return Err(UNSUPPORTED),
     };
     let options = options(value.get("options"), worker)?;
+    // Talking (converse.rs) needs the voice, the Agent, and its own turn
+    // rules. The Python host has no `talk`.
+    let talk = match value.get("talk") {
+        None | Some(Value::Null) => false,
+        Some(flag) => flag.as_bool().ok_or(BAD)?,
+    };
+    if talk {
+        if !worker.is_some_and(Worker::can_speak) {
+            return Err(SPEAK_OFF);
+        }
+        let given = |key: &str| value.get(key).is_some_and(|v| !crate::talk::falsy(v));
+        if options.mode != Mode::Respond || given("vad") || given("speakers") {
+            return Err(BAD);
+        }
+    }
     // As Python: labels only where the host has them (Labs and a model).
     let speakers = match value.get("speakers") {
         None => false,
@@ -274,6 +294,7 @@ fn start(value: Value, worker: Option<&Worker>) -> Result<Start> {
         vad,
         partials,
         speakers,
+        talk,
         options,
     })
 }
@@ -527,6 +548,10 @@ async fn capture(ws: &mut WebSocket, worker: Option<&Worker>) -> Result<()> {
     let config = start(control_within(receive(ws).await?, MAX_START)?, worker)?;
     if config.options.mode == Mode::Transcribe && worker.is_none() {
         return Err(UNSUPPORTED);
+    }
+    if let (true, Some(worker)) = (config.talk, worker) {
+        worker.warm_session(worker.has_fast(), true, false, true);
+        return converse::converse(ws, worker, config.options).await;
     }
     if let Some(worker) = worker {
         let mode = &config.options.mode;
@@ -1032,13 +1057,15 @@ pub(crate) enum Waiter<'s, 'a> {
     Session(&'s mut Session<'a>, &'s Start, Speaker),
     /// /v1/dictate awaits each request and sends no events.
     Direct,
+    /// Talking with the Agent: each answer is a task of its own.
+    Talk(&'s mut converse::Answering),
 }
 
 impl Waiter<'_, '_> {
     async fn wait<T>(&mut self, request: impl Future<Output = T>) -> Result<T> {
         match self {
             Self::Session(session, config, _) => session.wait(config, request).await,
-            Self::Direct => Ok(request.await),
+            Self::Direct | Self::Talk(_) => Ok(request.await),
         }
     }
 
@@ -1046,7 +1073,7 @@ impl Waiter<'_, '_> {
     fn session_terms(&self) -> Vec<String> {
         match self {
             Self::Session(session, ..) => session.terms.lock().unwrap().clone(),
-            Self::Direct => Vec::new(),
+            Self::Direct | Self::Talk(_) => Vec::new(),
         }
     }
 
@@ -1055,6 +1082,15 @@ impl Waiter<'_, '_> {
         match self {
             Self::Session(session, ..) => &session.history,
             Self::Direct => &options.history,
+            Self::Talk(answering) => answering.history(),
+        }
+    }
+
+    /// See `respond::Ask::spoken`.
+    fn spoken_answer(&self) -> Option<respond::Spoken> {
+        match self {
+            Self::Talk(answering) => Some(answering.spoken()),
+            _ => None,
         }
     }
 
@@ -1078,6 +1114,22 @@ impl Waiter<'_, '_> {
                 result
             }
             Self::Direct => Ok(respond::respond(worker, ask, notes, None).await),
+            Self::Talk(answering) => {
+                let (sender, mut receiver) = mpsc::unbounded_channel();
+                let answer = respond::respond(worker, ask, notes, Some(&sender));
+                tokio::pin!(answer);
+                let result = loop {
+                    tokio::select! {
+                        biased;
+                        Some((kind, data)) = receiver.recv() => answering.event(kind, data).await,
+                        result = &mut answer => break result,
+                    }
+                };
+                while let Ok((kind, data)) = receiver.try_recv() {
+                    answering.event(kind, data).await;
+                }
+                Ok(result)
+            }
         }
     }
 
@@ -1095,6 +1147,7 @@ impl Waiter<'_, '_> {
                 event(session.ws, value).await
             }
             Self::Direct => Ok(()),
+            Self::Talk(answering) => answering.transcript(raw, language).await,
         }
     }
 
@@ -1356,6 +1409,7 @@ pub(crate) async fn process(
             let started = Instant::now();
             models["llm"] = json!(worker.models().llm);
             let mut ask = options.ask(raw, waiter.history(options));
+            ask.spoken = waiter.spoken_answer();
             // As Python: the notes are looked up first, inside `respond`'s time.
             found = waiter.wait(respond::notes_for(&ask)).await?;
             // In a labelled session the model is told who spoke.
