@@ -5,7 +5,7 @@ use reqwest::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env, io,
     num::NonZeroU16,
     sync::{Arc, Mutex},
@@ -27,11 +27,16 @@ pub struct Worker {
     mt: Option<Route>,
     /// The embedding model's endpoint, while notes are on.
     embed: Option<Route>,
+    /// The voice (Labs until Speak): OPENVOICE_LABS=1 and OPENVOICE_TTS_URL.
+    tts: Option<Route>,
     seconds: usize,
     models: Arc<Models>,
     /// `--app` only, unless OPENVOICE_WARM_UP=0: when each stage was last
     /// warmed.
     warmed: Option<Arc<Mutex<HashMap<&'static str, Instant>>>>,
+    /// The stages being warmed now: a slow one is not asked again while it
+    /// runs.
+    warming: Arc<Mutex<HashSet<&'static str>>>,
 }
 
 // Python's warm-up: a model warmed this recently is not warmed again when a
@@ -79,6 +84,7 @@ const ASR_FAST_URL: &str = "http://127.0.0.1:8103";
 const ASR_FAST_MODEL: &str = "Qwen3-ASR-1.7B-4bit";
 const EMBED_URL: &str = "http://127.0.0.1:8106";
 const EMBED_MODEL: &str = "Qwen/Qwen3-Embedding-0.6B";
+const TTS_MODEL: &str = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice";
 /// An embedding reply's size limit. Python reads any size; 32 passages of
 /// a 4,096-wide model are about 3 MB.
 const EMBEDDINGS: usize = 64 << 20;
@@ -258,14 +264,73 @@ impl Worker {
             summarize: true,
             mt: Some(mt),
             embed: None,
+            tts: None,
             seconds,
             warmed: (env::var_os("OPENVOICE_WARM_UP").is_none_or(|v| v != "0")).then(Arc::default),
+            warming: Arc::default(),
             models: Arc::new(models),
         })
     }
 
     pub fn models(&self) -> &Models {
         &self.models
+    }
+
+    /// The Python host's `tts` route (host/router): with OPENVOICE_LABS=1, the server that
+    /// OPENVOICE_TTS_URL names (unset, empty or "none": no voice), with
+    /// OPENVOICE_TTS_MODEL and _KEY.
+    #[allow(dead_code)] // used by the talking session, which follows in the stack
+    pub fn tts_route() -> io::Result<Option<Route>> {
+        let labs = env::var_os("OPENVOICE_LABS").is_some_and(|v| v == "1");
+        let named = env::var_os("OPENVOICE_TTS_URL").is_some_and(|v| !v.is_empty() && v != "none");
+        if labs && named {
+            app_route("TTS", "", TTS_MODEL, None).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    #[allow(dead_code)] // used by the talking session, which follows in the stack
+    pub fn add_tts(&mut self, route: Route) {
+        self.tts = Some(route);
+    }
+
+    /// Answers can be spoken (talking with the Agent).
+    #[allow(dead_code)] // used by the talking session, which follows in the stack
+    pub fn can_speak(&self) -> bool {
+        self.tts.is_some() && self.has_chat()
+    }
+
+    /// The voice for `text`, streamed (the Python host only asks for a
+    /// whole WAV): the response, whose body is 24 kHz mono 16-bit PCM, sent
+    /// as it is made. `None`
+    /// when the server can't be reached or refuses. Dropping the response
+    /// stops the server. `language`: one the voice is told, by its name.
+    #[allow(dead_code)] // used by the talking session, which follows in the stack
+    pub async fn speak(
+        &self,
+        text: &str,
+        instructions: &str,
+        language: Option<&str>,
+    ) -> Option<reqwest::Response> {
+        let route = self.tts.as_ref()?;
+        let mut body = json!({"model": route.model, "input": text,
+                              "response_format": "pcm", "stream": true});
+        if !instructions.is_empty() {
+            body["instructions"] = json!(instructions);
+        }
+        if let Some(name) = language {
+            body["language"] = json!(name);
+        }
+        let response = route
+            .request(&self.client, Method::POST, "/v1/audio/speech")
+            .header("Content-Type", "application/json")
+            .header("Accept-Encoding", "identity")
+            .body(body.to_string())
+            .send()
+            .await
+            .ok()?;
+        (response.status() == reqwest::StatusCode::OK).then_some(response)
     }
 
     /// Python's `embed` route: OPENVOICE_EMBED_URL, _MODEL and _KEY.
@@ -416,8 +481,10 @@ impl Worker {
             summarize,
             mt,
             embed: None,
+            tts: None,
             seconds,
             warmed: None,
+            warming: Arc::default(),
             models: Arc::new(models),
         }))
     }
@@ -572,6 +639,28 @@ impl Worker {
     /// real request reports them). Only servers on this Mac: a cloud model
     /// has no weights here to page in, and each warm-up would be billed.
     fn warm(&self, name: &'static str, tries: usize) {
+        self.warm_after(name, tries, WARM_GAP);
+    }
+
+    /// Whether this host warms its models (`--app`, unless
+    /// OPENVOICE_WARM_UP=0).
+    #[allow(dead_code)] // used by the talking session, which follows in the stack
+    pub fn warms(&self) -> bool {
+        self.warmed.is_some()
+    }
+
+    /// While someone is talking with the Agent: macOS takes an idle model's
+    /// memory back from the GPU after about 15 s, and the next answer then
+    /// starts seconds late. The speech and text models, unless warmed in
+    /// the last 4 s.
+    #[allow(dead_code)] // used by the talking session, which follows in the stack
+    pub fn keep_warm(&self) {
+        let gap = Duration::from_secs(4);
+        self.warm_after(if self.has_fast() { "asr_fast" } else { "asr" }, 1, gap);
+        self.warm_after("llm", 1, gap);
+    }
+
+    fn warm_after(&self, name: &'static str, tries: usize, gap: Duration) {
         let Some(warmed) = &self.warmed else { return };
         let Some(route) = self.stage(name) else {
             return;
@@ -579,15 +668,31 @@ impl Worker {
         if !local(&route.base) {
             return;
         }
+        /// Frees the stage however the warm-up ends.
+        struct Running(Arc<Mutex<HashSet<&'static str>>>, &'static str);
+        impl Drop for Running {
+            fn drop(&mut self) {
+                self.0.lock().unwrap().remove(self.1);
+            }
+        }
         {
             let mut warmed = warmed.lock().unwrap();
-            if warmed.get(name).is_some_and(|at| at.elapsed() < WARM_GAP) {
+            if warmed.get(name).is_some_and(|at| at.elapsed() < gap) {
+                return;
+            }
+            // One at a time for a stage: a server that takes longer than
+            // the gap would get request upon request, which then compete
+            // with the user's own.
+            if !self.warming.lock().unwrap().insert(name) {
                 return;
             }
             warmed.insert(name, Instant::now());
         }
-        let worker = self.clone();
-        tokio::spawn(async move { worker.warm_up(name, tries).await });
+        let (worker, running) = (self.clone(), Running(self.warming.clone(), name));
+        tokio::spawn(async move {
+            let _running = running;
+            worker.warm_up(name, tries).await
+        });
     }
 
     async fn warm_up(&self, name: &str, tries: usize) {
