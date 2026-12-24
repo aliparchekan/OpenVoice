@@ -2,11 +2,11 @@
 // Agent mode does a task in the apps on this Mac. Here so far: the request's
 // `computer` option (checked, with no effect yet), the stop words, the one-
 // task-at-a-time switch behind Stop, and in `policy` the checks made before
-// every action. `client` is the link to the engine worker. "Python" in these
-// comments is the Python prototype of computer use (the `labs/cua-fast`
-// branch), not the Python host in this repository, which has none. Each part
-// is compared with the prototype's code itself (tests/fixtures/desktop-
-// parity.json).
+// every action. `client` is the link to the engine worker. `reply` reads what
+// the model sends. "Python" in these comments is the Python prototype of
+// computer use (the `labs/cua-fast` branch), not the Python host in this
+// repository, which has none. Each part is compared with the prototype's code
+// itself (tests/fixtures/desktop-parity.json).
 
 use std::sync::{LazyLock, Mutex};
 
@@ -16,6 +16,7 @@ use tokio::sync::watch;
 
 pub mod client;
 pub mod policy;
+pub mod reply;
 
 /// Python's `ComputerOptions`: let Agent mode operate Mac apps. Off unless
 /// the user turns it on.
