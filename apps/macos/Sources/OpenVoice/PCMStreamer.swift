@@ -23,10 +23,7 @@ final class PCMStreamer {
     /// (about 20 ms of audio).
     func start(onChunk: @escaping @Sendable (Data) -> Void) throws {
         let input = engine.inputNode
-        let inputFormat = input.outputFormat(forBus: 0)
-        guard inputFormat.channelCount > 0, inputFormat.sampleRate > 0 else { throw PCMStreamerError.noMicrophone }
-        let converter = try PCMConverter(from: inputFormat)
-        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat, block: Self.tap(converter, onChunk))
+        try Self.tap(input, onChunk)
         engine.prepare()
         do {
             try engine.start()
@@ -39,6 +36,14 @@ final class PCMStreamer {
     func stop() {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+    }
+
+    /// Taps `input` as 16 kHz mono 16-bit; also for TalkAudio, whose voice processing may give several channels.
+    static func tap(_ input: AVAudioInputNode, _ onChunk: @escaping @Sendable (Data) -> Void) throws {
+        let format = input.outputFormat(forBus: 0)
+        guard format.channelCount > 0, format.sampleRate > 0 else { throw PCMStreamerError.noMicrophone }
+        let converter = try PCMConverter(from: format, firstChannelOnly: input.isVoiceProcessingEnabled)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format, block: tap(converter, onChunk))
     }
 
     /// Made outside the main actor on purpose: the tap runs on the audio
@@ -60,13 +65,16 @@ private final class PCMConverter: @unchecked Sendable {
     private let outputFormat: AVAudioFormat
     private let converter: AVAudioConverter
 
-    init(from inputFormat: AVAudioFormat) throws {
+    /// `firstChannelOnly`: with voice processing, the cleaned voice is the first
+    /// channel, and the rest must not be mixed in.
+    init(from inputFormat: AVAudioFormat, firstChannelOnly: Bool) throws {
         guard let outputFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true),
               let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
             throw PCMStreamerError.unsupportedFormat
         }
         self.outputFormat = outputFormat
         self.converter = converter
+        if firstChannelOnly, inputFormat.channelCount > 1 { converter.channelMap = [0] }
     }
 
     func convert(_ buffer: AVAudioPCMBuffer) -> Data? {

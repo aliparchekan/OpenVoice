@@ -39,6 +39,14 @@ final class HostStatus: ObservableObject {
 
     nonisolated static func fastAnswers(_ health: Health?) -> Bool { health?.backends["asr_fast"]?.ok == true }
 
+    /// Labs: whether the host can talk (`capabilities.listen.talk`): the Rust host, with a voice.
+    @Published private(set) var offersTalk = false
+
+    nonisolated static func offersTalk(_ capabilities: Data) -> Bool {
+        let object = try? JSONSerialization.jsonObject(with: capabilities) as? [String: Any]
+        return (object?["listen"] as? [String: Any])?["talk"] as? Bool == true
+    }
+
     func refresh() async {
         generation += 1
         let id = generation
@@ -51,10 +59,15 @@ final class HostStatus: ObservableObject {
             let health = try JSONDecoder().decode(Health.self, from: data)
             guard id == generation else { return }
             self.health = health
+            let capabilities = try? await URLSession.shared.data(
+                from: HostAddress.httpURL(AppSettings.hostURL).appending(path: "v1/capabilities")).0
+            guard id == generation else { return }
+            offersTalk = capabilities.map(Self.offersTalk) ?? false
             error = nil
         } catch {
             guard id == generation else { return }
             health = nil
+            offersTalk = false
             self.error = error.localizedDescription
         }
     }

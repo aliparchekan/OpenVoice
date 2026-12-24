@@ -214,6 +214,17 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// Labs: the talk window (TalkChat). Its models run in one worker of their own while this is on
+    /// (HostSupervisor.carrying). Off by default.
+    @Published var agentTalk: Bool {
+        didSet {
+            UserDefaults.standard.set(agentTalk, forKey: Keys.agentTalk)
+            guard agentTalk != oldValue else { return }
+            if !agentTalk { TalkChat.shared.close() }  // ends a talk, and its open microphone
+            HostSupervisor.shared.applyTalk()
+        }
+    }
+
     /// The host's accepted range and default for `vad.end_silence_ms`.
     static let endSilenceRange = 200...2000
     static let defaultEndSilenceMs = 512
@@ -238,6 +249,7 @@ final class AppSettings: ObservableObject {
         static let holdToTalk = "holdToTalk"
         static let insertMode = "insertMode"
         static let agentDraft = "agentDraft"
+        static let agentTalk = "agentTalk"
     }
 
     private init() {
@@ -267,6 +279,7 @@ final class AppSettings: ObservableObject {
         holdToTalk = defaults.bool(forKey: Keys.holdToTalk)
         insertMode = InsertMode(rawValue: defaults.string(forKey: Keys.insertMode) ?? "") ?? .asYouSpeak
         agentDraft = defaults.bool(forKey: Keys.agentDraft)
+        agentTalk = defaults.bool(forKey: Keys.agentTalk)
         speechSpeed = SpeechSpeed(rawValue: defaults.string(forKey: Keys.speechSpeed) ?? "") ?? .accurate
         speechModel = SpeechModel.chosen
         speechRuntime = SpeechRuntime.chosen

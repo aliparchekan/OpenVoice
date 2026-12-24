@@ -36,6 +36,11 @@ struct MainWindowView: View {
 
                 SettingsView()
                     .tabItem { Label(tr("Settings", "设置"), systemImage: "gearshape") }
+
+                if settings.agentTalk {  // Settings → Labs
+                    TalkTab()
+                        .tabItem { Label(tr("Talk", "对话"), systemImage: "waveform") }
+                }
             }
         }
         .frame(minWidth: 480, minHeight: 400)

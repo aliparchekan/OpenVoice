@@ -194,6 +194,11 @@ final class DictationController: ObservableObject {
     private var isError: Bool { if case .error = status { true } else { false } }
 
     private func start(_ mode: DictationMode, pushToTalk: Bool = false) {
+        // Both would hear the same words.
+        guard !TalkChat.shared.isLive else {
+            refuse(tr("End the talk with Agent first.", "请先结束与 Agent 的对话。"))
+            return
+        }
         // Audio goes only to an OpenVoice host, never to another program on its port.
         guard HostSupervisor.shared.hostIsUsable else {
             refuse(HostSupervisor.shared.state == .starting
@@ -318,7 +323,7 @@ final class DictationController: ObservableObject {
 
     private func handle(_ event: HostListenSession.Event) {
         switch event {
-        case .ready:
+        case .ready, .talk:  // a talk has its own window (TalkChat)
             break
         case .partial(let text):
             guard status == .listening, !text.isEmpty else { break }
