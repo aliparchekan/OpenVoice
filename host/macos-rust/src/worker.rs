@@ -27,6 +27,10 @@ pub struct Worker {
     mt: Option<Route>,
     /// The embedding model's endpoint, while notes are on.
     embed: Option<Route>,
+    /// Labs: the model that drives the Mac. The task loop that asks it is
+    /// not ported yet, so for now its settings are only checked at start-up.
+    #[allow(dead_code)]
+    cua: Option<Route>,
     seconds: usize,
     models: Arc<Models>,
     /// `--app` only, unless OPENVOICE_WARM_UP=0: when each stage was last
@@ -172,6 +176,21 @@ fn app_route(stage: &str, url: &str, model: &str, key: Option<&str>) -> io::Resu
     Ok(Route { base, model, key })
 }
 
+/// The prototype's `cua` route, only with OPENVOICE_LABS=1: the text model unless
+/// OPENVOICE_CUA_URL or OPENVOICE_CUA_MODEL name another. It inherits the
+/// text model's key only while its URL is the text model's.
+fn cua_route(llm: &Route) -> io::Result<Option<Route>> {
+    if env::var_os("OPENVOICE_LABS").is_none_or(|v| v != "1") {
+        return Ok(None);
+    }
+    let same = env::var_os("OPENVOICE_CUA_URL").is_none_or(|url| {
+        url.to_str()
+            .is_some_and(|u| u.trim_end_matches('/') == llm.base)
+    });
+    let key = llm.key.as_deref().filter(|_| same);
+    app_route("CUA", &llm.base, &llm.model, key).map(Some)
+}
+
 const UNAVAILABLE: &str = "backend_unavailable";
 const FAILED: &str = "asr_failed";
 
@@ -252,6 +271,7 @@ impl Worker {
             client: client(timeout)?,
             asr,
             fast,
+            cua: cua_route(&llm)?,
             chat: Some(llm),
             contexts: Arc::default(),
             polish: true,
@@ -416,6 +436,7 @@ impl Worker {
             summarize,
             mt,
             embed: None,
+            cua: None,
             seconds,
             warmed: None,
             models: Arc::new(models),
