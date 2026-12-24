@@ -1097,3 +1097,141 @@ fn a_question_about_an_app_is_answered_and_starts_no_task() {
     assert!(!dir.join("calls").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn speech_during_a_task_goes_to_it_and_a_spoken_stop_stops_it() {
+    let (host, llm, dir) = desk();
+    let mut ws = host.connect("", &[]);
+    let mut input = start();
+    input["vad"]["model"] = json!("level");
+    input["options"] = json!({"mode": "respond", "request_id": "case",
+        "computer": {"enabled": true, "approval": "auto", "apps": ["com.example.notes"]}});
+    ready(&mut ws, input);
+    let say = |ws: &mut Socket, n: u64, text: &str| {
+        let audio = [(-6000i16).to_le_bytes().repeat(16 * 300), vec![0; 32 * 600]].concat();
+        for part in audio.chunks(64000) {
+            ws.send(Message::binary(part.to_vec())).unwrap();
+        }
+        assert_eq!(event(ws, "speech_start")["utterance"], n);
+        assert_eq!(event(ws, "speech_end")["utterance"], n);
+        let (asr, _) = request(&host.stub, "/v1/audio/transcriptions", 1 << 22);
+        reply(
+            asr,
+            200,
+            &json!({"text": text, "language": "en"}).to_string(),
+        );
+    };
+    let chat = || {
+        let (stream, body) = request(&llm, "/v1/chat/completions", 1 << 20);
+        (stream, serde_json::from_slice::<Value>(&body).unwrap())
+    };
+    let said = |content: &str| json!({"choices": [{"message": {"content": content}}]}).to_string();
+    say(&mut ws, 1, "Open Notes.");
+    assert_eq!(event(&mut ws, "transcript")["raw"], "Open Notes.");
+    let (stream, _) = chat();
+    reply(stream, 200, &said("yes"));
+    let (stream, _) = worker_request(&llm, "GET", "/v1/models", 0);
+    reply(
+        stream,
+        200,
+        r#"{"data":[{"id":"m","max_model_len":32768}]}"#,
+    );
+    let (stream, _) = chat();
+    reply(stream, 200, &streamed(&["Opening it."], None, "stop"));
+    assert_eq!(event(&mut ws, "tool")["name"], "do_on_mac");
+    assert_eq!(
+        event(&mut ws, "task"),
+        json!({"type": "task", "utterance": 1, "state": "started", "text": "Open Notes."})
+    );
+    // While the computer-use model thinks, the user adds something: it is
+    // no new request, it goes to the task's next step.
+    let (planning, _) = chat();
+    say(&mut ws, 2, "Use the blue one.");
+    assert_eq!(
+        event(&mut ws, "transcript"),
+        json!({"type": "transcript", "utterance": 2, "raw": "Use the blue one.", "task": "said"})
+    );
+    reply(
+        planning,
+        200,
+        &said(r#"{"actions": [{"op": "open_app", "app": "Notes"}], "say": "Opening Notes"}"#),
+    );
+    assert_eq!(event(&mut ws, "step")["action"], "open_app");
+    let (looking, look) = chat();
+    assert!(
+        look["messages"][3]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("open_app: ok\nThe user said: Use the blue one.\n<screen ")
+    );
+    // A spoken stop ends the task now, not when the model answers.
+    say(&mut ws, 3, "Okay, stop.");
+    assert_eq!(
+        event(&mut ws, "transcript"),
+        json!({"type": "transcript", "utterance": 3, "raw": "Okay, stop.", "task": "stop"})
+    );
+    let ended = event(&mut ws, "task");
+    assert_eq!(
+        (&ended["status"], &ended["text"]),
+        (&json!("stopped"), &json!("Stopped."))
+    );
+    drop(looking);
+    let value = event(&mut ws, "final");
+    assert_eq!(value["utterance"], 1);
+    assert_eq!(value["result"]["text"], "Not done on the Mac: Stopped.");
+    stop(&mut ws);
+    done(&mut ws);
+    // The feed was opened once, for the session, and closed with it.
+    let end = Instant::now() + WAIT;
+    let wanted = "start\nfeed_open\nlist_apps\nopen_app\nfeed_wait\nread\nfeed_close\n";
+    while std::fs::read_to_string(dir.join("calls")).unwrap_or_default() != wanted {
+        assert!(
+            Instant::now() < end,
+            "{:?}",
+            std::fs::read_to_string(dir.join("calls"))
+        );
+        sleep(Duration::from_millis(20));
+    }
+    drop(host);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_session_that_goes_away_takes_its_task_with_it() {
+    let (host, llm, dir) = desk();
+    let mut ws = host.connect("", &[]);
+    let mut input = start();
+    input["vad"]["model"] = json!("level");
+    input["options"] = json!({"mode": "respond", "request_id": "case",
+        "computer": {"enabled": true, "approval": "auto", "apps": ["com.example.notes"]}});
+    ready(&mut ws, input);
+    let audio = [(-6000i16).to_le_bytes().repeat(16 * 300), vec![0; 32 * 600]].concat();
+    ws.send(Message::binary(audio)).unwrap();
+    event(&mut ws, "speech_start");
+    event(&mut ws, "speech_end");
+    let (asr, _) = request(&host.stub, "/v1/audio/transcriptions", 1 << 22);
+    reply(asr, 200, r#"{"text": "Open Notes.", "language": "en"}"#);
+    event(&mut ws, "transcript");
+    let yes = json!({"choices": [{"message": {"content": "yes"}}]});
+    let (stream, _) = request(&llm, "/v1/chat/completions", 1 << 20);
+    reply(stream, 200, &yes.to_string());
+    let (stream, _) = worker_request(&llm, "GET", "/v1/models", 0);
+    reply(
+        stream,
+        200,
+        r#"{"data":[{"id":"m","max_model_len":32768}]}"#,
+    );
+    let (stream, _) = request(&llm, "/v1/chat/completions", 1 << 20);
+    reply(stream, 200, &streamed(&["Opening it."], None, "stop"));
+    event(&mut ws, "tool");
+    event(&mut ws, "task");
+    // The computer-use model is asked; then the app goes away.
+    let (mut planning, _) = request(&llm, "/v1/chat/completions", 1 << 20);
+    drop(ws);
+    // The host gives up the model request, and no task is left running.
+    assert_eq!(planning.read(&mut [0; 1]).unwrap(), 0);
+    let (status, stopped) = post(&host, "/v1/task/stop", "").join().unwrap();
+    assert_eq!((status, stopped), (200, json!({"stopped": false})));
+    drop(host);
+    let _ = std::fs::remove_dir_all(dir);
+}

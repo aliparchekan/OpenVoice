@@ -13,9 +13,7 @@ use tokio::net::TcpListener;
 
 mod casefold;
 mod context;
-// Computer use (Labs). The stop words are for the listen session, which
-// uses them in the next part.
-#[allow(dead_code)]
+// Computer use (Labs).
 mod desktop;
 mod diarizer;
 mod dictate;

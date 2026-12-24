@@ -1,21 +1,23 @@
 // Computer use (Labs), as the Python prototype's `host/sessions/desktop.py`:
-// Agent mode does a task in the apps on this Mac. Here so far: the request's
-// `computer` option (checked, with no effect yet), the stop words, the one-
-// task-at-a-time switch behind Stop, and in `policy` the checks made before
-// every action. `client` is the link to the engine worker. `reply` reads what
-// the model sends. `screen` and `prompt` are what the model reads and is
-// told. `task` is the loop itself, and `agent` what Agent mode needs around a
-// task: the engine and the `do_on_mac` tool. "Python" in these comments is
-// the Python prototype of computer use (the `labs/cua-fast` branch), not the
-// Python host in this repository, which has none. Each part is compared with
-// the prototype's code itself (tests/fixtures/desktop-parity.json) and with
-// whole runs of its loop (tests/fixtures/desktop-runs.json).
+// Agent mode does a task in the apps on this Mac. Here: the request's
+// `computer` option, the stop words, and the one-task-at-a-time switch.
+// `policy` holds the checks made before every action, `client` the link to
+// the engine worker, `reply` and `screen` what the model sends and reads,
+// `prompt` the text it is told, `task` the loop itself and `agent` what
+// Agent mode needs around a task: the engine and the `do_on_mac` tool.
+// A listen session sends what is said during its task to the task
+// (`say`), and a stop word stops it.
+// "Python" in these comments is the Python prototype of computer use (the
+// `labs/cua-fast` branch), not the Python host in this repository, which has
+// none. Each part is compared with the prototype's code itself: its functions
+// (tests/fixtures/desktop-parity.json) and whole runs of its loop
+// (tests/fixtures/desktop-runs.json).
 
 use std::sync::{LazyLock, Mutex};
 
 use regex::Regex;
 use serde_json::Value;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 pub mod agent;
 pub mod client;
@@ -84,12 +86,15 @@ impl Computer {
 }
 
 /// The one task this host runs at a time, as its stop switch.
-static RUNNING: Mutex<Option<watch::Sender<bool>>> = Mutex::new(None);
+static RUNNING: Mutex<Option<(watch::Sender<bool>, mpsc::UnboundedSender<String>)>> =
+    Mutex::new(None);
 
 /// A task's place as the one running: dropped, the host is free again.
 pub struct Running {
     /// Turns true when the task is stopped.
     pub stopped: watch::Receiver<bool>,
+    /// What the user says while the task runs (`say`).
+    pub spoken: mpsc::UnboundedReceiver<String>,
 }
 
 impl Running {
@@ -100,8 +105,9 @@ impl Running {
             return None;
         }
         let (stop, stopped) = watch::channel(false);
-        *running = Some(stop);
-        Some(Self { stopped })
+        let (say, spoken) = mpsc::unbounded_channel();
+        *running = Some((stop, say));
+        Some(Self { stopped, spoken })
     }
 }
 
@@ -111,12 +117,26 @@ impl Drop for Running {
     }
 }
 
+/// Whether a task runs now.
+pub fn busy() -> bool {
+    RUNNING.lock().unwrap().is_some()
+}
+
+/// Python's `task.say`: what the user said while the task runs goes to its
+/// next step. False when no task runs.
+pub fn say(text: &str) -> bool {
+    let running = RUNNING.lock().unwrap();
+    running
+        .as_ref()
+        .is_some_and(|(_, say)| say.send(text.to_owned()).is_ok())
+}
+
 /// Python's `stop_task`: stops the running task and answers its waiting
 /// question no, so it ends now, stopped. MCP confirmations are left alone.
 /// Returns whether a task was running.
 pub fn stop_task() -> bool {
     let running = RUNNING.lock().unwrap();
-    let Some(stop) = running.as_ref() else {
+    let Some((stop, _)) = running.as_ref() else {
         return false;
     };
     // First, so the "no" wakes a stopped task.

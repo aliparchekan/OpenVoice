@@ -181,6 +181,40 @@ impl Drop for Feed {
     }
 }
 
+/// A listen session in Agent mode with computer use on, as Python: the
+/// window feed runs for the whole session, so a task needs no warm-up.
+/// Dropped with the session.
+pub struct SessionFeed {
+    _feed: Feed,
+    starting: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for SessionFeed {
+    fn drop(&mut self) {
+        self.starting.abort();
+    }
+}
+
+/// `None` on a host without the engine, or for a session that did not ask
+/// for computer use.
+pub fn session_feed(computer: &Computer) -> Option<SessionFeed> {
+    let engine = ENGINE.get().filter(|_| computer.enabled)?;
+    let (feed, _) = Feed::join(engine);
+    let foreground = computer.foreground;
+    let starting = tokio::spawn(async move {
+        // A running task has the feed open, on its own Computer.
+        if !super::busy()
+            && let Err(e) = engine.start(foreground, true).await
+        {
+            engine.lost(&e);
+        }
+    });
+    Some(SessionFeed {
+        _feed: feed,
+        starting,
+    })
+}
+
 /// The task's own side of the host: the engine worker, the computer-use
 /// model, the events to the app and the user's answers.
 struct Live {
@@ -285,7 +319,7 @@ pub async fn do_on_mac(
     if text.trim_matches(crate::noise::space).is_empty() {
         return ("empty", "No task was given.".into());
     }
-    let Some(running) = Running::begin() else {
+    let Some(mut running) = Running::begin() else {
         return (
             "busy",
             "The Mac is busy with another task. Wait for it or stop it.".into(),
@@ -311,8 +345,8 @@ pub async fn do_on_mac(
                 events: events.cloned(),
                 started: Instant::now(),
             });
-            // What the user says while the task runs reaches it in the next part.
-            let (_, spoken) = mpsc::unbounded_channel();
+            // What the user says while the task runs (`desktop::say`).
+            let spoken = std::mem::replace(&mut running.spoken, mpsc::unbounded_channel().1);
             let approved = engine.session_apps.lock().unwrap().clone();
             let day = today().await.unwrap_or((1970, 1, 1));
             let task = Task::new(
