@@ -197,5 +197,11 @@ prompt = {"system": desktop.SYSTEM, "tips": desktop.APP_TIPS, "tip_names": [list
           "link_apps": [list(x) for x in desktop.LINK_APPS.items()], "shortcuts": desktop.SHORTCUTS}
 cases.update(compact=compact, delta=delta, screens=screens, prompt=prompt)
 
+# Python's own `repr()`: the loop quotes a name back to the model with it.
+REPR = ["", "Save", "it's", 'say "hi"', "it's \"both\"", "a\\b", "line\nbreak\ttab\r", "caf\u00e9 \u4f60\u597d", "nbsp\u00a0here",
+        "zero\u200bwidth", "\x00\x1f\x7f\x85", "\u2028sep\u2029", "\U0001f600 smile", "soft\u00adhyphen", "\ufeffbom", "\u3000wide space",
+        "\ue000 private", "\U000e0001 tag", "  spaces  ", "'"]
+cases["repr"] = [[x, repr(x)] for x in REPR]
+
 OUT.write_text(json.dumps(cases, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
 print({k: len(v) for k, v in cases.items()}, "->", OUT.name)
