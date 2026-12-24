@@ -13,7 +13,8 @@ use tokio::net::TcpListener;
 
 mod casefold;
 mod context;
-// Computer use (Labs): the task loop that calls these is not ported yet.
+// Computer use (Labs). The stop words are for the listen session, which
+// uses them in the next part.
 #[allow(dead_code)]
 mod desktop;
 mod diarizer;
@@ -114,6 +115,7 @@ async fn main() -> io::Result<()> {
     if let Some(notes) = &notes {
         notes.keep();
     }
+    desktop::agent::install(worker.as_ref());
     respond::install(respond_tools(notes.clone()).await?);
     listen::silero::load();
     diarizer::configure();
@@ -248,6 +250,11 @@ fn app(
             get(move || async move {
                 let mut response = discovery.0;
                 response["notes"] = notes::Notes::capabilities(notes_caps.as_ref());
+                if desktop::agent::on() {
+                    // Labs: this host can do tasks in the Mac's apps. An app
+                    // sends `computer` only to a host that says so.
+                    response["computer"] = json!({"enabled": true});
+                }
                 Json(response)
             })
             .head(method_error),

@@ -187,7 +187,7 @@ fn respond_answers_typed_requests_with_history_and_selection() {
         &json!({"request_id": "r1", "text": "Now in French.", "output_language": "fr",
                 "history": [{"role": "user", "content": "Say hi."}, {"role": "assistant", "content": "Hi!"}],
                 "context": {"selected_text": "See you at 3."},
-                // Computer use (Labs) is not offered yet: a valid option changes nothing.
+                // Computer use (Labs) is off on this host: a valid option changes nothing.
                 "computer": {"enabled": true, "approval": "auto", "apps": ["com.apple.mail"]}})
         .to_string(),
     );
@@ -862,4 +862,238 @@ fn a_spoken_yes_acts_before_its_label() {
     assert_eq!(last.unwrap()["result"]["tool_calls"][0]["approved"], true);
     stop(&mut ws);
     done(&mut ws);
+}
+
+// A stand-in engine worker in sh, run as `/bin/sh <script>`: one app,
+// Notes, and every call it gets written to a file.
+const DESK: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | /usr/bin/sed 's/.*"id":\([0-9]*\).*/\1/')
+  case "$line" in
+    *'"op":"list_apps"'*) r='[{"id":1,"name":"Notes","bundle_id":"com.example.notes","running":true,"windows":["Notes"]}]' ;;
+    *'"op":"read"'*) r='{"bundle_id":"com.example.notes","text":"Window: \"Notes\", App: Notes\n1 button New","diff":"+x","image_b64":null,"targets":{"1":{"role":"button","name":"New","identifier":""}},"focus":null}' ;;
+    *) r='{}' ;;
+  esac
+  printf '%s\n' "$line" | /usr/bin/sed 's/.*"op":"\([a-z_]*\)".*/\1/' >> "CALLS"
+  printf '%s\n' "{\"id\":$id,\"ok\":true,\"result\":$r}"
+done
+"#;
+
+/// The app's host (`--app`) with computer use on (Labs): the text model,
+/// which is also the computer-use model, and the folder with the stand-in
+/// worker's script, its calls and the host's data.
+fn desk() -> (Host, TcpListener, std::path::PathBuf) {
+    let llm = TcpListener::bind("127.0.0.1:0").unwrap();
+    llm.set_nonblocking(true).unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "openvoice-desk-{}-{:?}",
+        std::process::id(),
+        thread::current().id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let calls = dir.join("calls");
+    std::fs::write(
+        dir.join("worker.sh"),
+        DESK.replace("CALLS", calls.to_str().unwrap()),
+    )
+    .unwrap();
+    let host = Host::configured(|cmd, addr| {
+        cmd.arg("--app")
+            .env("OPENVOICE_ASR_URL", format!("http://{addr}"))
+            .env(
+                "OPENVOICE_LLM_URL",
+                format!("http://{}", llm.local_addr().unwrap()),
+            )
+            .env("OPENVOICE_LLM_MODEL", "m")
+            // One speech model: spoken replies would go to the fast one.
+            .env("OPENVOICE_ASR_FAST_URL", "none")
+            .env("OPENVOICE_LABS", "1")
+            .env("OPENVOICE_CUA_PYTHON", "/bin/sh")
+            .env("OPENVOICE_CUA_WORKER", dir.join("worker.sh"))
+            .env("OPENVOICE_DATA_DIR", &dir);
+    });
+    (host, llm, dir)
+}
+
+#[test]
+fn a_typed_request_does_a_task_on_the_mac_and_tells_its_result() {
+    let (host, llm, dir) = desk();
+    assert_eq!(capabilities(&host)["computer"], json!({"enabled": true}));
+    let computer = json!({"enabled": true, "approval": "auto", "apps": ["com.example.notes"]});
+    let mut events = sse(
+        &host,
+        &json!({"text": "Open Notes.", "computer": computer}).to_string(),
+    );
+    let chat = || {
+        let (stream, body) = request(&llm, "/v1/chat/completions", 1 << 20);
+        (stream, serde_json::from_slice::<Value>(&body).unwrap())
+    };
+    let said = |content: &str| json!({"choices": [{"message": {"content": content}}]}).to_string();
+    // First the model is asked whether this is something to do on the Mac.
+    let (stream, check) = chat();
+    assert_eq!(check["max_tokens"], 3);
+    assert!(
+        check["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("Request: Open Notes.")
+    );
+    reply(stream, 200, &said("Yes."));
+    let (stream, _) = worker_request(&llm, "GET", "/v1/models", 0);
+    reply(
+        stream,
+        200,
+        r#"{"data":[{"id":"m","max_model_len":32768}]}"#,
+    );
+    // Then it answers with the tool on offer. Its plain answer is held
+    // back and becomes the task, in the user's own words.
+    let (stream, first) = chat();
+    assert_eq!(first["tools"][0]["function"]["name"], "do_on_mac");
+    let messages = first["messages"].as_array().unwrap();
+    assert!(
+        messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("do_on_mac")
+    );
+    assert_eq!(
+        messages[1]["content"],
+        "Open Notes.\n(This asks for something to be done on the Mac: call do_on_mac.)"
+    );
+    reply(
+        stream,
+        200,
+        &streamed(&["Notes is now open."], None, "stop"),
+    );
+    assert_eq!(
+        next_event(&mut events),
+        ("tool".into(), json!({"name": "do_on_mac", "arguments": {}}))
+    );
+    assert_eq!(
+        next_event(&mut events),
+        (
+            "task".into(),
+            json!({"state": "started", "text": "Open Notes."})
+        )
+    );
+    // The task: the computer-use model plans, the host acts through the
+    // worker, and the model sees the screen as data.
+    let (stream, plan) = chat();
+    assert_eq!(plan["model"], "m");
+    assert!(plan.get("stream").is_none());
+    let told = plan["messages"].as_array().unwrap();
+    assert!(
+        told[0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("You operate apps on the user's Mac")
+    );
+    assert!(
+        told[1]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Task: Open Notes.\nToday is ")
+    );
+    reply(
+        stream,
+        200,
+        &said(r#"{"actions": [{"op": "open_app", "app": "Notes"}], "say": "Opening Notes"}"#),
+    );
+    assert_eq!(
+        next_event(&mut events),
+        (
+            "step".into(),
+            json!({"n": 1, "app": "com.example.notes", "action": "open_app", "text": "open_app"})
+        )
+    );
+    let (stream, look) = chat();
+    assert_eq!(
+        look["messages"][3]["content"],
+        "open_app: ok\n<screen from=\"com.example.notes\">\nWindow: \"Notes\", App: Notes\n1 button New\n</screen>"
+    );
+    reply(stream, 200, &said(r#"{"done": "Notes is open."}"#));
+    assert_eq!(
+        next_event(&mut events),
+        (
+            "task".into(),
+            json!({"state": "ended", "text": "Notes is open.", "status": "done", "always_apps": []})
+        )
+    );
+    // The text model gets the task's result and tells the user.
+    let (stream, second) = chat();
+    let messages = second["messages"].as_array().unwrap();
+    assert_eq!(
+        messages[2]["tool_calls"][0]["function"]["name"],
+        "do_on_mac"
+    );
+    assert_eq!(messages[3]["content"], "Notes is open.");
+    reply(
+        stream,
+        200,
+        &streamed(&["Notes is open now."], None, "stop"),
+    );
+    assert_eq!(
+        next_event(&mut events),
+        ("delta".into(), json!({"text": "Notes is open now."}))
+    );
+    let (kind, result) = next_event(&mut events);
+    assert_eq!(kind, "final");
+    assert_eq!(result["text"], "Notes is open now.");
+    assert_eq!(result["tool_calls"][0]["name"], "do_on_mac");
+    // The engine was started for background input, its feed opened for the
+    // task and closed after it; the answer is remembered as a Mac answer.
+    let end = Instant::now() + WAIT;
+    let wanted = "start\nfeed_open\nlist_apps\nopen_app\nfeed_wait\nread\nfeed_close\n";
+    while std::fs::read_to_string(dir.join("calls")).unwrap_or_default() != wanted {
+        assert!(
+            Instant::now() < end,
+            "{:?}",
+            std::fs::read_to_string(dir.join("calls"))
+        );
+        sleep(Duration::from_millis(20));
+    }
+    let kept = std::fs::read_to_string(dir.join("mac-answers.json")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&kept)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    drop(host);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_question_about_an_app_is_answered_and_starts_no_task() {
+    let (host, llm, dir) = desk();
+    let computer = json!({"enabled": true, "approval": "auto"});
+    let answer = post(
+        &host,
+        "/v1/respond",
+        &json!({"text": "What can Notes do?", "computer": computer}).to_string(),
+    );
+    let (stream, _) = request(&llm, "/v1/chat/completions", 1 << 20);
+    let no = json!({"choices": [{"message": {"content": "No."}}]});
+    reply(stream, 200, &no.to_string());
+    let (stream, _) = worker_request(&llm, "GET", "/v1/models", 0);
+    reply(
+        stream,
+        200,
+        r#"{"data":[{"id":"m","max_model_len":32768}]}"#,
+    );
+    let (stream, body) = request(&llm, "/v1/chat/completions", 1 << 20);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    // A no takes the tool away for this request.
+    assert!(payload.get("tools").is_none());
+    assert_eq!(payload["messages"][1]["content"], "What can Notes do?");
+    reply(stream, 200, &streamed(&["It keeps notes."], None, "stop"));
+    let (status, result) = answer.join().unwrap();
+    assert_eq!((status, &result["text"]), (200, &json!("It keeps notes.")));
+    assert_eq!(result["tool_calls"], json!([]));
+    drop(host);
+    // The engine worker was never started.
+    assert!(!dir.join("calls").exists());
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -27,9 +27,7 @@ pub struct Worker {
     mt: Option<Route>,
     /// The embedding model's endpoint, while notes are on.
     embed: Option<Route>,
-    /// Labs: the model that drives the Mac. The task loop that asks it is
-    /// not ported yet, so for now its settings are only checked at start-up.
-    #[allow(dead_code)]
+    /// Labs: the model that drives the Mac.
     cua: Option<Route>,
     seconds: usize,
     models: Arc<Models>,
@@ -912,6 +910,55 @@ impl Worker {
         } else {
             Some(json!(wanted))
         }
+    }
+
+    /// Labs: this host has a computer-use model (OPENVOICE_LABS=1).
+    pub fn has_cua(&self) -> bool {
+        self.cua.is_some()
+    }
+
+    /// The computer-use model runs on this Mac.
+    pub fn cua_local(&self) -> bool {
+        self.cua.as_ref().is_some_and(|route| local(&route.base))
+    }
+
+    /// As the prototype: a done task's line is written from the screen, and a text
+    /// model off this Mac that isn't also the computer-use model has no
+    /// consent to see it.
+    pub fn screen_stays_from_chat(&self) -> bool {
+        match (&self.chat, &self.cua) {
+            (Some(chat), Some(cua)) => !local(&chat.base) && chat.base != cua.base,
+            _ => false,
+        }
+    }
+
+    /// One chat request to the computer-use model, which gets its name
+    /// here: the status and the body (at most 1 MiB), or `None` when the
+    /// server cannot be reached.
+    pub async fn cua_chat(&self, mut body: Value) -> Option<(u16, String)> {
+        let route = self.cua.as_ref()?;
+        body["model"] = json!(route.model);
+        let mut response = route
+            .request(&self.client, Method::POST, "/v1/chat/completions")
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .ok()?;
+        let (status, mut text) = (response.status().as_u16(), Vec::new());
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if text.len() + chunk.len() > 1 << 20 {
+                return None;
+            }
+            text.extend_from_slice(&chunk);
+        }
+        Some((status, String::from_utf8(text).ok()?))
+    }
+
+    /// One short answer from the text model (not streamed).
+    pub async fn chat_once(&self, body: Value) -> Option<Value> {
+        self.chat_response(self.chat.as_ref()?, body.to_string(), 1 << 20)
+            .await
     }
 
     pub async fn chat_stream(&self, body: String) -> Option<reqwest::Response> {

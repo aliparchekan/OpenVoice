@@ -7,6 +7,7 @@
 // With notes on (OPENVOICE_NOTES), passages that match the request go in
 // the prompt, as Python's `notes_for`. Unlike Python: no speaker labels.
 use crate::{
+    desktop::agent,
     mcp::Mcp,
     notes::{Hit, Notes},
     tools,
@@ -52,6 +53,8 @@ pub struct Ask {
     /// A labelled session: user turns start with a voice tag
     /// ("[Speaker S1] ") because several people may be talking.
     pub speakers: bool,
+    /// Labs: whether the request lets the model do tasks in the Mac's apps.
+    pub computer: crate::desktop::Computer,
 }
 
 /// The answer (`None` when the model failed) and the tool calls made.
@@ -242,6 +245,30 @@ pub async fn question(
     }
 }
 
+/// The prototype's `asks_for_mac`: the model's yes or no: does the request ask
+/// for something to be done on the Mac now? A question about an app, or a
+/// remark naming one, is a no. `None` when there is no answer: the model's
+/// own answer stands.
+async fn asks_for_mac(worker: &Worker, raw: &str) -> Option<bool> {
+    // "(open, quit or use an app)" alone: "Search for flights ... in
+    // Safari" was a no.
+    let question = format!(
+        "Does this request ask for something to be done on the user's Mac now, in an app (opening, quitting or using one; searching, writing, filling in or sending something there), rather than asking a question or making a remark? Answer yes or no.\n\nRequest: {raw}"
+    );
+    let body = json!({"model": worker.models().llm, "temperature": 0, "max_tokens": 3,
+                      "messages": [{"role": "user", "content": question}]});
+    let reply = worker.chat_once(body).await?;
+    let said = reply["choices"][0]["message"]["content"].as_str()?;
+    let said = said.trim_matches(crate::noise::space).to_lowercase();
+    if said.starts_with("yes") {
+        Some(true)
+    } else if said.starts_with("no") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// Python's `respond`: the answer to the request (or the rewrite of the
 /// selected text). `notes`: passages from the user's notes for the prompt
 /// (`notes_for`). `events`: where the deltas, tool calls and confirmations
@@ -280,6 +307,25 @@ pub async fn respond(
         Vec::new()
     };
     specs.extend(actions.iter().cloned());
+    let own = request.selected_text.is_empty() && !private;
+    let mut mac = agent::on() && request.computer.enabled && own;
+    // The model is asked first whether the request asks for something done
+    // on the Mac. Left to the chat model, "Open Calculator." got
+    // "Calculator is now open." (no task), "What can Calculator do?" ran
+    // one, and "close the apps" (no app named, so once not checked) got "I
+    // have closed all the apps." A no takes do_on_mac away for this
+    // request; a yes makes a plain answer a task.
+    let verdict = if mac {
+        asks_for_mac(worker, &request.raw).await
+    } else {
+        None
+    };
+    if verdict == Some(false) {
+        mac = false;
+    }
+    if mac {
+        specs.push(agent::do_on_mac_spec());
+    }
     let schemas: HashMap<String, Value> = specs
         .iter()
         .filter_map(|s| {
@@ -307,8 +353,44 @@ pub async fn respond(
             .notes
             .as_ref()
             .is_some_and(|n| n.searches(&request.selected_text));
-    let mut messages = messages(request, !actions.is_empty(), &shown, unmatched).await;
-    let mut calls = Vec::new();
+    let mut messages = messages(request, !actions.is_empty() || mac, &shown, unmatched, mac).await;
+    // The user's words: the model's rewrite turned "summarise the report"
+    // into "open the report".
+    let mut mac_task = request.raw.clone();
+    // Its first answer is held back: it becomes a task.
+    let named = verdict == Some(true);
+    if mac {
+        // Shown as plain sentences, earlier Mac answers were copied: the 8B
+        // wrote "I have opened Text Edit, ..." and ran no task; shown as
+        // the call and its result, it calls do_on_mac again.
+        let last = messages.len() - 1;
+        let earlier = agent::mac_calls(&messages[1..last]);
+        messages.splice(1..last, earlier);
+        let last = messages.len() - 1;
+        let mut said = messages[last]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let before = request.history.last().filter(|t| !t.user);
+        if named {
+            // The system rule alone lost to a history whose earlier
+            // Calculator answer read as plain text.
+            said += "\n(This asks for something to be done on the Mac: call do_on_mac.)";
+        } else if before.is_some_and(|t| agent::gave(&t.content)) {
+            // After "YouTube is open in Safari.", "search for cat videos"
+            // was answered "Searching..." with no task.
+            said += "\n(The last request was done on the Mac: if this one asks for more there, call do_on_mac.)";
+            // So "now zip it" still says what "it" is.
+            if let Some(asked) = request.history.iter().rev().find(|t| t.user) {
+                mac_task = format!(
+                    "{}\n(The request before this one, done on the Mac: {})",
+                    request.raw, asked.content
+                );
+            }
+        }
+        messages[last]["content"] = json!(said);
+    }
+    let mut calls: Vec<Value> = Vec::new();
     let failed = |calls| Answer { text: None, calls };
     for turn in 0..TURNS {
         let last = turn == TURNS - 1;
@@ -357,6 +439,7 @@ pub async fn respond(
                 };
                 // Hold back leading whitespace a tool call might follow.
                 if !visible.trim().is_empty()
+                    && !(named && turn == 0)
                     && visible.len() > *shown
                     && let Some(new) = visible.get(*shown..)
                 {
@@ -414,6 +497,10 @@ pub async fn respond(
             pending.insert(0, ("call-from-text".into(), name, args.to_string()));
             text.clear();
         }
+        if named && turn == 0 && pending.is_empty() {
+            pending.insert(0, ("call-for-app".into(), "do_on_mac".into(), "{}".into()));
+            text.clear();
+        }
         if pending.is_empty() {
             // The deltas were a preview.
             let answer = tidy(if request.speakers {
@@ -427,6 +514,9 @@ pub async fn respond(
             {
                 // So a follow-up that matches no note still keeps it on the device.
                 n.remember(&answer);
+            }
+            if !answer.is_empty() && calls.iter().any(|c| c["name"] == "do_on_mac") {
+                agent::note_answer(&answer);
             }
             return Answer {
                 text: (!answer.is_empty()).then_some(answer),
@@ -455,6 +545,33 @@ pub async fn respond(
                 messages.push(reply(format!(
                     "There is no {name} tool. Answer without it."
                 )));
+                continue;
+            }
+            if name == "do_on_mac" {
+                if calls.iter().any(|c| c["name"] == "do_on_mac") {
+                    // A retried task doubles the wait and repeats what just failed.
+                    messages.push(reply(
+                        "Not done: a task already ran for this request. Tell the user its result."
+                            .into(),
+                    ));
+                    continue;
+                }
+                emit("tool", json!({"name": name, "arguments": args}));
+                let started = Instant::now();
+                let (status, result) =
+                    agent::do_on_mac(worker, &mac_task, &request.computer, events).await;
+                calls.push(
+                    json!({"name": name, "arguments": args, "ms": started.elapsed().as_millis()}),
+                );
+                if status != "done" {
+                    // The result line is built by code; given it, the 8B
+                    // still wrote "The calculator was opened, ... and then
+                    // the calculator was closed." for a task that stopped
+                    // before any step.
+                    let text = Some(format!("Not done on the Mac: {result}"));
+                    return Answer { text, calls };
+                }
+                messages.push(reply(result));
                 continue;
             }
             let mut approved = None;
@@ -594,6 +711,7 @@ pub async fn messages(
     actions: bool,
     notes: &[(String, String, String)],
     unmatched: bool,
+    mac: bool,
 ) -> Vec<Value> {
     let mut system = RESPOND.to_owned();
     // The model has no clock, but a date in the prompt also broke its
@@ -623,6 +741,11 @@ tool right away: the user is asked to confirm every action before it runs, so ne
 permission in text. Say that something was done only when a tool result says so. \
 You do not know the time of day without a tool. \
 For any action, call the tool; never say it is done unless a tool result says so.";
+        if mac {
+            // Without it the model worked out "use Calculator to ..." itself.
+            system += " When the user names an app on their Mac or asks for something done in one, call do_on_mac \
+with only that request, even if you could answer it yourself.";
+        }
     } else {
         system += " You have no tools that act on the computer: asked to set a reminder, open something, send a \
 message or run a shortcut, say you can't do that here, and never claim it is done.";
@@ -911,8 +1034,9 @@ mod tests {
             selected_text: "A long paragraph.".into(),
             output_language: Some("fr"),
             speakers: false,
+            computer: Default::default(),
         };
-        let m = messages(&ask, false, &[], false).await;
+        let m = messages(&ask, false, &[], false, false).await;
         assert_eq!(m.len(), 3);
         let system = m[0]["content"].as_str().unwrap();
         assert!(system.contains("Write the answer in French."));
@@ -928,9 +1052,10 @@ mod tests {
             selected_text: String::new(),
             output_language: None,
             speakers: false,
+            computer: Default::default(),
         };
         assert!(
-            messages(&dated, false, &[], false).await[0]["content"]
+            messages(&dated, false, &[], false, false).await[0]["content"]
                 .as_str()
                 .unwrap()
                 .contains("Today is")
@@ -965,6 +1090,7 @@ mod tests {
                         .0
                 }),
                 speakers: false,
+                computer: Default::default(),
             };
             let notes: Vec<(String, String, String)> = case["notes"]
                 .as_array()
@@ -973,7 +1099,7 @@ mod tests {
                 .map(|n| (text(&n[0]), text(&n[1]), text(&n[2])))
                 .collect();
             let unmatched = case["unmatched"].as_bool().unwrap();
-            let got = messages(&ask, false, &notes, unmatched).await;
+            let got = messages(&ask, false, &notes, unmatched, false).await;
             assert_eq!(Value::from(got), case["messages"], "{}", case["raw"]);
         }
     }
@@ -999,9 +1125,36 @@ mod tests {
                 selected_text: String::new(),
                 output_language: None,
                 speakers: true,
+                computer: Default::default(),
             };
-            let got = messages(&ask, false, &[], false).await;
+            let got = messages(&ask, false, &[], false, false).await;
             assert_eq!(Value::from(got), case["messages"], "{raw}");
+        }
+    }
+
+    /// The system prompt with `do_on_mac` offered, against the prototype's
+    /// (tests/fixtures/desktop_parity.py). The date sentence is left out
+    /// of both: it changes daily.
+    #[tokio::test]
+    async fn the_mac_rule_joins_the_prompt_as_in_python() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/desktop-parity.json")).unwrap();
+        let undated = Regex::new(r" Today is [^.]*\.").unwrap();
+        let ask = Ask {
+            raw: fixture["mac_prompt"]["raw"].as_str().unwrap().to_owned(),
+            history: Vec::new(),
+            selected_text: String::new(),
+            output_language: None,
+            speakers: false,
+            computer: Default::default(),
+        };
+        for (mac, expected) in [(true, "with"), (false, "without")] {
+            let system = messages(&ask, true, &[], false, mac).await[0]["content"].clone();
+            assert_eq!(
+                undated.replace(system.as_str().unwrap(), ""),
+                fixture["mac_prompt"][expected].as_str().unwrap(),
+                "{expected}"
+            );
         }
     }
 
