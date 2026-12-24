@@ -4,6 +4,8 @@ port is checked against: desktop_parity.py imports it. It is not a second implem
 host/macos-rust/README.md says so.
 
 - desktop.py, desktop_policy.py: the prototype's own files.
+- loop_tests.py: its tests of the loop; their made-up screens and runs are what is recorded. Named so that a plain
+  pytest run does not collect it: most of what it tests is checked in Rust now.
 - shared.py: the few things those took from other files of the prototype's host.
 
 Only import lines differ from the prototype.
