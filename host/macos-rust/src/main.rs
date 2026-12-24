@@ -26,6 +26,7 @@ mod replacements;
 mod respond;
 mod sre_case;
 mod summary;
+mod talk;
 mod text;
 mod tools;
 mod transcriptions;
