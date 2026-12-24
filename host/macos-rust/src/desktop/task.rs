@@ -1,0 +1,2792 @@
+// The computer-use task loop (Labs), as the Python prototype's `DesktopTask`
+// (`host/sessions/desktop.py`): model step -> policy check -> worker action
+// -> wait for the screen -> next step.
+//
+// History is appended, never pruned, so the model server's prefix cache
+// keeps working. Screen text reaches the model only inside <screen>, as
+// data. A run of the Python loop, recorded call by call, is replayed
+// against this one (tests/fixtures/desktop-runs.json).
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt::Write as _;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
+use regex::Regex;
+use serde_json::{Map, Value, json};
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+
+use super::Computer;
+use super::client::WorkerError;
+use super::policy::{Target, Verdict, check};
+use super::prompt::{self, FINDER, MAIL, SAFARI, SHORTCUTS, TEXTEDIT};
+use super::reply::{self, plain, py_str, window_title};
+use super::screen::{compact, delta, screens};
+use crate::noise::{casefold, space};
+
+pub const MAX_STEPS: usize = 30;
+pub const MAX_SECONDS: u32 = 300;
+const FEED_WAIT_MS: u64 = 1500;
+/// Between actions of one reply: the read after the last one still waits
+/// the full time.
+const MID_WAIT_MS: u64 = 400;
+const FOCUS_WAIT_S: f64 = 0.4;
+/// A read this new, with nothing sent to the engine since, is not made again.
+const FRESH_S: f64 = 0.2;
+/// A look whose read took this long has the model read the screen early.
+const WARM_READ_S: f64 = 1.0;
+/// The longest a look waits for the screen to stop changing.
+const SETTLE_S: f64 = 6.0;
+/// A web page's boxes showed typed text seconds after the keys: the send
+/// button waits this long for it.
+const TYPED_WAIT_S: f64 = 5.0;
+/// A box that suggests as you type lists its choices a moment after the keys.
+const SUGGEST_WAIT_S: f64 = 1.0;
+/// How long an opened page, file or document has to show up in its app's
+/// window titles.
+const SIGNAL_SECONDS: f64 = 5.0;
+/// One reply per model round; a Calculator sum is six clicks.
+const MAX_ACTIONS: usize = 6;
+/// The first plan and two changes of it.
+const MAX_PLANS: usize = 3;
+const MAX_ALWAYS: usize = 100;
+/// Quick steps whose output the model must read to answer.
+const REPORTS: [&str; 6] = [
+    "read_file",
+    "list_files",
+    "find_files",
+    "list_shortcuts",
+    "list_apps",
+    "run_shortcut",
+];
+const TOUCHES: [&str; 8] = [
+    "type_text",
+    "click",
+    "press_key",
+    "fill_form",
+    "menu",
+    "paste",
+    "new_document",
+    "save_text",
+];
+/// One engine action, then a read of the app.
+const PLAIN: [&str; 5] = ["open_app", "click", "type_text", "press_key", "scroll"];
+/// File actions that take paths: no Finder window.
+const PATH_OPS: [&str; 11] = [
+    "list_files",
+    "rename_file",
+    "copy_file",
+    "trash_files",
+    "read_file",
+    "zip_files",
+    "mail_draft",
+    "move_files",
+    "new_folder",
+    "find_files",
+    "save_text",
+];
+const FIELD_ROLES: [&str; 7] = [
+    "text field",
+    "text area",
+    "combo box",
+    "search field",
+    "pop up button",
+    "textfield",
+    "textarea",
+];
+const YES_NO: &[&str] = &["yes", "no"];
+const APP_CHOICES: &[&str] = &["session", "always", "no"];
+
+pub type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// What a task needs around it: the engine worker, the model, the user and
+/// a clock. The host brings the real ones; the tests replay a Python run.
+pub trait Desk: Send + Sync {
+    /// One call to the engine worker.
+    fn worker<'a>(&'a self, op: &'a str, args: Value) -> Fut<'a, Result<Value, WorkerError>>;
+    /// Posts a chat request (`messages`, `temperature`, perhaps
+    /// `max_tokens`) to the computer-use model: the status and the body,
+    /// or `None` when the server cannot be reached.
+    fn model(&self, body: Value) -> Fut<'_, Option<(u16, String)>>;
+    /// Sends an event to the app (`step`).
+    fn emit<'a>(&'a self, name: &'a str, data: Value) -> Fut<'a, ()>;
+    /// Asks the user; the answer is one of `choices`, or "no".
+    fn ask<'a>(
+        &'a self,
+        kind: &'a str,
+        label: &'a str,
+        choices: &'static [&'static str],
+    ) -> Fut<'a, &'static str>;
+    /// Seconds on a clock that only goes forward.
+    fn now(&self) -> f64;
+    fn sleep(&self, seconds: f64) -> Fut<'_, ()>;
+    /// The model runs on this Mac.
+    fn local(&self) -> bool;
+    /// The model takes screenshots (OPENVOICE_CUA_IMAGES).
+    fn images(&self) -> bool;
+}
+
+/// How a task ended: `status` is done, stopped, limit, refused or failed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub status: &'static str,
+    pub result: String,
+    pub steps: usize,
+    pub ms: u64,
+    /// The apps the user approved "Always" during the task.
+    pub always_apps: Vec<String>,
+    /// The apps approved for this session, these included.
+    pub session_apps: HashSet<String>,
+}
+
+/// Why the loop stops early: the task's end, or a worker error on its way
+/// to whoever handles it.
+enum Stop {
+    End(&'static str, String),
+    Worker(WorkerError),
+}
+
+impl From<WorkerError> for Stop {
+    fn from(e: WorkerError) -> Self {
+        Self::Worker(e)
+    }
+}
+
+type Step<T> = Result<T, Stop>;
+
+fn end<T>(status: &'static str, result: impl Into<String>) -> Step<T> {
+    Err(Stop::End(status, result.into()))
+}
+
+/// Other worker errors come from a model mistake: told to it, the task goes on.
+fn fatal(e: &WorkerError) -> bool {
+    e.code == "worker_failed" || e.code == "not_started"
+}
+
+/// Python's `repr()` of a string.
+fn repr(s: &str) -> String {
+    static HIDDEN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[\p{C}\p{Zl}\p{Zp}\p{Zs}]").unwrap());
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let (mut out, mut one) = (String::from(quote), [0u8; 4]);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ' ' => out.push(' '),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if HIDDEN.is_match(c.encode_utf8(&mut one)) => {
+                let n = c as u32;
+                let _ = match n {
+                    0..0x100 => write!(out, "\\x{n:02x}"),
+                    0x100..0x10000 => write!(out, "\\u{n:04x}"),
+                    _ => write!(out, "\\U{n:08x}"),
+                };
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// The first `n` characters.
+fn head(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// The values of a list once each, in the order they first came.
+fn once(list: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for x in list {
+        if !out.contains(&x) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// A list of file paths the model sent: one to `most`, none blank.
+fn paths(given: Option<&Value>, least: usize, most: usize) -> Option<Vec<String>> {
+    let list = given?.as_array()?;
+    let files: Vec<String> = list
+        .iter()
+        .map(|f| {
+            f.as_str()
+                .filter(|f| !f.trim_matches(space).is_empty())
+                .map(str::to_owned)
+        })
+        .collect::<Option<_>>()?;
+    (least..=most).contains(&files.len()).then_some(files)
+}
+
+/// "a.pdf, b.pdf" for the paths' last parts.
+fn file_names(files: &[String]) -> String {
+    let name = |f: &String| {
+        let f = f.trim_end_matches('/');
+        f.rsplit_once('/').map_or(f, |(_, name)| name).to_owned()
+    };
+    files.iter().map(name).collect::<Vec<_>>().join(", ")
+}
+
+fn text_of(seen: &Value) -> &str {
+    seen["text"].as_str().unwrap_or("")
+}
+
+fn role_of(target: &Value) -> &str {
+    target["role"].as_str().unwrap_or("")
+}
+
+fn name_of(target: &Value) -> &str {
+    target["name"].as_str().unwrap_or("")
+}
+
+/// A read's focused element, when it names one.
+fn focus_of(seen: &Value) -> Option<&str> {
+    seen["focus"].as_str().filter(|f| !f.is_empty())
+}
+
+/// A read's targets by ref, lowest first: the order the worker lists them
+/// in (this crate's JSON objects sort their keys as text).
+fn targets(seen: &Value) -> Vec<(&str, &Value)> {
+    let mut all: Vec<(&str, &Value)> = seen["targets"]
+        .as_object()
+        .map(|t| t.iter().map(|(r, t)| (r.as_str(), t)).collect())
+        .unwrap_or_default();
+    all.sort_by_key(|(r, _)| (r.parse::<u64>().unwrap_or(u64::MAX), *r));
+    all
+}
+
+/// A pattern that starts at the element `r` of a read, as Python's
+/// `(?m)(?:^|\s){ref}` followed by `rest`.
+fn at_ref(r: &str, rest: &str) -> Regex {
+    Regex::new(&format!(
+        r"(?m)(?:^|[\s\x1c-\x1f]){}{rest}",
+        regex::escape(r)
+    ))
+    .unwrap()
+}
+
+/// What the element `r` shows as its value.
+fn value_at(r: &str, text: &str) -> Option<String> {
+    at_ref(r, r" [^\n|]*?Value: ([^\n|]*?)(?:, [A-Z][a-z]+:|$)")
+        .captures(text)
+        .map(|c| c[1].trim_matches(space).trim_matches('"').to_owned())
+}
+
+/// Python's `_EMPTY_INPUT.findall`: the names of the text boxes that are
+/// empty and not disabled.
+fn empty_inputs(text: &str) -> Vec<String> {
+    // No look-ahead in this regex crate: "disabled" is checked by hand,
+    // and the search goes on one character later, as Python's does.
+    static BOX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)(?:^|[\s\x1c-\x1f])\d+ [^(\n|]*\(([^)\n]*text-input[^)\n]*)\) ",
+            r#"([^,\n|]+)[^\n|]*?Value: """#
+        ))
+        .unwrap()
+    });
+    let (mut out, mut at) = (Vec::new(), 0);
+    while let Some(found) = BOX.captures_at(text, at) {
+        let whole = found.get(0).unwrap();
+        if found[1].contains("disabled") {
+            at = whole.start()
+                + text[whole.start()..]
+                    .chars()
+                    .next()
+                    .map_or(1, char::len_utf8);
+            continue;
+        }
+        out.push(found[2].trim_matches(space).to_owned());
+        at = whole.end();
+    }
+    out
+}
+
+/// Python's `_DIALOG.finditer`: each dialog's ref and the lines under it.
+fn dialogs(text: &str) -> Vec<(String, String)> {
+    // No back-reference in this regex crate: the lines indented under a
+    // dialog are gathered by hand.
+    static HEAD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^([\t ]*)(\d+) [a-z ]*\bdialog\b").unwrap());
+    let lines: Vec<&str> = text.split('\n').collect();
+    let (mut out, mut i) = (Vec::new(), 0);
+    // The last piece has no line break after it, so it starts no dialog.
+    while i + 1 < lines.len() {
+        let Some(head) = HEAD.captures(lines[i]) else {
+            i += 1;
+            continue;
+        };
+        let (mut body, mut j) = (String::new(), i + 1);
+        while j < lines.len()
+            && lines[j]
+                .strip_prefix(&head[1])
+                .is_some_and(|rest| rest.starts_with(['\t', ' ']))
+        {
+            body.push_str(lines[j]);
+            if j + 1 < lines.len() {
+                body.push('\n');
+            }
+            j += 1;
+        }
+        out.push((head[2].to_owned(), body));
+        i = j;
+    }
+    out
+}
+
+/// The apps read so far, in the order they were first read.
+#[derive(Default)]
+struct Seen(Vec<(String, Value)>);
+
+impl Seen {
+    fn get(&self, app: &str) -> Option<&Value> {
+        self.0.iter().find(|(a, _)| a == app).map(|(_, v)| v)
+    }
+
+    fn set(&mut self, app: &str, value: Value) {
+        match self.0.iter_mut().find(|(a, _)| a == app) {
+            Some(entry) => entry.1 = value,
+            None => self.0.push((app.to_owned(), value)),
+        }
+    }
+
+    fn remove(&mut self, app: &str) {
+        self.0.retain(|(a, _)| a != app);
+    }
+}
+
+pub struct Task {
+    desk: Arc<dyn Desk>,
+    opts: Computer,
+    stopped: watch::Receiver<bool>,
+    spoken: mpsc::UnboundedReceiver<String>,
+    session_apps: HashSet<String>,
+    messages: Vec<Value>,
+    /// The apps whose tips the task's own words brought.
+    tipped: HashSet<&'static str>,
+    steps: usize,
+    always_apps: Vec<String>,
+    /// Everything the user said for this task: an email address must come
+    /// from it.
+    said: String,
+    /// Links opened in this task: one is never opened twice.
+    urls: HashSet<String>,
+    /// The plan's steps left (`None`: no plan, the model sends actions each
+    /// round).
+    plan: Option<VecDeque<Value>>,
+    /// What the model works on now ("look", "fix" or "final"); `None` while
+    /// the host runs steps.
+    working: Option<&'static str>,
+    k: usize,
+    findings: Vec<String>,
+    ran: Vec<Value>,
+    /// Apps changed since the model last saw them.
+    touched: HashSet<String>,
+    /// A step's output waits to be read.
+    report: bool,
+    plans: usize,
+    /// Replies in a row whose every action failed, and their error codes.
+    failing: usize,
+    codes: Vec<String>,
+    heard: Vec<String>,
+    notes: Vec<String>,
+    screens: Vec<(String, String)>,
+    image: Option<String>,
+    seen: Seen,
+    sent: HashSet<String>,
+    names: HashMap<String, String>,
+    display: HashMap<String, String>,
+    deadline: f64,
+    /// The app last read and when, until anything else is sent to the
+    /// engine; how long that read took.
+    read_at: (Option<String>, f64),
+    read_s: f64,
+    /// The plan step that runs now is not read after.
+    skip_read: bool,
+    /// The plan ends with the step that runs now, and no model turn follows.
+    ends: bool,
+    /// A request that has the model server read the next input early.
+    warming: Option<JoinHandle<()>>,
+    /// The screen changed since the model chose this reply's refs.
+    changed: bool,
+    /// The targets and focus the model saw.
+    shown: HashMap<String, Value>,
+    shown_focus: HashMap<String, Option<String>>,
+    last: Option<Value>,
+    repeats: usize,
+    /// The app last acted on; whether a done was checked.
+    last_app: Option<String>,
+    checked: bool,
+    /// The empty boxes the last look showed, until the model acts.
+    empty: Vec<String>,
+    /// The plan looks at the app right after the step that runs now.
+    look_next: bool,
+    /// The last reply had a failed action.
+    trouble: bool,
+    wait_ms: u64,
+    fulls: HashSet<String>,
+    sent_text: HashMap<String, String>,
+}
+
+impl Task {
+    /// A task in the user's words. `stopped` turns true to stop it;
+    /// `spoken` brings what the user says while it runs; `today` is the
+    /// date as (year, month, day).
+    pub fn new(
+        task: &str,
+        opts: Computer,
+        desk: Arc<dyn Desk>,
+        stopped: watch::Receiver<bool>,
+        spoken: mpsc::UnboundedReceiver<String>,
+        session_apps: HashSet<String>,
+        today: (i64, i64, i64),
+    ) -> Self {
+        let lower = task.to_lowercase();
+        let tipped: HashSet<&'static str> = prompt::TIP_NAMES
+            .iter()
+            .filter(|(_, word)| lower.contains(word))
+            .map(|(app, _)| *app)
+            .collect();
+        let mut tips: Vec<&'static str> = tipped.iter().copied().collect();
+        tips.sort_unstable();
+        let mut notes = vec![
+            format!("Task: {task}"),
+            reply::today_note(today.0, today.1, today.2),
+        ];
+        notes.extend(
+            tips.iter()
+                .filter_map(|app| prompt::app_tips(app))
+                .map(str::to_owned),
+        );
+        Self {
+            desk,
+            opts,
+            stopped,
+            spoken,
+            session_apps,
+            messages: vec![json!({"role": "system", "content": prompt::SYSTEM})],
+            tipped,
+            steps: 0,
+            always_apps: Vec::new(),
+            said: task.to_owned(),
+            urls: HashSet::new(),
+            plan: None,
+            working: None,
+            k: 0,
+            findings: Vec::new(),
+            ran: Vec::new(),
+            touched: HashSet::new(),
+            report: false,
+            plans: 0,
+            failing: 0,
+            codes: Vec::new(),
+            heard: Vec::new(),
+            notes,
+            screens: Vec::new(),
+            image: None,
+            seen: Seen::default(),
+            sent: HashSet::new(),
+            names: HashMap::new(),
+            display: HashMap::new(),
+            deadline: 0.0,
+            read_at: (None, 0.0),
+            read_s: 0.0,
+            skip_read: false,
+            ends: false,
+            warming: None,
+            changed: false,
+            shown: HashMap::new(),
+            shown_focus: HashMap::new(),
+            last: None,
+            repeats: 0,
+            last_app: None,
+            checked: false,
+            empty: Vec::new(),
+            look_next: false,
+            trouble: false,
+            wait_ms: FEED_WAIT_MS,
+            fulls: HashSet::new(),
+            sent_text: HashMap::new(),
+        }
+    }
+
+    /// Runs the task to its end.
+    pub async fn run(mut self) -> Outcome {
+        let t0 = self.desk.now();
+        self.deadline = t0 + f64::from(MAX_SECONDS);
+        let (status, result) = match self.go().await {
+            Ok(result) => ("done", result),
+            Err(Stop::End(status, result)) => (status, result),
+            Err(Stop::Worker(e)) => ("failed", format!("Failed: {}", e.code)),
+        };
+        if let Some(warming) = self.warming.take() {
+            warming.abort();
+        }
+        let ms = ((self.desk.now() - t0) * 1000.0) as u64;
+        Outcome {
+            status,
+            result,
+            steps: self.steps,
+            ms,
+            always_apps: self.always_apps,
+            session_apps: self.session_apps,
+        }
+    }
+
+    /// What the user said since the last look at it.
+    fn listen(&mut self) {
+        while let Ok(text) = self.spoken.try_recv() {
+            self.said.push('\n');
+            self.said.push_str(&text);
+            self.heard.push(text);
+        }
+    }
+
+    fn limits(&self) -> Step<()> {
+        if *self.stopped.borrow() {
+            return end("stopped", "Stopped.");
+        }
+        if self.desk.now() >= self.deadline {
+            return end(
+                "limit",
+                format!("Stopped at the {MAX_SECONDS}-second limit."),
+            );
+        }
+        Ok(())
+    }
+
+    fn name(&self, app: &str) -> String {
+        self.display
+            .get(app)
+            .cloned()
+            .unwrap_or_else(|| app.to_owned())
+    }
+
+    async fn go(&mut self) -> Step<String> {
+        let mut planned = self.opts.auto;
+        loop {
+            if self.plan.is_some()
+                && self.working.is_none()
+                && let Some(result) = self.run_plan().await?
+            {
+                return Ok(result);
+            }
+            self.limits()?;
+            if self.steps >= MAX_STEPS {
+                return end("limit", format!("Stopped at the {MAX_STEPS}-step limit."));
+            }
+            self.steps += 1;
+            let message = self.user_message();
+            self.messages.push(message);
+            self.shown = (self.seen.0.iter())
+                .map(|(app, r)| (app.clone(), r["targets"].clone()))
+                .collect();
+            self.shown_focus = (self.seen.0.iter())
+                .map(|(app, r)| (app.clone(), focus_of(r).map(str::to_owned)))
+                .collect();
+            let raw = self.model().await?;
+            self.messages
+                .push(json!({"role": "assistant", "content": raw}));
+            let reply = match reply::parse(&raw) {
+                Ok(reply) => reply,
+                Err(wrong) => {
+                    self.notes
+                        .push(format!("Your reply was not valid: {wrong}."));
+                    continue;
+                }
+            };
+            let steps = reply.get("plan").and_then(Value::as_array);
+            if let Some(steps) = steps.filter(|s| s.iter().all(Value::is_object)) {
+                self.plans += 1;
+                if self.plans > MAX_PLANS {
+                    // "close the map": 13 new plans in 20 s, none of them run
+                    return end("limit", "Stopped: the agent kept changing its plan.");
+                }
+                if !planned {
+                    planned = true;
+                    let say = reply["say"].as_str().unwrap_or("");
+                    let label = if say.is_empty() {
+                        let all: Vec<String> = steps.iter().map(|x| self.describe(x)).collect();
+                        all.join("; ")
+                    } else {
+                        say.to_owned()
+                    };
+                    if self.ask("plan", &label, YES_NO).await? != "yes" {
+                        return end("refused", "The user declined the plan.");
+                    }
+                }
+                // A new plan replaces the steps left.
+                self.plan = Some(steps.iter().cloned().collect());
+                self.working = None;
+                continue;
+            }
+            let done = reply.get("done").and_then(Value::as_str);
+            if done.is_some() && !self.empty.is_empty() {
+                // In the app the 8B took a "Find flights from Toronto to
+                // Montreal" deal link on the page for the search it was
+                // asked for, with "Where to?" still empty: one question
+                // back, any form.
+                self.notes.push(format!(
+                    "You said done, but these boxes on the screen are still empty: {}. If the task gives values for any of them, send one fill_form now; if not, reply done again.",
+                    self.empty.join(", ")
+                ));
+                self.empty.clear();
+                continue;
+            }
+            if let Some(done) = done {
+                // A failed action may not have run.
+                let app = (self.last_app.clone())
+                    .or_else(|| self.seen.0.last().map(|(app, _)| app.clone()));
+                let Some(app) = app.filter(|_| !self.checked && self.trouble) else {
+                    if self.working.is_none() {
+                        return Ok(done.to_owned());
+                    }
+                    // The step the model worked on is finished; the next
+                    // one gets its own check.
+                    if !self.findings.iter().any(|f| f == done) {
+                        self.findings.push(done.to_owned());
+                    }
+                    self.working = None;
+                    self.checked = false;
+                    continue;
+                };
+                // A model's done was often what it meant to do, not what
+                // happened: one look at the app as it is now.
+                self.checked = true;
+                self.read(&app, "tree").await?;
+                self.observe(&app, true);
+                self.notes.push(
+                    "You said done. Here is the app now: if it shows the task is done, reply done again with what it shows; if not, keep going."
+                        .into(),
+                );
+                continue;
+            }
+            // Temperature 0: a reply that didn't work comes back the same
+            // until the context is full.
+            self.empty.clear();
+            let mut actions = reply["actions"].as_array().cloned().unwrap_or_default();
+            let same = Value::Array(actions.clone());
+            self.repeats = if self.last.as_ref() == Some(&same) {
+                self.repeats + 1
+            } else {
+                0
+            };
+            self.last = Some(same);
+            if self.repeats == 2 {
+                return end("limit", "Stopped: the agent was repeating itself.");
+            }
+            if self.repeats > 0 {
+                self.notes.push(
+                    "You sent the same actions again; they did not get the task done. Try another way."
+                        .into(),
+                );
+            }
+            if actions.len() > MAX_ACTIONS {
+                // Rejecting the reply made a small model resend it to the
+                // step limit.
+                actions.truncate(MAX_ACTIONS);
+                self.notes.push(format!(
+                    "Only the first {MAX_ACTIONS} actions ran; send at most {MAX_ACTIONS}."
+                ));
+            }
+            let op = |x: &Value| x["op"].as_str().unwrap_or("").to_owned();
+            if actions.iter().any(|x| PATH_OPS.contains(&op(x).as_str()))
+                && actions.iter().any(|x| op(x) == "open_folder")
+            {
+                // The model opened a Finder window before every file
+                // action: seconds and a window nobody asked for.
+                actions.retain(|x| op(x) != "open_folder");
+                self.notes.push(
+                    "open_folder skipped: file actions take paths and need no Finder window."
+                        .into(),
+                );
+            }
+            // "calculate 25 times 24, then close it" came as open_app +
+            // quit_app in one reply, then "it showed 600": an app is quit
+            // only in a reply that does nothing else to it, so its result
+            // is seen first.
+            let early = (0..actions.len()).find(|&i| {
+                op(&actions[i]) == "quit_app"
+                    && actions[..i]
+                        .iter()
+                        .any(|y| y.get("app") == actions[i].get("app"))
+            });
+            if let Some(i) = early {
+                actions.remove(i);
+                self.notes.push(
+                    "quit_app skipped: it came after actions on that app in the same reply. Read their result first; quit in your next reply."
+                        .into(),
+                );
+            }
+            let ops: Vec<String> = actions.iter().map(op).collect();
+            if !planned {
+                planned = true;
+                let say = reply["say"].as_str().unwrap_or("");
+                let label = if say.is_empty() {
+                    ops.join(", ")
+                } else {
+                    say.to_owned()
+                };
+                if self.ask("plan", &label, YES_NO).await? != "yes" {
+                    return end("refused", "The user declined the plan.");
+                }
+            }
+            self.changed = false;
+            self.trouble = false;
+            self.fulls.clear();
+            // The compact screens the model had.
+            let (before, first) = (self.sent_text.clone(), self.screens.len());
+            let (mut failed, count) = (Vec::new(), actions.len());
+            for (i, a) in actions.into_iter().enumerate() {
+                self.wait_ms = if i + 1 == count {
+                    FEED_WAIT_MS
+                } else {
+                    MID_WAIT_MS
+                };
+                let a = self.at_new_focus(a).await?;
+                // A name is looked up in the newest read; a ref holds while
+                // it names the control the model saw.
+                let stale = self.changed
+                    && (op(&a) == "click_point"
+                        || a.get("ref").is_some() && a["fresh"] != true && !self.holds(&a));
+                let note = if stale {
+                    // Refs belong to the read the model saw.
+                    "skipped: the screen changed; read again".to_owned()
+                } else {
+                    match self.act(&a).await {
+                        Ok(note) => note,
+                        Err(Stop::Worker(e)) if !fatal(&e) => format!("failed: {}", e.code),
+                        Err(e) => return Err(e),
+                    }
+                };
+                // "ok: Safari now shows ..." went well.
+                self.trouble |= !note.starts_with("ok");
+                if note.starts_with("failed") || note.starts_with("skipped") {
+                    failed.push(
+                        note.split_once(": ")
+                            .map_or(note.as_str(), |x| x.1)
+                            .to_owned(),
+                    );
+                }
+                self.notes.push(format!("{}: {note}", op(&a)));
+            }
+            self.merge_screens(first, &before);
+            // Background clicks failed (input_unavailable) and the 8B tried
+            // ref 68, 67, 66, ... to the step limit: identical replies are
+            // caught above, a walk through different refs is caught here.
+            self.failing = if failed.len() == count {
+                self.failing + 1
+            } else {
+                0
+            };
+            if self.failing > 0 {
+                self.codes.extend(failed);
+                let keep = self.codes.len().saturating_sub(3);
+                self.codes.drain(..keep);
+            } else {
+                self.codes.clear();
+            }
+            if self.failing == 5 {
+                let codes = once(self.codes.clone()).join(", ");
+                return end("limit", format!("Stopped: actions kept failing ({codes})."));
+            }
+            if self.failing == 3 {
+                self.notes.push(
+                    "Your actions kept failing. Stop trying them: reply done with what the screen shows now and what could not be done."
+                        .into(),
+                );
+            }
+        }
+    }
+
+    fn describe(&self, step: &Value) -> String {
+        if let Some(look) = step.get("look") {
+            let look = py_str(look);
+            let what = step.get("for").map(py_str).unwrap_or_default();
+            return format!("look at {}: {what}", self.name(&look))
+                .trim_matches([':', ' '])
+                .to_owned();
+        }
+        // The link first: "Done: open url Safari." for maps://?q=Niagara+Falls
+        // said neither what nor where.
+        let what = ["url", "app", "path", "name", "to", "query"]
+            .iter()
+            .find_map(|k| step[*k].as_str())
+            .unwrap_or("");
+        // "Done: new document." hid the list.
+        let said = (step["text"].as_str())
+            .map(|t| format!(" “{}”", head(t, 80)))
+            .unwrap_or_default();
+        let op = step["op"].as_str().unwrap_or("").replace('_', " ");
+        format!("{op} {}", self.name(what))
+            .trim_matches(space)
+            .to_owned()
+            + &said
+    }
+
+    /// Runs the plan's steps until one needs the model (a look, a failure,
+    /// values still to fill in): then `None`, with the model told why. The
+    /// task's result once every step has run.
+    async fn run_plan(&mut self) -> Step<Option<String>> {
+        while let Some(step) = self.plan.as_mut().and_then(VecDeque::pop_front) {
+            self.limits()?;
+            self.k += 1;
+            let name = format!("Step {}", self.k);
+            if let Some(look) = step.get("look") {
+                let Some(app) = self.resolve(Some(look)).await? else {
+                    self.notes.push(format!(
+                        "{name}: no app {} to look at. Fix it, then reply done.",
+                        look.as_str().map_or_else(|| look.to_string(), repr)
+                    ));
+                    return Ok(self.hand("fix"));
+                };
+                // A page opened over one with the same title read half
+                // loaded, no form yet, and the 8B said done: the look waits
+                // until two reads agree.
+                let mark = (
+                    self.notes.len(),
+                    self.screens.len(),
+                    self.sent.contains(&app),
+                );
+                let mut text = compact(text_of(&self.fresh(&app).await?));
+                let until = self.desk.now() + SETTLE_S;
+                self.show(&app, &name, &step);
+                // The model server reads this screen while the look waits
+                // for it to stop changing.
+                self.warm();
+                while self.desk.now() < until {
+                    self.desk.sleep(0.5).await;
+                    let now = compact(text_of(&self.read(&app, "tree").await?));
+                    if now == text {
+                        break;
+                    }
+                    text = now;
+                    // What the read before this one queued.
+                    self.notes.truncate(mark.0);
+                    self.screens.truncate(mark.1);
+                    if !mark.2 {
+                        self.sent.remove(&app);
+                    }
+                    self.show(&app, &name, &step);
+                }
+                self.touched.remove(&app);
+                return Ok(self.hand("look"));
+            }
+            let op = step["op"].as_str().unwrap_or("").to_owned();
+            let written = step.to_string();
+            if written.contains('…')
+                || written.contains("...")
+                || step.get("ref").is_some()
+                || step.get("x").is_some()
+            {
+                // "~/Downloads/..." for files it had not seen yet: never
+                // run with a made-up value.
+                self.notes.push(format!(
+                    "{name} ({op}) needs values from what you have seen: send it as an action with its real values, then reply done."
+                ));
+                return Ok(self.hand("fix"));
+            }
+            let app = match step.get("app").filter(|a| a.is_string()) {
+                Some(app) => self.resolve(Some(app)).await?,
+                None => None,
+            };
+            if op == "quit_app" && app.as_ref().is_some_and(|a| self.touched.contains(a)) {
+                // "calculate 25 times 24, then close it" planned no look:
+                // the answer would be gone with the app.
+                let look = json!({"look": app, "for": "what it shows now, before it is quit"});
+                let plan = self.plan.as_mut().unwrap();
+                plan.push_front(step);
+                plan.push_front(look);
+                self.k -= 1;
+                continue;
+            }
+            let next = self
+                .plan
+                .as_ref()
+                .and_then(|p| p.front())
+                .and_then(|n| n.get("look"))
+                .cloned();
+            self.look_next = match (&next, &app) {
+                (Some(look), Some(app)) => self.resolve(Some(look)).await?.as_ref() == Some(app),
+                _ => false,
+            };
+            // A read takes 0.3-7 s: none after a step when the look right
+            // after it reads the app itself (the model got that screen
+            // twice), or when the plan ends with it and no model turn
+            // follows.
+            self.ends = self.plan.as_ref().is_none_or(VecDeque::is_empty) && !self.report;
+            self.skip_read = PLAIN.contains(&op.as_str()) && (self.look_next || self.ends);
+            let note = match self.act(&step).await {
+                Ok(note) => note,
+                Err(Stop::Worker(e)) if !fatal(&e) => format!("failed: {}", e.code),
+                Err(e) => return Err(e),
+            };
+            let looks = self.look_next;
+            (self.look_next, self.skip_read, self.ends) = (false, false, false);
+            self.notes.push(format!("{name}: {op}: {note}"));
+            if !note.starts_with("ok") && !note.starts_with("failed") && looks {
+                // "no sign yet that it opened" came back for a flights page
+                // that had opened: the look shows what is there, where a
+                // fix had the model clicking into the page until the repeat
+                // limit.
+                self.ran.push(step);
+                continue;
+            }
+            if !note.starts_with("ok") {
+                self.notes.push(format!(
+                    "{name} did not work. Fix it with actions, then reply done; the steps after it run next."
+                ));
+                return Ok(self.hand("fix"));
+            }
+            self.ran.push(step);
+            if TOUCHES.contains(&op.as_str()) {
+                if op == "new_document" || op == "save_text" {
+                    self.touched.insert(TEXTEDIT.to_owned());
+                } else if let Some(app) = app {
+                    self.touched.insert(app);
+                }
+            }
+            self.report |= REPORTS.contains(&op.as_str());
+        }
+        if self.report {
+            self.notes
+                .push("All steps ran. Reply done with the answer from what you see.".into());
+            return Ok(self.hand("final"));
+        }
+        let found = self.findings.join(" ");
+        if !found.is_empty() {
+            return Ok(Some(found));
+        }
+        let ran: Vec<String> = self.ran.iter().map(|x| self.describe(x)).collect();
+        Ok(Some(format!("Done: {}.", ran.join("; "))))
+    }
+
+    /// Queues what the model gets for a look at `app` as last read: its
+    /// screen and what to do with it.
+    fn show(&mut self, app: &str, name: &str, step: &Value) {
+        self.observe(app, true);
+        // "work on it with actions if needed" had the 8B redo a flight
+        // search the page already showed.
+        self.notes.push(format!(
+            "{name}: look at {}: {}. If the screen already shows it, reply done now with what it shows. Act only for what is still missing, then reply done with what you found or did.",
+            self.name(app),
+            step.get("for").map(py_str).unwrap_or_default()
+        ));
+        // The 8B said a flight search was done while the form showed
+        // "Where to?" empty, every time.
+        let text = self.seen.get(app).map(text_of).unwrap_or("");
+        self.empty = once(empty_inputs(text));
+        self.empty.truncate(8);
+        if !self.empty.is_empty() {
+            self.notes.push(format!(
+                "Empty boxes on this screen: {}. If the task gives values for them, it is not done: send one fill_form with them.",
+                self.empty.join(", ")
+            ));
+        }
+    }
+
+    /// The model takes over: it sees what the steps so far showed.
+    fn hand(&mut self, why: &'static str) -> Option<String> {
+        self.working = Some(why);
+        self.report = false;
+        // A failure in the last step does not make this one checked twice.
+        self.trouble = false;
+        self.checked = false;
+        self.failing = 0;
+        self.codes.clear();
+        None
+    }
+
+    /// One block per app for a whole reply: its change since the reply
+    /// began (or all of it, when it is new).
+    fn merge_screens(&mut self, first: usize, before: &HashMap<String, String>) {
+        let blocks = self.screens.split_off(first);
+        let mut done: HashSet<&str> = HashSet::new();
+        for (src, text) in &blocks {
+            let times = blocks.iter().filter(|(s, _)| s == src).count();
+            if times < 2 || self.seen.get(src).is_none() {
+                self.screens.push((src.clone(), text.clone()));
+            } else if done.insert(src) {
+                let now = self.sent_text.get(src).cloned().unwrap_or_default();
+                let text = match before.get(src) {
+                    Some(old) if !self.fulls.contains(src) => {
+                        let changed = delta(old, &now);
+                        if changed.is_empty() {
+                            "(no change)".to_owned()
+                        } else {
+                            changed
+                        }
+                    }
+                    _ => now,
+                };
+                self.screens.push((src.clone(), text));
+            }
+        }
+    }
+
+    /// The text of the next user message, as queued so far.
+    fn pending(&mut self) -> String {
+        self.listen();
+        let mut parts = self.notes.clone();
+        parts.extend(self.heard.iter().map(|h| format!("The user said: {h}")));
+        parts.extend(screens(&self.screens));
+        if parts.is_empty() {
+            return "(nothing new)".into();
+        }
+        parts.join("\n")
+    }
+
+    /// Has a model server on this Mac read the queued input now, with one
+    /// token asked back, so that the real request finds it in the prompt
+    /// cache: a screen turn took 3.4 s cold and 1.0 s warm. One per model
+    /// turn, and only where the app reads slowly (a web page): the extra
+    /// request costs about 0.7 s, which the wait for the look's next read
+    /// has to cover.
+    fn warm(&mut self) {
+        if !self.desk.local()
+            || self.image.is_some()
+            || self.warming.is_some()
+            || self.read_s < WARM_READ_S
+        {
+            return;
+        }
+        let mut messages = self.messages.clone();
+        messages.push(json!({"role": "user", "content": self.pending()}));
+        let (desk, body) = (
+            self.desk.clone(),
+            json!({"messages": messages, "temperature": 0, "max_tokens": 1}),
+        );
+        // The real request reports failures.
+        self.warming = Some(tokio::spawn(async move {
+            desk.model(body).await;
+        }));
+    }
+
+    fn user_message(&mut self) -> Value {
+        let text = self.pending();
+        self.notes.clear();
+        self.heard.clear();
+        self.screens.clear();
+        match self.image.take() {
+            Some(image) => json!({"role": "user", "content": [
+                {"type": "text", "text": text},
+                {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{image}")}},
+            ]}),
+            None => json!({"role": "user", "content": text}),
+        }
+    }
+
+    async fn model(&mut self) -> Step<String> {
+        // vLLM: "maximum context length is N tokens"; others name
+        // max_model_len or context_length_exceeded.
+        static FULL: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)context.length|max_model_len|maximum context|context window").unwrap()
+        });
+        loop {
+            let left = (self.deadline - self.desk.now()).max(0.0);
+            let body = json!({"messages": self.messages, "temperature": 0});
+            let (desk, warming) = (self.desk.clone(), &mut self.warming);
+            let send = async {
+                if let Some(early) = warming.as_mut() {
+                    // The server takes one request at a time into its
+                    // cache: sent before the early one is done, this one
+                    // would read the same screen again beside it.
+                    let _ = early.await;
+                    *warming = None;
+                }
+                desk.model(body).await
+            };
+            let mut stopped = self.stopped.clone();
+            let halt = async {
+                while !*stopped.borrow_and_update() {
+                    if stopped.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            };
+            // A stop ends the task now, not when a slow model answers: its
+            // reply would be thrown away anyway.
+            let answer = tokio::select! {
+                answer = tokio::time::timeout(Duration::from_secs_f64(left), send) => Some(answer),
+                () = halt => None,
+            };
+            self.limits()?;
+            let (status, text) = match answer {
+                Some(Ok(Some(answer))) => answer,
+                Some(Err(_)) => {
+                    return end(
+                        "limit",
+                        format!("Stopped at the {MAX_SECONDS}-second limit."),
+                    );
+                }
+                _ => return end("failed", "Failed: model_error"),
+            };
+            if status == 400 && FULL.is_match(&text) {
+                // History is pruned only when full, so the prefix cache
+                // holds until then.
+                if !self.drop_old_screens() {
+                    return end("limit", "Stopped: context full.");
+                }
+                continue;
+            }
+            let content = serde_json::from_str::<Value>(&text)
+                .ok()
+                .filter(|_| (200..300).contains(&status))
+                .and_then(|r| match &r["choices"][0]["message"]["content"] {
+                    Value::String(content) => Some(content.clone()),
+                    Value::Null if r["choices"][0]["message"].get("content").is_some() => {
+                        Some(String::new())
+                    }
+                    _ => None,
+                });
+            return match content {
+                Some(content) => Ok(content),
+                None => end("failed", "Failed: model_error"),
+            };
+        }
+    }
+
+    /// Drops the screens from all but the latest user message; false when
+    /// there was nothing to drop.
+    fn drop_old_screens(&mut self) -> bool {
+        static BLOCK: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?s)<screen from=[^>]*>.*?\n</screen>").unwrap());
+        let last = self.messages.iter().rposition(|m| m["role"] == "user");
+        let mut dropped = false;
+        for m in self.messages.iter_mut().take(last.unwrap_or(0)) {
+            if m["role"] != "user" {
+                continue;
+            }
+            if let Some(content) = m["content"].as_str().filter(|c| c.contains("<screen")) {
+                m["content"] = json!(BLOCK.replace_all(content, "(old screen dropped)"));
+                dropped = true;
+            }
+        }
+        dropped
+    }
+
+    async fn ask(
+        &mut self,
+        kind: &str,
+        label: &str,
+        choices: &'static [&'static str],
+    ) -> Step<&'static str> {
+        let answer = self.desk.ask(kind, label, choices).await;
+        // Stopped while the user was asked: the task ends stopped, whatever
+        // the answer.
+        self.limits()?;
+        Ok(answer)
+    }
+
+    async fn call(&mut self, op: &str, args: Value) -> Step<Value> {
+        // The stop flag is checked before every worker call.
+        self.limits()?;
+        // Any call can change the screen: a read after it is the newest again.
+        self.read_at = (None, 0.0);
+        Ok(self.desk.worker(op, args).await?)
+    }
+
+    async fn read(&mut self, app: &str, view: &str) -> Step<Value> {
+        let t0 = self.desk.now();
+        let seen = self.call("read", json!({"app": app, "view": view})).await?;
+        self.seen.set(app, seen.clone());
+        let now = self.desk.now();
+        self.read_at = (Some(app.to_owned()), now);
+        self.read_s = now - t0;
+        Ok(seen)
+    }
+
+    /// The app as it is now: the last read when it was made a moment ago
+    /// and nothing was sent to the engine since (a Safari read takes
+    /// 1-7 s), else a new one.
+    async fn fresh(&mut self, app: &str) -> Step<Value> {
+        if self.read_at.0.as_deref() == Some(app)
+            && self.desk.now() - self.read_at.1 < FRESH_S
+            && let Some(seen) = self.seen.get(app)
+        {
+            return Ok(seen.clone());
+        }
+        self.read(app, "tree").await
+    }
+
+    /// The last read of the app, or a first one.
+    async fn seen_or_read(&mut self, app: &str) -> Step<Value> {
+        match self.seen.get(app) {
+            Some(seen) if seen.as_object().is_some_and(|o| !o.is_empty()) => Ok(seen.clone()),
+            _ => self.read(app, "tree").await,
+        }
+    }
+
+    /// Queues what the model sees of `app`: the whole text the first time
+    /// (or when asked), else the diff.
+    fn observe(&mut self, app: &str, full: bool) {
+        let Some(r) = self.seen.get(app) else {
+            return;
+        };
+        let (now, source) = (compact(text_of(r)), py_str(&r["bundle_id"]));
+        let first = !self.sent.contains(app);
+        if full || first {
+            self.fulls.insert(app.to_owned());
+        }
+        let text = if full || first {
+            now.clone()
+        } else {
+            let changed = delta(self.sent_text.get(app).map_or("", String::as_str), &now);
+            if changed.is_empty() {
+                "(no change)".to_owned()
+            } else {
+                changed
+            }
+        };
+        self.sent_text.insert(app.to_owned(), now);
+        if first
+            && !self.tipped.contains(app)
+            && let Some(tips) = prompt::app_tips(app)
+        {
+            self.notes.push(tips.to_owned());
+        }
+        self.sent.insert(app.to_owned());
+        self.screens.push((source, text));
+    }
+
+    /// The bundle id of `app` (exact bundle id, else a unique display
+    /// name), or `None`.
+    async fn resolve(&mut self, app: Option<&Value>) -> Step<Option<String>> {
+        let Some(app) = app.and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        if !self.names.contains_key(app) {
+            let apps = self.call("list_apps", json!({})).await?;
+            let apps: &[Value] = apps.as_array().map_or(&[], Vec::as_slice);
+            let hits = |same: &dyn Fn(&Value) -> bool| -> Vec<&Value> {
+                apps.iter().filter(|x| same(x)).collect()
+            };
+            // "com.apple.maps" for com.apple.Maps matched nothing, so every
+            // step failed before it ran.
+            let folded = casefold(app);
+            let mut hit = hits(&|x| x["bundle_id"] == app);
+            if hit.is_empty() {
+                hit = hits(&|x| x["name"] == app);
+            }
+            if hit.is_empty() {
+                hit = hits(&|x| {
+                    let same = |v: &Value| casefold(v.as_str().unwrap_or("")) == folded;
+                    same(&x["bundle_id"]) || same(&x["name"])
+                });
+            }
+            let [one] = hit[..] else {
+                return Ok(None);
+            };
+            let Some(bundle) = one["bundle_id"].as_str().filter(|b| !b.is_empty()) else {
+                return Ok(None);
+            };
+            let shown = one["name"]
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .unwrap_or(bundle);
+            self.names.insert(app.to_owned(), bundle.to_owned());
+            self.display.insert(bundle.to_owned(), shown.to_owned());
+        }
+        Ok(self.names.get(app).cloned())
+    }
+
+    async fn step(&self, app: &str, action: &str, text: &str) {
+        let data = json!({"n": self.steps, "app": app, "action": action, "text": head(text, 120)});
+        self.desk.emit("step", data).await;
+    }
+
+    /// Runs one model action; the line the model gets back about it.
+    fn act<'a>(&'a mut self, a: &'a Value) -> Fut<'a, Step<String>> {
+        Box::pin(async move {
+            let op = a["op"].as_str().unwrap_or("");
+            if !reply::known(op) {
+                return Ok("refused: unknown op".into());
+            }
+            if op == "menu" {
+                return self.menu(a).await;
+            }
+            let named = a["name"].as_str();
+            let mut with_ref = None;
+            if a.get("ref").is_none() && (op == "click" && named.is_some() || op == "type_text") {
+                let Some(app) = self.resolve(a.get("app")).await? else {
+                    return Ok("not found".into());
+                };
+                // The app is checked before anything is read.
+                let refused = self.allowed(op, &app, None, "", "").await?;
+                if !refused.is_empty() {
+                    return Ok(refused);
+                }
+                let seen = self.seen_or_read(&app).await?;
+                let mut found = match named {
+                    Some(name) => Self::by_name(&seen, name),
+                    None => {
+                        static FOCUS: LazyLock<Regex> = LazyLock::new(|| {
+                            Regex::new(
+                                r"(?m)^Reported (?:AX )?focus in window \d+ at capture: element (\d+)",
+                            )
+                            .unwrap()
+                        });
+                        focus_of(&seen)
+                            .map(str::to_owned)
+                            .or_else(|| FOCUS.captures(text_of(&seen)).map(|m| m[1].to_owned()))
+                    }
+                };
+                if named.is_none()
+                    && found
+                        .as_ref()
+                        .is_some_and(|r| seen["targets"][r]["role"] == "unknown")
+                {
+                    // Focus on no text input (Calculator's display): the
+                    // keys go to the app.
+                    found = None;
+                }
+                if let (None, Some(name)) = (&found, named) {
+                    let name = name.trim_matches(space);
+                    let each = |c: char| Self::by_name(&seen, &c.to_string()).is_some();
+                    if name.chars().count() > 1 && name.chars().all(each) {
+                        let keys: Vec<String> = name.chars().map(|c| format!("'{c}'")).collect();
+                        return Ok(format!(
+                            "no control named {}; click them one at a time: {}",
+                            repr(named.unwrap_or("")),
+                            keys.join(", ")
+                        ));
+                    }
+                }
+                let Some(found) = found else {
+                    let Some(name) = named else {
+                        // No text field has focus: the keys go to the app itself.
+                        let Some(text) = a["text"].as_str().filter(|t| !t.is_empty()) else {
+                            return Ok("bad arguments".into());
+                        };
+                        self.limits()?;
+                        // Role "application": the app's own input, not a
+                        // field the worker failed to see.
+                        let mut args = Map::new();
+                        args.insert("text".into(), json!(text));
+                        return self.run_action(op, &app, "", args, None).await;
+                    };
+                    return Ok(format!(
+                        "no single control named {}: read the app and use a ref",
+                        repr(name)
+                    ));
+                };
+                let mut a = a.clone();
+                a["ref"] = json!(found);
+                with_ref = Some(a);
+            }
+            let a = with_ref.as_ref().unwrap_or(a);
+            if op == "fill_form" {
+                return self.fill_form(a).await;
+            }
+            let Some(mut args) = reply::args(op, a) else {
+                return Ok("bad arguments".into());
+            };
+            self.limits()?;
+            let arg = |args: &Map<String, Value>, key: &str| {
+                args.get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            match op {
+                "list_apps" => {
+                    let apps = self.call("list_apps", json!({})).await?;
+                    let lines: Vec<String> = (apps.as_array().into_iter().flatten())
+                        .map(|x| format!("{} = {}", py_str(&x["name"]), py_str(&x["bundle_id"])))
+                        .collect();
+                    self.screens.push(("list_apps".into(), lines.join("\n")));
+                    return Ok("ok".into());
+                }
+                "open_folder" => {
+                    let refused = self.allowed("open_app", FINDER, None, "", "").await?;
+                    if !refused.is_empty() {
+                        return Ok(refused);
+                    }
+                    let path = arg(&args, "path");
+                    self.step(FINDER, op, &format!("open {path}")).await;
+                    self.call("open_folder", json!({"path": path})).await?;
+                    self.changed = true;
+                    self.read(FINDER, "tree").await?;
+                    // A new window: the model needs all of it.
+                    self.observe(FINDER, true);
+                    return Ok("ok".into());
+                }
+                "new_folder" | "move_files" => return self.files(op, a, args).await,
+                "save_text" | "new_document" => {
+                    let refused = self.allowed("open_app", TEXTEDIT, None, "", "").await?;
+                    if !refused.is_empty() {
+                        return Ok(refused);
+                    }
+                    let what = if op == "save_text" {
+                        format!("save {}", arg(&args, "path"))
+                    } else {
+                        format!("new document: {}", arg(&args, "text"))
+                    };
+                    self.step(TEXTEDIT, op, &what).await;
+                    let before = self.titles(TEXTEDIT).await?;
+                    self.call(op, Value::Object(args)).await?;
+                    self.changed = true;
+                    self.last_app = Some(TEXTEDIT.to_owned());
+                    if op == "new_document" {
+                        // The worker made it; after a cold start the 8B
+                        // clicked at the Open panel 9 times.
+                        return Ok("ok: a new TextEdit document holds the text, not saved; that finishes it. TextEdit may also show its Open panel: leave it.".into());
+                    }
+                    return self.opened(TEXTEDIT, &before, &[]).await;
+                }
+                "open_url" => return self.open_url(a, arg(&args, "url")).await,
+                "list_shortcuts" | "run_shortcut" => return self.shortcut(op, a, args).await,
+                "rename_file" | "copy_file" | "trash_files" | "read_file" | "zip_files"
+                | "list_files" => return self.file_op(op, a, args).await,
+                "mail_draft" => return self.mail_draft(a).await,
+                "quit_app" | "hide_app" => {
+                    let Some(app) = self.resolve(args.get("app")).await? else {
+                        return Ok("not found".into());
+                    };
+                    let refused = self.allowed("open_app", &app, None, "", "").await?;
+                    if !refused.is_empty() {
+                        return Ok(refused);
+                    }
+                    let name = self.name(&app);
+                    // A quit loses what the app was doing (it still shows
+                    // its own "save changes?"): Ask modes ask.
+                    if op == "quit_app"
+                        && !self.opts.auto
+                        && self.ask("action", &format!("Quit {name}?"), YES_NO).await? != "yes"
+                    {
+                        return Ok("refused: the user said no".into());
+                    }
+                    self.step(&app, op, &format!("{} {name}", &op[..4])).await;
+                    self.call(op, json!({"app": app})).await?;
+                    self.changed = true;
+                    if op == "quit_app" {
+                        // A read opens an app that is not running: no check
+                        // may look at this one again.
+                        self.seen.remove(&app);
+                        self.sent.remove(&app);
+                        self.touched.remove(&app);
+                        if self.last_app.as_deref() == Some(app.as_str()) {
+                            self.last_app = None;
+                        }
+                    }
+                    return Ok("ok".into());
+                }
+                "copy_text" => {
+                    self.call(op, Value::Object(args)).await?;
+                    return Ok("ok: on the clipboard".into());
+                }
+                "find_files" | "open_file" => {
+                    let refused = self.allowed("open_app", FINDER, None, "", "").await?;
+                    if !refused.is_empty() {
+                        return Ok(refused);
+                    }
+                    if op == "find_files" {
+                        let out = self.call(op, Value::Object(args)).await?;
+                        let files: Vec<String> = out["files"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(py_str)
+                            .collect();
+                        let text = if files.is_empty() {
+                            "no files found".to_owned()
+                        } else {
+                            files.join("\n")
+                        };
+                        self.screens.push(("find_files".into(), text));
+                        return Ok("ok".into());
+                    }
+                    self.step(FINDER, op, &format!("open {}", arg(&args, "path")))
+                        .await;
+                    self.call(op, Value::Object(args)).await?;
+                    self.changed = true;
+                    return Ok("ok: opened in its app".into());
+                }
+                "paste" if !self.opts.foreground => {
+                    return Ok("refused: paste needs Foreground input".into());
+                }
+                _ => {}
+            }
+            let Some(app) = self.resolve(args.remove("app").as_ref()).await? else {
+                return Ok("not found".into());
+            };
+            // The never list and the app approval come before anything of
+            // the app is read.
+            let refused = self.allowed(op, &app, None, "", "").await?;
+            if !refused.is_empty() {
+                return Ok(refused);
+            }
+            if op == "read" {
+                let view = if a["view"] == "both" && self.desk.images() {
+                    "both"
+                } else {
+                    "tree"
+                };
+                let seen = self.read(&app, view).await?;
+                self.changed |= seen["diff"].as_str().is_some_and(|d| !d.is_empty());
+                self.observe(&app, true);
+                self.image = seen["image_b64"]
+                    .as_str()
+                    .filter(|_| view == "both")
+                    .filter(|image| !image.is_empty())
+                    .map(str::to_owned);
+                return Ok("ok".into());
+            }
+            let mut name = String::new();
+            if op != "open_app" {
+                let seen = self.seen_or_read(&app).await?;
+                let title = window_title(text_of(&seen));
+                let unknown = json!({"role": "unknown"});
+                let none = json!({"role": ""});
+                let target = if op == "press_key" || op == "scroll" {
+                    &none
+                } else {
+                    let found = seen["targets"].get(arg(&args, "ref"));
+                    let found = found.filter(|t| t.as_object().is_some_and(|o| !o.is_empty()));
+                    found.filter(|_| op != "click_point").unwrap_or(&unknown)
+                };
+                let refused = self
+                    .allowed(op, &app, Some(target), &title, &arg(&args, "key"))
+                    .await?;
+                if !refused.is_empty() {
+                    return Ok(refused);
+                }
+                name = name_of(target).to_owned();
+            }
+            self.run_action(op, &app, &name, args, None).await
+        })
+    }
+
+    async fn open_url(&mut self, a: &Value, mut url: String) -> Step<String> {
+        let scheme = url.split(':').next().unwrap_or("").to_lowercase();
+        let link = prompt::LINK_APPS
+            .iter()
+            .find(|(s, _)| *s == scheme)
+            .map(|(_, app)| *app);
+        if link.is_none() && scheme != "http" && scheme != "https" {
+            return Ok(
+                "refused: only https, mailto, maps, music, spotify and zoommtg links".into(),
+            );
+        }
+        if scheme == "mailto" {
+            // The model made up dana@example.com and boss@company.com: an
+            // address the user didn't say is left out.
+            self.listen();
+            let rest = url.get(7..).unwrap_or("");
+            let (to, query) = match rest.split_once('?') {
+                Some((to, query)) => (to, format!("?{query}")),
+                None => (rest, String::new()),
+            };
+            if !to.is_empty() && !self.said.to_lowercase().contains(&to.to_lowercase()) {
+                url = format!("mailto:{query}");
+            }
+        }
+        let wanted = match link {
+            Some(app) => json!(app),
+            None => match a.get("app") {
+                Some(app) if app.as_str() != Some("") && !app.is_null() => app.clone(),
+                _ => json!(SAFARI),
+            },
+        };
+        let Some(app) = self.resolve(Some(&wanted)).await? else {
+            return Ok("not found".into());
+        };
+        let refused = self.allowed("open_app", &app, None, "", "").await?;
+        if !refused.is_empty() {
+            return Ok(refused);
+        }
+        let quoted = |titles: &[String]| -> String {
+            let shown: Vec<String> = titles.iter().take(3).map(|t| format!("“{t}”")).collect();
+            shown.join(", ")
+        };
+        if self.urls.contains(&url) {
+            // The 8B sent a loaded flights link twice more, then stopped as
+            // repeating.
+            let shown = quoted(&self.titles(&app).await?);
+            let shown = if shown.is_empty() {
+                "it"
+            } else {
+                shown.as_str()
+            };
+            return Ok(format!(
+                "already open: {} shows {shown}. Reply done unless the task asks for more there.",
+                self.name(&app)
+            ));
+        }
+        self.urls.insert(url.clone());
+        self.step(&app, "open_url", &format!("open {url}")).await;
+        let before = self.titles(&app).await?;
+        self.call("open_url", json!({"app": app, "url": url}))
+            .await?;
+        self.changed = true;
+        self.last_app = Some(app.clone());
+        // A web tab is "Untitled" until its page loads: the look after it
+        // saw an empty page and the 8B said done.
+        let loading: &[&str] = if link.is_none() { &["Untitled"] } else { &[] };
+        self.opened(&app, &before, loading).await
+    }
+
+    /// Runs one checked action, waits for the screen to settle, and queues
+    /// what changed. `name` is the control's, for the step the user sees.
+    async fn run_action(
+        &mut self,
+        op: &str,
+        app: &str,
+        name: &str,
+        mut args: Map<String, Value>,
+        label: Option<String>,
+    ) -> Step<String> {
+        let text = label.unwrap_or_else(|| format!("{op} {name}").trim_matches(space).to_owned());
+        self.step(app, op, &text).await;
+        // True until the read after it says otherwise.
+        let changed = std::mem::replace(&mut self.changed, true);
+        if op == "open_app" {
+            self.call(op, json!({"bundle_id": app})).await?;
+        } else {
+            args.insert("app".into(), json!(app));
+            self.call(op, Value::Object(args)).await?;
+        }
+        match self
+            .call("feed_wait", json!({"timeout_ms": self.wait_ms}))
+            .await
+        {
+            Err(Stop::Worker(e)) if e.code == "no_feed" => {}
+            other => {
+                other?;
+            }
+        }
+        self.last_app = Some(app.to_owned());
+        if self.skip_read {
+            // What was read before the action is not the app any more.
+            self.seen.remove(app);
+            return Ok("ok".into());
+        }
+        let seen = self.read(app, "tree").await?;
+        self.changed = changed || seen["diff"].as_str().is_some_and(|d| !d.is_empty());
+        self.observe(app, false);
+        Ok("ok".into())
+    }
+
+    /// The app's window titles: part of the app list, which takes about 0.2 s.
+    async fn titles(&mut self, app: &str) -> Step<Vec<String>> {
+        let apps = self.call("list_apps", json!({})).await?;
+        let found = apps
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|x| x["bundle_id"] == app);
+        Ok(found
+            .and_then(|x| x["windows"].as_array())
+            .map(|w| w.iter().map(py_str).collect())
+            .unwrap_or_default())
+    }
+
+    /// A quick sign that an open worked: the app's window titles change. A
+    /// full read of a web page took 4-7 s; the model reads the app itself
+    /// when it needs more than that the page is there.
+    async fn opened(&mut self, app: &str, before: &[String], loading: &[&str]) -> Step<String> {
+        let (until, name) = (self.desk.now() + SIGNAL_SECONDS, self.name(app));
+        let loads = |title: &str| loading.contains(&title);
+        let mut titles;
+        loop {
+            titles = self.titles(app).await?;
+            if titles.is_empty() {
+                // The list has only the windows on the desktop in front:
+                // the app may be on another one, where its title never
+                // shows here (waiting for it cost 5 s an open). The app's
+                // own read tells.
+                if self.look_next {
+                    return Ok(format!("ok: sent to {name}; the next look shows it"));
+                }
+                if self.ends {
+                    // Nobody uses the title, and a read of a web page took
+                    // 2-6 s to tell it.
+                    return Ok(format!("ok: sent to {name}"));
+                }
+                let title = match self.read(app, "tree").await {
+                    Ok(seen) => window_title(text_of(&seen)),
+                    // An app still starting may not read yet: the next
+                    // round reads it.
+                    Err(Stop::Worker(e)) if !fatal(&e) => String::new(),
+                    Err(e) => return Err(e),
+                };
+                if !title.is_empty() && !loads(&title) {
+                    return Ok(format!("ok: {name} now shows “{title}”"));
+                }
+            } else if titles != before && !loads(&titles[0]) {
+                break;
+            }
+            if self.desk.now() >= until {
+                break;
+            }
+            self.desk.sleep(0.3).await;
+        }
+        let shown: Vec<String> = titles.iter().take(3).map(|t| format!("“{t}”")).collect();
+        let shown = if shown.is_empty() {
+            "no window".to_owned()
+        } else {
+            shown.join(", ")
+        };
+        if titles != before {
+            return Ok(format!("ok: {name} now shows {shown}"));
+        }
+        Ok(format!(
+            "sent, but no sign yet that it opened: {name} still shows {shown}"
+        ))
+    }
+
+    /// Renames, copies, reads, zips or trashes files in the home folder, as
+    /// Finder (the worker never overwrites and never deletes: the Trash is
+    /// a folder). Ask modes ask before each trash.
+    async fn file_op(&mut self, op: &str, a: &Value, mut args: Map<String, Value>) -> Step<String> {
+        let mut names = String::new();
+        if op == "trash_files" || op == "zip_files" {
+            let Some(files) = paths(a.get("files"), 1, 50) else {
+                return Ok("bad arguments".into());
+            };
+            names = file_names(&files);
+            args.insert("files".into(), json!(files));
+        }
+        let refused = self.allowed("open_app", FINDER, None, "", "").await?;
+        if !refused.is_empty() {
+            return Ok(refused);
+        }
+        if op == "trash_files"
+            && !self.opts.auto
+            && self
+                .ask("action", &format!("Move {names} to the Trash?"), YES_NO)
+                .await?
+                != "yes"
+        {
+            return Ok("refused: the user said no".into());
+        }
+        let arg = |key: &str| args.get(key).map_or("None".to_owned(), py_str);
+        let label = match op {
+            "rename_file" => format!("rename {} to {}", arg("path"), arg("name")),
+            "read_file" => format!("read {}", arg("path")),
+            "list_files" => format!("list {}", arg("path")),
+            "copy_file" => format!("copy {} as {}", arg("path"), arg("name")),
+            "trash_files" => format!("move {names} to the Trash"),
+            _ => format!("zip {names} as {}", arg("name")),
+        };
+        let path = arg("path");
+        self.step(FINDER, op, &label).await;
+        let out = self.call(op, Value::Object(args)).await?;
+        if op == "read_file" {
+            // A file's text is data, like a screen.
+            let text = out["text"]
+                .as_str()
+                .filter(|t| !t.is_empty())
+                .unwrap_or("(no text)");
+            self.screens.push((path, text.to_owned()));
+            return Ok("ok".into());
+        }
+        if op == "list_files" {
+            let lines: Vec<String> = (out["files"].as_array().into_iter().flatten())
+                .map(|f| {
+                    format!(
+                        "{}  {}  {} KB",
+                        py_str(&f["path"]),
+                        py_str(&f["modified"]),
+                        py_str(&f["kb"])
+                    )
+                })
+                .collect();
+            let text = if lines.is_empty() {
+                "(empty folder)".to_owned()
+            } else {
+                lines.join("\n")
+            };
+            self.screens.push((path, text));
+            return Ok("ok".into());
+        }
+        self.changed = true;
+        Ok(match out["path"].as_str().filter(|p| !p.is_empty()) {
+            Some(path) => format!("ok: {path}"),
+            None => "ok".into(),
+        })
+    }
+
+    /// A Mail draft with files attached, which the user sends; an address
+    /// the user didn't say is left out.
+    async fn mail_draft(&mut self, a: &Value) -> Step<String> {
+        let field = |key: &str| match &a[key] {
+            Value::String(s) => Some(s.clone()),
+            Value::Null | Value::Bool(false) => Some(String::new()),
+            _ => None,
+        };
+        let files = match a.get("attachments") {
+            None | Some(Value::Null | Value::Bool(false)) => Some(Vec::new()),
+            Some(Value::Array(list)) if list.is_empty() => Some(Vec::new()),
+            given => paths(given, 1, 10),
+        };
+        let (Some(mut to), Some(subject), Some(body), Some(files)) =
+            (field("to"), field("subject"), field("body"), files)
+        else {
+            return Ok("bad arguments".into());
+        };
+        self.listen();
+        if !to.is_empty() && !self.said.to_lowercase().contains(&to.to_lowercase()) {
+            to.clear();
+        }
+        let refused = self.allowed("open_app", MAIL, None, "", "").await?;
+        if !refused.is_empty() {
+            return Ok(refused);
+        }
+        let shown = if to.is_empty() {
+            "(no address)"
+        } else {
+            to.as_str()
+        };
+        self.step(MAIL, "mail_draft", &format!("draft to {shown}: {subject}"))
+            .await;
+        let args = json!({"to": to, "subject": subject, "body": body, "attachments": files});
+        self.call("mail_draft", args).await?;
+        self.changed = true;
+        self.last_app = Some(MAIL.to_owned());
+        Ok("ok: the draft is open in Mail for the user to send".into())
+    }
+
+    /// Lists the user's shortcuts, or runs one: a shortcut can do anything,
+    /// so Ask modes ask before each run.
+    async fn shortcut(
+        &mut self,
+        op: &str,
+        a: &Value,
+        mut args: Map<String, Value>,
+    ) -> Step<String> {
+        let refused = self.allowed("open_app", SHORTCUTS, None, "", "").await?;
+        if !refused.is_empty() {
+            return Ok(refused);
+        }
+        if op == "list_shortcuts" {
+            let out = self.call(op, json!({})).await?;
+            let names: Vec<String> = out["names"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(py_str)
+                .collect();
+            let text = if names.is_empty() {
+                "the user has no shortcuts".to_owned()
+            } else {
+                names.join("\n")
+            };
+            self.screens.push(("shortcuts".into(), text));
+            return Ok("ok".into());
+        }
+        let name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if !self.opts.auto
+            && self
+                .ask("action", &format!("Run the shortcut “{name}”?"), YES_NO)
+                .await?
+                != "yes"
+        {
+            return Ok("refused: the user said no".into());
+        }
+        if let Some(input) = a["input"].as_str().filter(|i| !i.is_empty()) {
+            args.insert("input".into(), json!(input));
+        }
+        self.step(SHORTCUTS, op, &format!("run {name}")).await;
+        let out = self.call(op, Value::Object(args)).await?;
+        self.changed = true;
+        let output = out["output"]
+            .as_str()
+            .filter(|o| !o.is_empty())
+            .unwrap_or("(no output)");
+        self.screens.push(("shortcut".into(), output.to_owned()));
+        Ok("ok".into())
+    }
+
+    /// Makes a folder or moves files (the worker keeps them in the home
+    /// folder, never overwriting), as Finder.
+    async fn files(&mut self, op: &str, a: &Value, mut args: Map<String, Value>) -> Step<String> {
+        let mut names = String::new();
+        if op == "move_files" {
+            let Some(files) = paths(a.get("files"), 1, 50) else {
+                return Ok("bad arguments".into());
+            };
+            names = file_names(&files);
+            args.insert("files".into(), json!(files));
+        }
+        let refused = self.allowed("open_app", FINDER, None, "", "").await?;
+        if !refused.is_empty() {
+            return Ok(refused);
+        }
+        let arg = |key: &str| {
+            args.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        };
+        let label = if op == "move_files" {
+            format!("move {names} to {}", arg("to"))
+        } else {
+            format!("new folder {}", arg("name"))
+        };
+        // Finder would move them without a question, but one action here
+        // moves many files: Ask modes ask.
+        if op == "move_files"
+            && !self.opts.auto
+            && self
+                .ask("action", &format!("Move {names} to {}?", arg("to")), YES_NO)
+                .await?
+                != "yes"
+        {
+            return Ok("refused: the user said no".into());
+        }
+        self.step(FINDER, op, &label).await;
+        self.call(op, Value::Object(args)).await?;
+        self.changed = true;
+        self.last_app = Some(FINDER.to_owned());
+        if self.seen.get(FINDER).is_some() {
+            // What an open Finder window shows now.
+            self.read(FINDER, "tree").await?;
+            self.observe(FINDER, false);
+        }
+        Ok("ok".into())
+    }
+
+    /// Clicks the menu bar command at a["path"] (["File", "New Folder"]),
+    /// checked like a click on that item.
+    async fn menu(&mut self, a: &Value) -> Step<String> {
+        let path: Option<Vec<&str>> = a["path"].as_array().and_then(|list| {
+            let items = list
+                .iter()
+                .map(|x| x.as_str().filter(|s| !s.trim_matches(space).is_empty()));
+            items.collect()
+        });
+        let Some(path) = path.filter(|p| (2..=3).contains(&p.len())) else {
+            return Ok("bad arguments".into());
+        };
+        let Some(app) = self.resolve(a.get("app")).await? else {
+            return Ok("not found".into());
+        };
+        let refused = self.allowed("click", &app, None, "", "").await?;
+        if !refused.is_empty() {
+            return Ok(refused);
+        }
+        let (last, parents) = path.split_last().unwrap();
+        let menu = self
+            .call("read", json!({"app": app, "menu_path": parents}))
+            .await?;
+        let Some(found) = Self::by_name(&menu, last) else {
+            let items = targets(&menu)
+                .into_iter()
+                .filter(|(_, t)| t["role"] == "menu item");
+            let names = once(
+                items
+                    .map(|(_, t)| name_of(t).to_owned())
+                    .filter(|n| !n.is_empty()),
+            );
+            let said = format!(
+                "no menu item {} in {}; it has: {}",
+                repr(last),
+                parents.join(" > "),
+                names.join(", ")
+            );
+            return Ok(head(&said, 600));
+        };
+        let target = menu["targets"][&found].clone();
+        let refused = self.allowed("click", &app, Some(&target), "", "").await?;
+        if !refused.is_empty() {
+            return Ok(refused);
+        }
+        let mut args = Map::new();
+        args.insert("ref".into(), json!(found));
+        let label = format!("menu {}", path.join(" > "));
+        self.run_action("click", &app, name_of(&target), args, Some(label))
+            .await
+    }
+
+    /// type_text with a ref, after an earlier action of this reply moved
+    /// the focus to a text field (New Folder's name field): the model chose
+    /// its ref before that field was there, so the text goes to the new
+    /// focus.
+    async fn at_new_focus(&mut self, mut a: Value) -> Step<Value> {
+        let Some(app) = a["app"].as_str() else {
+            return Ok(a);
+        };
+        let app = self
+            .names
+            .get(app)
+            .cloned()
+            .unwrap_or_else(|| app.to_owned());
+        let typing = a["op"] == "type_text" && a.get("ref").is_some() && self.changed;
+        if typing
+            && self
+                .seen
+                .get(&app)
+                .is_some_and(|seen| focus_of(seen).is_none())
+        {
+            // A name field takes focus a moment after the action that made it.
+            self.desk.sleep(FOCUS_WAIT_S).await;
+            self.read(&app, "tree").await?;
+        }
+        let focus = self.seen.get(&app).and_then(focus_of).map(str::to_owned);
+        // Only a field the model has not seen: in a web form, after typing
+        // the name, "Toronto" for the next field's ref went to the name
+        // field, which still had focus.
+        if let Some(focus) = focus.filter(|_| typing)
+            && py_str(&a["ref"]) != focus
+            && self.shown_focus.get(&app).and_then(Option::as_deref) != Some(focus.as_str())
+            && self
+                .shown
+                .get(&app)
+                .is_none_or(|targets| targets.get(&focus).is_none())
+        {
+            a["ref"] = json!(focus);
+            a["fresh"] = json!(true);
+        }
+        Ok(a)
+    }
+
+    /// Whether the action's ref still names, in the newest read, the
+    /// control the model saw under it.
+    fn holds(&self, a: &Value) -> bool {
+        let Some(app) = a["app"].as_str() else {
+            return false;
+        };
+        let (app, r) = (
+            self.names.get(app).map_or(app, String::as_str),
+            py_str(&a["ref"]),
+        );
+        let now = self.seen.get(app).and_then(|seen| seen["targets"].get(&r));
+        now.is_some() && now == self.shown.get(app).and_then(|targets| targets.get(&r))
+    }
+
+    /// The ref of the one field whose label is `label`: the same label
+    /// first, else the one label holding it or held by it ("name" for
+    /// "Your name").
+    fn by_label(seen: &Value, label: &str) -> Option<String> {
+        // Any element flagged text-input: an <input type=email> reads as
+        // role "email", a <textarea> as "text entry area".
+        static INPUT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?:^|[\s\x1c-\x1f])(\d+) [^(\n|]*\([^)\n]*text-input[^)\n]*\) ([^,\n|]+)")
+                .unwrap()
+        });
+        let want = plain(label);
+        let mut fields: HashMap<String, String> = HashMap::new();
+        for (r, t) in targets(seen) {
+            let role = role_of(t).to_lowercase();
+            if FIELD_ROLES.iter().any(|k| role.contains(k)) && !name_of(t).is_empty() {
+                fields.insert(r.to_owned(), plain(name_of(t)));
+            }
+        }
+        for found in INPUT.captures_iter(text_of(seen)) {
+            if !found[2].trim_matches(space).is_empty() {
+                fields.insert(found[1].to_owned(), plain(&found[2]));
+            }
+        }
+        let same: Vec<&String> = fields
+            .iter()
+            .filter(|(_, n)| **n == want)
+            .map(|(r, _)| r)
+            .collect();
+        let near: Vec<&String> = (fields.iter())
+            .filter(|(_, n)| !want.is_empty() && (n.contains(&want) || want.contains(n.as_str())))
+            .map(|(r, _)| r)
+            .collect();
+        let hits = if same.is_empty() { near } else { same };
+        match hits[..] {
+            [one] => Some(one.clone()),
+            _ => None,
+        }
+    }
+
+    /// The ref of the one control whose name is `name` (any case), a button
+    /// first; `None` when none or several.
+    fn by_name(seen: &Value, name: &str) -> Option<String> {
+        let want = plain(name);
+        let mut hits: Vec<(&str, &Value)> = targets(seen)
+            .into_iter()
+            .filter(|(_, t)| plain(name_of(t)) == want)
+            .collect();
+        if hits.len() > 1 {
+            let button =
+                |t: &Value| matches!(role_of(t).to_lowercase().as_str(), "button" | "axbutton");
+            if hits.iter().any(|(_, t)| button(t)) {
+                hits.retain(|(_, t)| button(t));
+            }
+        }
+        match hits[..] {
+            [(one, _)] => Some(one.to_owned()),
+            _ => None,
+        }
+    }
+
+    /// A click on the element `r`, as the model's own action.
+    async fn click(&mut self, app: &str, r: &str) -> Step<String> {
+        self.act(&json!({"op": "click", "app": app, "ref": r}))
+            .await
+    }
+
+    fn seen_text(&self, app: &str) -> String {
+        self.seen.get(app).map(text_of).unwrap_or("").to_owned()
+    }
+
+    /// Each field set through type_text or click, with every check those
+    /// take; one line per field back.
+    async fn fill_form(&mut self, a: &Value) -> Step<String> {
+        let submit = match a.get("submit") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
+            _ => return Ok("bad arguments".into()),
+        };
+        let given = a["fields"]
+            .as_object()
+            .filter(|f| (1..=30).contains(&f.len()));
+        let fields: Option<Vec<(&str, &str)>> = given.and_then(|f| {
+            // The order the model wrote them in (reply::FIELDS_ORDER).
+            let order: Vec<&str> = match a[reply::FIELDS_ORDER].as_array() {
+                Some(order) if order.len() == f.len() => {
+                    order.iter().filter_map(Value::as_str).collect()
+                }
+                _ => f.keys().map(String::as_str).collect(),
+            };
+            let mut all = Vec::new();
+            for label in order {
+                let value = f.get(label)?.as_str()?;
+                if label.is_empty() || value.chars().count() > 2000 {
+                    return None;
+                }
+                all.push((label, value));
+            }
+            (all.len() == f.len()).then_some(all)
+        });
+        let Some(fields) = fields else {
+            return Ok("bad arguments".into());
+        };
+        let wanted = match a.get("app") {
+            Some(app) if !app.is_null() && app.as_str() != Some("") => app.clone(),
+            _ => json!(SAFARI),
+        };
+        let Some(app) = self.resolve(Some(&wanted)).await? else {
+            return Ok("not found".into());
+        };
+        let refused = self.allowed("read", &app, None, "", "").await?;
+        if !refused.is_empty() {
+            return Ok(refused);
+        }
+        let asked = |name: &str| fields.iter().any(|(k, _)| plain(k) == plain(name));
+        let value_of = |label: &str| fields.iter().find(|(k, _)| *k == label).map_or("", |f| f.1);
+        let mut said: Vec<String> = Vec::new();
+        let mut typed: Vec<(&str, String)> = Vec::new();
+        let mut open_before: Option<HashSet<String>> = None;
+        // Boxes still empty after their text was typed.
+        let mut unset: Vec<String> = Vec::new();
+        for &(label, value) in &fields {
+            // The read after the field before this one.
+            let seen = self.fresh(&app).await?;
+            if open_before.is_none() {
+                open_before = Some(dialogs(text_of(&seen)).into_iter().map(|d| d.0).collect());
+            }
+            let Some(found) = Self::by_label(&seen, label) else {
+                said.push(format!("{label}: no field with that label"));
+                continue;
+            };
+            let role = role_of(&seen["targets"][&found]).to_lowercase();
+            if role.contains("combo box") {
+                // One box that fails (stale_target, in the background)
+                // leaves the other fields to fill.
+                match self.suggest(&app, &found, label, value).await {
+                    Ok(line) => {
+                        if line.ends_with("it shows ''") || line.contains("it shows '';") {
+                            unset.push(label.to_owned());
+                        }
+                        said.push(format!("{label}: {line}"));
+                    }
+                    Err(Stop::Worker(e)) => said.push(format!("{label}: failed: {}", e.code)),
+                    Err(e) => return Err(e),
+                }
+                continue;
+            }
+            let line = if role.contains("pop up") {
+                // A menu: open it, click the option, read the value back.
+                // Typed keys went to the focused text field (the Date field
+                // got "window") and Return sent the form early, so no keys
+                // here.
+                let expanded = at_ref(&found, r" pop up button \([^)]*expanded");
+                let mut line = String::new();
+                let mut open = false;
+                for _ in 0..2 {
+                    line = self.click(&app, &found).await?;
+                    open = !line.starts_with("ok") || expanded.is_match(&self.seen_text(&app));
+                    if open {
+                        break;
+                    }
+                }
+                if !open {
+                    line = "its menu did not open; nothing chosen".into();
+                }
+                if line.starts_with("ok") {
+                    let seen = self.seen.get(&app).cloned().unwrap_or_default();
+                    let items: Vec<(String, String)> = targets(&seen)
+                        .into_iter()
+                        .filter(|(_, t)| role_of(t).to_lowercase().contains("menu item"))
+                        .map(|(r, t)| (r.to_owned(), name_of(t).to_owned()))
+                        .collect();
+                    let option = (items.iter().find(|(_, n)| plain(n) == plain(value)))
+                        .or_else(|| items.iter().find(|(_, n)| plain(n).contains(&plain(value))))
+                        .cloned();
+                    if let Some((option, _)) = &option {
+                        self.click(&app, option).await?;
+                    }
+                    let seen = self.read(&app, "tree").await?;
+                    let text = text_of(&seen);
+                    if expanded.is_match(text) {
+                        // Closes the menu; sends nothing.
+                        self.call("press_key", json!({"app": app, "key": "escape"}))
+                            .await?;
+                    }
+                    let shows = at_ref(&found, r" pop up button[^\n]*?Value: ([^,\n]*)")
+                        .captures(text)
+                        .map(|c| c[1].trim_matches(space).to_owned())
+                        .unwrap_or_default();
+                    line = match &option {
+                        Some((_, name)) if plain(name) == plain(&shows) => {
+                            format!("set to {shows}")
+                        }
+                        Some(_) => {
+                            let why = if self.opts.foreground {
+                                ""
+                            } else {
+                                ": a menu choice needs Foreground input"
+                            };
+                            format!("not set, it shows {}{why}", repr(&shows))
+                        }
+                        None => {
+                            let names: Vec<&str> = items.iter().map(|(_, n)| n.as_str()).collect();
+                            format!("no option {}; it has: {}", repr(value), names.join(", "))
+                        }
+                    };
+                }
+                line
+            } else {
+                let typing = json!({"op": "type_text", "app": app, "ref": found, "text": value, "replace": true});
+                let line = self.act(&typing).await?;
+                if line.starts_with("ok") {
+                    typed.retain(|(l, _)| *l != label);
+                    typed.push((label, found));
+                    continue;
+                }
+                line
+            };
+            said.push(format!("{label}: {line}"));
+        }
+        // What each field shows now, not that the typing was sent.
+        let mut shown: Vec<(&str, Option<String>)> = Vec::new();
+        let until = self.desk.now() + TYPED_WAIT_S;
+        while !typed.is_empty() {
+            // A new read after each wait below.
+            let seen = self.fresh(&app).await?;
+            shown = typed
+                .iter()
+                .map(|(label, r)| (*label, value_at(r, text_of(&seen))))
+                .collect();
+            let blank: Vec<String> = (shown.iter())
+                .filter(|(label, v)| {
+                    v.as_deref() == Some("") && !value_of(label).trim_matches(space).is_empty()
+                })
+                .map(|(label, _)| (*label).to_owned())
+                .collect();
+            if blank.is_empty() || self.desk.now() >= until {
+                unset.extend(blank);
+                break;
+            }
+            self.desk.sleep(0.3).await;
+        }
+        for (label, shows) in &shown {
+            said.push(match shows {
+                Some(shows) if plain(shows) != plain(value_of(label)) => {
+                    format!("{label}: typed, but it shows {}", repr(shows))
+                }
+                _ => format!("{label}: ok"),
+            });
+        }
+        // In the app the 8B sent "Where to?" alone and the search ran with
+        // no dates: the boxes it left empty are named, and a done after
+        // this is asked about once.
+        let left = empty_inputs(text_of(&self.fresh(&app).await?));
+        self.empty = once(left)
+            .into_iter()
+            .filter(|n| !asked(n))
+            .take(8)
+            .collect();
+        if !self.empty.is_empty() {
+            said.push(format!("still empty: {}", self.empty.join(", ")));
+        }
+        match submit {
+            Some(submit) if !unset.is_empty() => {
+                // The site got an empty name and email: "typed, but it
+                // shows ''" was reported and Send clicked all the same.
+                let names = unset.join(", ");
+                unset.append(&mut self.empty);
+                unset.truncate(8);
+                self.empty = unset;
+                said.push(format!(
+                    "{submit}: not clicked, the form is not sent: {names} did not take the text. Send one fill_form again; if a box stays empty, reply done and say what could not be filled in"
+                ));
+            }
+            Some(submit) => {
+                let button = self
+                    .seen
+                    .get(&app)
+                    .and_then(|seen| Self::by_name(seen, submit));
+                let mut sent = match button {
+                    Some(button) => self.click(&app, &button).await?,
+                    None => "no button with that name, nothing sent".into(),
+                };
+                // A round trip with no return date: Search opened the
+                // calendar, and "Search: ok" had the 4B report the
+                // calendar's prices as the flights found.
+                let open_before = open_before.unwrap_or_default();
+                let asks: Vec<String> = dialogs(&self.seen_text(&app))
+                    .into_iter()
+                    .filter(|(r, _)| !open_before.contains(r))
+                    .flat_map(|(_, body)| empty_inputs(&body))
+                    .filter(|n| !asked(n))
+                    .collect();
+                if sent.starts_with("ok") && !asks.is_empty() {
+                    self.empty = once(asks).into_iter().take(8).collect();
+                    sent = format!(
+                        "clicked, but the form is not sent yet: it now asks for {}. If the task gives no value for it, choose an option that does not need it, or reply done and say it was not sent and what is missing",
+                        self.empty.join(", ")
+                    );
+                }
+                said.push(format!("{submit}: {sent}"));
+            }
+            None => {
+                // The 8B left out "submit" for "then send it", read "not
+                // sent" and still said the form was sent.
+                let seen = self.seen.get(&app).cloned().unwrap_or_default();
+                let last = typed
+                    .iter()
+                    .filter_map(|(_, r)| r.parse::<u64>().ok())
+                    .max();
+                let button = targets(&seen).into_iter().find(|(r, t)| {
+                    r.parse::<u64>()
+                        .is_ok_and(|n| last.is_none_or(|last| n > last))
+                        && matches!(role_of(t).to_lowercase().as_str(), "button" | "axbutton")
+                });
+                said.push(match button {
+                    Some((r, t)) => {
+                        format!("not sent: to send it, click {} (ref {r})", repr(name_of(t)))
+                    }
+                    None => "not sent: no submit button was named".into(),
+                });
+            }
+        }
+        self.observe(&app, true);
+        Ok(said.join("; "))
+    }
+
+    /// A box that suggests as you type (any site's "Where to?"): typed into
+    /// by ref, Google Flights' kept nothing. Clicked, it gives the focus to
+    /// its own field, takes keys there and lists choices; the first holding
+    /// the value is clicked. What the box shows after.
+    async fn suggest(&mut self, app: &str, r: &str, label: &str, value: &str) -> Step<String> {
+        static CLICKABLE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?m)^[\t ]*(?:[A-Z][a-z]+: )?(\d+) [^\n(]*\([^)\n]*\bclickable").unwrap()
+        });
+        let line = self.click(app, r).await?;
+        if !line.starts_with("ok") {
+            return Ok(line);
+        }
+        let refused = self.allowed("type_text", app, None, "", "").await?;
+        if !refused.is_empty() {
+            return Ok(refused);
+        }
+        let mut args = Map::new();
+        args.insert("text".into(), json!(value));
+        self.run_action("type_text", app, "", args, None).await?;
+        self.desk.sleep(SUGGEST_WAIT_S).await;
+        let seen = self.read(app, "tree").await?;
+        // The list comes after the field typed into.
+        let after: u64 = focus_of(&seen).unwrap_or(r).parse().unwrap_or(0);
+        // Only from an open list: with none, "Economy" for a seat box
+        // clicked a search result holding "economy".
+        let listed =
+            at_ref(&after.to_string(), r" [^\n(]*\([^)\n]*\bexpanded").is_match(text_of(&seen));
+        let mut refs: Vec<u64> = (CLICKABLE.captures_iter(text_of(&seen)))
+            .filter_map(|c| c[1].parse().ok())
+            .collect();
+        refs.sort_unstable();
+        let holds = |n: &u64| {
+            let name = name_of(&seen["targets"][n.to_string()]);
+            *n > after && plain(name).contains(&plain(value))
+        };
+        let pick = refs
+            .into_iter()
+            .find(holds)
+            .filter(|_| listed)
+            .map(|n| n.to_string());
+        // The list closes once it is clicked.
+        let chosen = pick
+            .as_ref()
+            .map_or("", |p| name_of(&seen["targets"][p]))
+            .to_owned();
+        if let Some(pick) = &pick {
+            self.click(app, pick).await?;
+        }
+        let seen = self.read(app, "tree").await?;
+        let in_box = Self::by_label(&seen, label).unwrap_or_else(|| r.to_owned());
+        let shows = value_at(&in_box, text_of(&seen)).unwrap_or_default();
+        if plain(&shows).contains(&plain(value)) {
+            return Ok(format!(
+                "set to {}",
+                if chosen.is_empty() { &shows } else { &chosen }
+            ));
+        }
+        let why = if pick.is_some() {
+            ""
+        } else {
+            "; no suggestion holding it was listed"
+        };
+        Ok(format!("typed, but it shows {}{why}", repr(&shows)))
+    }
+
+    /// "" when the action may run, else the refusal for the model. A "no"
+    /// to the app ends the task. `target` is the control (none: the app
+    /// itself), `title` its window's, `key` a key press.
+    async fn allowed(
+        &mut self,
+        op: &str,
+        app: &str,
+        target: Option<&Value>,
+        title: &str,
+        key: &str,
+    ) -> Step<String> {
+        let (role, name) = (target.map_or("", role_of), target.map_or("", name_of));
+        let target = Target {
+            bundle_id: app,
+            role,
+            name,
+            identifier: target.and_then(|t| t["identifier"].as_str()).unwrap_or(""),
+            window_title: title,
+        };
+        let approval = if self.opts.auto { "auto" } else { "task" };
+        let mut approved: HashSet<String> = self.opts.apps.iter().cloned().collect();
+        approved.extend(self.session_apps.iter().cloned());
+        let (mut verdict, mut reason) = check(op, &target, approval, &approved, key);
+        if verdict == Verdict::Refuse {
+            let reason = match reason {
+                "The agent never touches password fields." => "password field",
+                "This app is off limits to the agent." => "app off limits",
+                other => other,
+            };
+            return Ok(format!("refused: {reason}"));
+        }
+        if role == "unknown" && (op == "type_text" || op == "paste") {
+            // The worker could not see what this field is.
+            return Ok("refused: unknown field".into());
+        }
+        if verdict == Verdict::AskApp {
+            // The name the user knows; approval keys on the id.
+            let label = format!("Let the agent use {}?", self.name(app));
+            let answer = self.ask("app", &label, APP_CHOICES).await?;
+            if answer != "session" && answer != "always" {
+                return end("refused", format!("The user did not allow {app}."));
+            }
+            self.session_apps.insert(app.to_owned());
+            // One id the options would reject fails every later Agent
+            // start, so such an app is approved for this session only.
+            if answer == "always"
+                && !self.always_apps.iter().any(|a| a == app)
+                && super::bundle_id(app)
+                && self.always_apps.len() < MAX_ALWAYS
+            {
+                self.always_apps.push(app.to_owned());
+            }
+            let only: HashSet<String> = [app.to_owned()].into();
+            (verdict, reason) = check(op, &target, approval, &only, key);
+        }
+        if verdict == Verdict::Allow && role == "unknown" && op.contains("click") && !self.opts.auto
+        {
+            (verdict, reason) = (
+                Verdict::AskAction,
+                "Click a control the agent cannot identify?",
+            );
+        }
+        if verdict == Verdict::AskAction {
+            let what = if name.is_empty() { op } else { name };
+            if self
+                .ask("action", &format!("{reason} ({what} in {app})"), YES_NO)
+                .await?
+                != "yes"
+            {
+                return Ok("refused: the user said no".into());
+            }
+        }
+        Ok(String::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use sha2::{Digest, Sha256};
+
+    use super::*;
+
+    /// One recorded run of the Python loop, replayed: each call the task
+    /// makes must be the next one Python made, and gets what Python got.
+    struct Replay {
+        run: usize,
+        local: bool,
+        images: bool,
+        state: Mutex<State>,
+    }
+
+    struct State {
+        events: VecDeque<Value>,
+        clock: f64,
+        stop: watch::Sender<bool>,
+        say: mpsc::UnboundedSender<String>,
+    }
+
+    impl State {
+        /// What the test did to the task from outside, at this point.
+        fn outside(&mut self) {
+            while let Some(event) = self
+                .events
+                .front()
+                .filter(|e| e[0] == "stop" || e[0] == "say")
+            {
+                if event[0] == "stop" {
+                    self.stop.send_replace(true);
+                } else {
+                    let _ = self.say.send(event[1].as_str().unwrap().to_owned());
+                }
+                self.events.pop_front();
+            }
+        }
+    }
+
+    impl Replay {
+        fn next(&self, kind: &str, made: &Value) -> Value {
+            let mut state = self.state.lock().unwrap();
+            let event = state.events.pop_front().unwrap_or(Value::Null);
+            assert_eq!(
+                event[0], kind,
+                "run {}: made {kind} {made}, Python made {event}",
+                self.run
+            );
+            if let Some(took) = event[4].as_f64().filter(|_| kind == "worker") {
+                state.clock += took;
+            }
+            state.outside();
+            event
+        }
+    }
+
+    fn digest(messages: &Value) -> String {
+        let hash = Sha256::digest(messages.to_string().as_bytes());
+        hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
+    }
+
+    async fn never<T>() -> T {
+        std::future::pending().await
+    }
+
+    impl Desk for Replay {
+        fn worker<'a>(&'a self, op: &'a str, args: Value) -> Fut<'a, Result<Value, WorkerError>> {
+            Box::pin(async move {
+                let made = json!([op, args]);
+                let event = self.next("worker", &made);
+                assert_eq!(json!([event[1], event[2]]), made, "run {}", self.run);
+                match (event[3].get("ok"), event[3]["error"].as_str()) {
+                    (Some(result), _) => Ok(result.clone()),
+                    (_, Some(code)) => Err(WorkerError {
+                        code: code.to_owned(),
+                        detail: String::new(),
+                    }),
+                    _ => never().await,
+                }
+            })
+        }
+
+        fn model(&self, body: Value) -> Fut<'_, Option<(u16, String)>> {
+            Box::pin(async move {
+                let messages = &body["messages"];
+                let last = &messages[messages.as_array().unwrap().len() - 1]["content"];
+                let event = self.next("model", last);
+                assert_eq!(
+                    *last, event[2],
+                    "run {}: the model's newest message",
+                    self.run
+                );
+                assert_eq!(
+                    digest(messages),
+                    event[1],
+                    "run {}: the earlier messages",
+                    self.run
+                );
+                assert_eq!(
+                    body.get("max_tokens").unwrap_or(&Value::Null),
+                    &event[3],
+                    "run {}",
+                    self.run
+                );
+                assert_eq!(body["temperature"], 0);
+                match &event[4] {
+                    Value::Number(status) => {
+                        let text = event[5].as_str().unwrap().to_owned();
+                        Some((status.as_u64().unwrap() as u16, text))
+                    }
+                    Value::Null => never().await,
+                    _ => None,
+                }
+            })
+        }
+
+        fn emit<'a>(&'a self, name: &'a str, data: Value) -> Fut<'a, ()> {
+            Box::pin(async move {
+                let made = json!([name, data]);
+                let event = self.next("emit", &made);
+                assert_eq!(json!([event[1], event[2]]), made, "run {}", self.run);
+            })
+        }
+
+        fn ask<'a>(
+            &'a self,
+            kind: &'a str,
+            label: &'a str,
+            choices: &'static [&'static str],
+        ) -> Fut<'a, &'static str> {
+            Box::pin(async move {
+                let made = json!([kind, label, choices]);
+                let event = self.next("ask", &made);
+                assert_eq!(
+                    json!([event[1], event[2], event[3]]),
+                    made,
+                    "run {}",
+                    self.run
+                );
+                let answer = event[4].as_str().unwrap();
+                ["session", "always", "yes"]
+                    .into_iter()
+                    .find(|c| *c == answer)
+                    .unwrap_or("no")
+            })
+        }
+
+        fn now(&self) -> f64 {
+            self.state.lock().unwrap().clock
+        }
+
+        fn sleep(&self, seconds: f64) -> Fut<'_, ()> {
+            Box::pin(async move {
+                let event = self.next("sleep", &json!(seconds));
+                assert_eq!(event[1], seconds, "run {}", self.run);
+                self.state.lock().unwrap().clock += seconds;
+                tokio::task::yield_now().await;
+            })
+        }
+
+        fn local(&self) -> bool {
+            self.local
+        }
+
+        fn images(&self) -> bool {
+            self.images
+        }
+    }
+
+    #[tokio::test]
+    async fn the_loop_does_what_the_python_loop_did_run_by_run() {
+        let recorded: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/desktop-runs.json")).unwrap();
+        let today = &recorded["today"];
+        let today = (
+            today[0].as_i64().unwrap(),
+            today[1].as_i64().unwrap(),
+            today[2].as_i64().unwrap(),
+        );
+        let runs = recorded["runs"].as_array().unwrap();
+        assert!(runs.len() >= 100, "{} runs", runs.len());
+        let strings = |list: &Value| -> Vec<String> {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_str().unwrap().to_owned())
+                .collect()
+        };
+        for (n, run) in runs.iter().enumerate() {
+            let (stop, stopped) = watch::channel(false);
+            let (say, spoken) = mpsc::unbounded_channel();
+            let mut state = State {
+                events: run["events"].as_array().unwrap().iter().cloned().collect(),
+                clock: 0.0,
+                stop,
+                say,
+            };
+            state.outside();
+            let desk = Arc::new(Replay {
+                run: n,
+                local: run["local"].as_bool().unwrap(),
+                images: run["images"].as_bool().unwrap(),
+                state: Mutex::new(state),
+            });
+            let opts = Computer {
+                enabled: true,
+                foreground: run["input"] == "foreground",
+                auto: run["approval"] == "auto",
+                apps: strings(&run["apps"]),
+            };
+            let task = Task::new(
+                run["task"].as_str().unwrap(),
+                opts,
+                desk.clone(),
+                stopped,
+                spoken,
+                strings(&run["session_apps"]).into_iter().collect(),
+                today,
+            );
+            let out = tokio::time::timeout(Duration::from_secs(10), task.run())
+                .await
+                .unwrap_or_else(|_| panic!("run {n} did not end"));
+            let mut session: Vec<String> = out.session_apps.iter().cloned().collect();
+            session.sort_unstable();
+            let got = json!({"status": out.status, "result": out.result, "steps": out.steps, "ms": out.ms,
+                             "always_apps": out.always_apps});
+            assert_eq!(got, run["outcome"], "run {n}");
+            assert_eq!(json!(session), run["session_apps_after"], "run {n}");
+            let left = &desk.state.lock().unwrap().events;
+            assert!(
+                left.is_empty(),
+                "run {n}: Python went on with {:?}",
+                left.front()
+            );
+        }
+    }
+
+    #[test]
+    fn text_is_quoted_as_python_quotes_it() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/desktop-parity.json")).unwrap();
+        let cases = fixture["repr"].as_array().unwrap();
+        assert!(cases.len() >= 15);
+        for case in cases {
+            assert_eq!(repr(case[0].as_str().unwrap()), case[1], "{}", case[0]);
+        }
+    }
+}
