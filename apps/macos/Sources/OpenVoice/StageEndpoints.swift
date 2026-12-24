@@ -4,7 +4,7 @@ import Security
 /// A stage the user can send to another server, their own or a paid cloud
 /// model (docs/subsystems/cloud-provider.md).
 enum Stage: String, CaseIterable, Identifiable, Codable {
-    case asr, llm, mt
+    case asr, llm, mt, cua
 
     var id: String { rawValue }
     /// The host's settings: OPENVOICE_<name>_URL, _MODEL, _KEY.
@@ -15,6 +15,7 @@ enum Stage: String, CaseIterable, Identifiable, Codable {
         case .asr: tr("Speech recognition", "语音识别")
         case .llm: tr("Text model (clean-up, summaries, Agent)", "文本模型（整理、摘要、Agent）")
         case .mt: tr("Translation", "翻译")
+        case .cua: tr("Computer use model (Labs)", "电脑操作模型（实验室）")
         }
     }
 
@@ -26,6 +27,8 @@ enum Stage: String, CaseIterable, Identifiable, Codable {
         case .llm: tr("what you dictate for clean-up and summaries, and in Agent your questions, the conversation, any selected text and matching passages from your notes",
                       "需要整理和摘要的听写文字；在 Agent 中还有你的问题、对话记录、选中的文字和笔记中匹配的段落")
         case .mt: tr("everything you translate, and your vocabulary", "你翻译的全部内容，以及你的词汇表")
+        case .cua: tr("what you ask the agent to do on this Mac, and screenshots and text of the apps it works in",
+                      "你让 agent 在这台 Mac 上做的事，以及它操作的应用的截图和文字")
         }
     }
 }
@@ -200,6 +203,13 @@ final class StageEndpoints: ObservableObject {
             && (localTextModel || translationWaitsForTheLocalTextModel(endpoints)) {
             environment["OPENVOICE_MT_URL"] = "http://127.0.0.1:8101"
             environment["OPENVOICE_MT_MODEL"] = HostSupervisor.textModel
+        }
+        // Computer use sees the screen: without a server of its own it never follows a text model off this
+        // Mac (the host would fall back to it), only the local one; a cloud one needs its own consent.
+        if environment["OPENVOICE_CUA_URL"] == nil, let llm = environment["OPENVOICE_LLM_URL"],
+           check(url: llm, hasKey: false)?.local == false {
+            environment["OPENVOICE_CUA_URL"] = "http://127.0.0.1:8101"
+            environment["OPENVOICE_CUA_MODEL"] = HostSupervisor.textModel
         }
         // Speech elsewhere: the fast local speech model would be a second, different recognizer.
         if environment["OPENVOICE_ASR_URL"] != nil { environment["OPENVOICE_ASR_FAST_URL"] = "none" }

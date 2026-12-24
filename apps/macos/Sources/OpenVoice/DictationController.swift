@@ -48,6 +48,8 @@ final class DictationController: ObservableObject {
     /// Between speech_start and speech_end: an Agent answer finishing then
     /// doesn't start the silence timer under the next question.
     private var speaking = false
+    /// A computer-use task runs: the silence timer must not end the session under it.
+    private var taskRunning = false
     /// When this session started listening: Summary's wait after stop grows with the recording.
     private var listeningSince: ContinuousClock.Instant?
 
@@ -99,6 +101,8 @@ final class DictationController: ObservableObject {
 
     init() {
         chat.onConfirm = { [weak self] id, approve in self?.session?.confirm(id: id, approve: approve) }
+        chat.onChoose = { [weak self] id, choice in self?.session?.choose(id: id, choice: choice) }
+        chat.onStopTask = { [weak self] in self?.session?.stopTask() }
         chat.onReplace = { [weak self] answer in
             guard let self, let target = self.replaceTarget else { return "" }
             self.replaceTarget = nil
@@ -147,8 +151,24 @@ final class DictationController: ObservableObject {
         escape?.invalidate()
         escape = EscapeKeyMonitor { [weak self] in
             guard let self else { return }
-            if self.pending != nil { self.discardDraft() } else if self.status == .listening { self.stop() }
+            switch Self.escapeAction(draftPending: self.pending != nil, listening: self.status == .listening,
+                                     agentWindowKey: self.chat.windowIsKey) {
+            case .discardDraft: self.discardDraft()
+            case .stopListening: self.stop()
+            case .stopTask: self.chat.stopTask()
+            case .nothing: break
+            }
         }
+    }
+
+    enum EscapeAction: Equatable { case discardDraft, stopListening, stopTask, nothing }
+
+    /// What Esc does. Esc is watched in every app, so a typed task stops only while the Agent window is key: an Esc
+    /// meant for another app (closing a dialog, leaving full screen) must not stop it. A listen session stops anywhere.
+    nonisolated static func escapeAction(draftPending: Bool, listening: Bool, agentWindowKey: Bool) -> EscapeAction {
+        if draftPending { return .discardDraft }
+        if listening { return .stopListening }
+        return agentWindowKey ? .stopTask : .nothing
     }
 
     /// Starts a session in `mode`, or stops the one listening in it. A tap
@@ -247,7 +267,8 @@ final class DictationController: ObservableObject {
                                         history: mode == .respond ? chat.history : [],
                                         context: context,
                                         form: mode == .summarize ? settings.summaryForm.rawValue : nil,
-                                        pushToTalk: pushToTalk, draft: drafting) { [weak self] event in
+                                        pushToTalk: pushToTalk, draft: drafting,
+                                        computer: mode == .respond ? settings.computerUse.sent(hostOffers: HostStatus.shared.offersComputerUse) : nil) { [weak self] event in
             guard let self, self.sessionID == id else { return }
             self.handle(event)
         }
@@ -293,6 +314,7 @@ final class DictationController: ObservableObject {
 
     private func stop() {
         guard status == .listening else { return }
+        chat.stopTask()  // the task first, then the session
         streamer?.stop()
         streamer = nil
         status = .finishing
@@ -345,6 +367,21 @@ final class DictationController: ObservableObject {
             chat.askForOK(id: id, label: label)
             // Keep listening, so a spoken yes or no is heard, and wait as
             // long as the host does.
+            if status == .listening { timer?.cancel() } else { waitForFinish(extra: .seconds(timeoutSeconds)) }
+        case .taskStarted(let text):
+            taskRunning = true
+            timer?.cancel()
+            chat.taskStarted(text)
+            if status == .finishing { waitForFinish() }
+        case .taskStep(let text):
+            chat.taskStepped(text)
+            if status == .finishing { waitForFinish() }
+        case .taskEnded(_, _, let apps):
+            taskRunning = false
+            chat.taskEnded(alwaysApps: apps)
+            if status == .listening { armSilenceTimer(after: .taskEnded) } else { waitForFinish() }
+        case .choiceRequest(let id, let kind, let label, let choices, let timeoutSeconds):
+            chat.askForChoice(id: id, kind: kind, label: label, choices: choices)
             if status == .listening { timer?.cancel() } else { waitForFinish(extra: .seconds(timeoutSeconds)) }
         case .confirmAnswered:
             chat.actionSettled()
@@ -614,19 +651,22 @@ final class DictationController: ObservableObject {
         session?.cancel()
         session = nil
         sessionID += 1
+        taskRunning = false
         Task { await HostStatus.shared.refresh() }
     }
 
     /// What happened, for the silence timer.
-    enum SilenceCue { case start, speechEnd, speechDropped, confirmAnswered, answerDelta, answerDone }
+    enum SilenceCue { case start, speechEnd, speechDropped, confirmAnswered, answerDelta, answerDone, taskEnded }
 
     /// How long after `cue` a silent session stops, or nil to leave the timer as it is. Agent's
     /// own 30 s start only when the answer is done; until then a longer bound, renewed by each
     /// piece of answer, only ends a session whose host stopped reporting.
-    nonisolated static func silenceDelay(after cue: SilenceCue, mode: DictationMode) -> Duration? {
+    nonisolated static func silenceDelay(after cue: SilenceCue, mode: DictationMode, taskRunning: Bool = false) -> Duration? {
+        // A computer-use task can run for minutes without a word; it ends the session when it ends.
+        if taskRunning { return nil }
         let answering: Duration = .seconds(90)  // past the host's 60 s wait for a tool or model
         switch cue {
-        case .start, .speechDropped, .answerDone: return silenceTimeout(for: mode)
+        case .start, .speechDropped, .answerDone, .taskEnded: return silenceTimeout(for: mode)
         case .speechEnd, .confirmAnswered: return mode == .respond ? answering : silenceTimeout(for: mode)
         case .answerDelta: return mode == .respond ? answering : nil
         }
@@ -634,7 +674,7 @@ final class DictationController: ObservableObject {
 
     /// While listening and not hearing speech, stops the session after `silenceDelay`.
     private func armSilenceTimer(after cue: SilenceCue) {
-        guard status == .listening, !speaking, let delay = Self.silenceDelay(after: cue, mode: mode) else { return }
+        guard status == .listening, !speaking, let delay = Self.silenceDelay(after: cue, mode: mode, taskRunning: taskRunning) else { return }
         expire(after: delay) { $0.stop() }
     }
 

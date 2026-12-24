@@ -3,7 +3,7 @@ import Foundation
 
 /// A failed sentence's audio (WAV) and the session's options, as JSON: what
 /// `POST /v1/dictate` needs to try it again.
-struct SentenceAudio: Sendable {
+struct SentenceAudio: Sendable, Equatable {
     let wav: Data
     let options: Data
 }

@@ -115,7 +115,7 @@ struct AgentChatView: View {
     /// there is neither, and "Not listening" once the session has ended.
     @ViewBuilder
     private var draft: some View {
-        if !chat.liveQuestion.isEmpty || chat.isThinking {
+        if !chat.liveQuestion.isEmpty || chat.isThinking || chat.taskText != nil {
             VStack(alignment: .leading, spacing: 6) {
                 if !chat.liveQuestion.isEmpty {
                     line("person.fill", chat.liveQuestion, iconStyle: .secondary, textStyle: .secondary)
@@ -130,6 +130,32 @@ struct AgentChatView: View {
                             Button(tr("Decline", "拒绝")) { chat.answer(approve: false) }
                         }
                         .padding(.leading, 24)
+                    }
+                }
+                if let choice = chat.pendingChoice {
+                    VStack(alignment: .leading, spacing: 6) {
+                        line("hand.raised.fill", choice.label, iconStyle: Color.orange)
+                        HStack {
+                            ForEach(AgentChat.choiceButtons(kind: choice.kind, choices: choice.choices), id: \.choice) { button in
+                                Button(button.label) { chat.choose(button.choice) }
+                            }
+                        }
+                        .padding(.leading, 24)
+                    }
+                }
+                if let task = chat.taskText {
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            line("desktopcomputer", task, iconStyle: Color.accentColor)
+                            if !chat.taskStep.isEmpty {
+                                Text(chat.taskStep).font(.caption).foregroundStyle(.secondary).padding(.leading, 24)
+                            }
+                        }
+                        Button(action: chat.stopTask) {
+                            Label(tr("Stop", "停止"), systemImage: "stop.fill")
+                        }
+                        .controlSize(.small)
+                        .help(tr("Stop the task (or tap the Agent hotkey, or press Esc)", "停止任务（也可按 Agent 热键或 Esc）"))
                     }
                 }
                 if !chat.liveAnswer.isEmpty {
