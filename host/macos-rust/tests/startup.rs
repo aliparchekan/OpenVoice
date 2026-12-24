@@ -412,6 +412,45 @@ fn app_mode_takes_cloud_stages_as_python_does() {
     }
 }
 
+// Labs: the computer-use model's route, as the prototype's `router.load`.
+#[test]
+fn the_computer_use_route_is_read_only_with_labs() {
+    let cua = |labs: bool| {
+        let mut cmd = app_command();
+        cmd.env("OPENVOICE_CUA_URL", "http://fixture.example:8000")
+            .env("OPENVOICE_CUA_KEY", "fixture-key");
+        if labs {
+            cmd.env("OPENVOICE_LABS", "1");
+        }
+        cmd
+    };
+    // With Labs off its settings and key do nothing.
+    accepted(&mut cua(false));
+    rejected_with(
+        &mut cua(true),
+        "OPENVOICE_CUA_URL must use https to send its API key off this device.",
+    );
+    // By default it is the text model, with the text model's key.
+    accepted(
+        app_command()
+            .env("OPENVOICE_LABS", "1")
+            .env("OPENVOICE_LLM_URL", "https://fixture.example")
+            .env("OPENVOICE_LLM_KEY", "fixture-key"),
+    );
+    accepted(
+        app_command()
+            .env("OPENVOICE_LABS", "1")
+            .env("OPENVOICE_CUA_URL", "http://127.0.0.1:8108/")
+            .env("OPENVOICE_CUA_MODEL", "fixture/cua"),
+    );
+    rejected_with(
+        app_command()
+            .env("OPENVOICE_LABS", "1")
+            .env("OPENVOICE_CUA_MODEL", " "),
+        "Invalid OPENVOICE_CUA_MODEL",
+    );
+}
+
 #[test]
 fn app_mode_refuses_keys_in_the_clear_without_echoing_them() {
     for (url, key) in [
