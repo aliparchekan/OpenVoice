@@ -9,7 +9,6 @@
 // talk-parity.json, which the tests here check. "Python's" below means
 // those functions. Figures are matched as ASCII digits; Python's `\d` also
 // takes other scripts' digits, which the voice is never given here.
-#![allow(dead_code)] // used by the talking session, which follows in the stack
 
 use crate::{noise::casefold, polish::chinese};
 use regex::{Captures, Regex};

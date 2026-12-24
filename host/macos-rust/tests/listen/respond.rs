@@ -4,8 +4,10 @@ use super::*;
 use std::thread;
 
 // An MCP server on stdio: `ring` acts (asks first), `clock` is read-only.
+// It notes each tool it was told to call in the file `called`, beside it,
+// and takes as long as `seconds` in a call's arguments says.
 const SERVER: &str = r#"
-import json, sys
+import json, os, sys, time
 for line in sys.stdin:
     m = json.loads(line)
     if "id" not in m:
@@ -18,12 +20,15 @@ for line in sys.stdin:
             {"name": "clock", "description": "The time", "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": True}}]}
     else:
         p = m["params"]
+        time.sleep(p["arguments"].get("seconds", 0) if isinstance(p["arguments"], dict) else 0)
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "called"), "a") as f:
+            f.write(p["name"] + "\n")
         r = {"content": [{"type": "text", "text": "called " + p["name"] + " " + json.dumps(p["arguments"], sort_keys=True)}]}
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
 "#;
 
-struct Agent {
-    host: Host,
+pub(super) struct Agent {
+    pub(super) host: Host,
     llm: TcpListener,
     _dir: Option<std::path::PathBuf>,
     /// Whether the model's context was looked up: once per host.
@@ -37,6 +42,15 @@ impl Agent {
 
     /// `labeller`: speaker labels on, with this test labeller.
     fn launch_with(mcp: bool, labeller: Option<&'static str>) -> Self {
+        Self::launch_configured(mcp, labeller, |_| ())
+    }
+
+    /// `more`: the host's other settings.
+    pub(super) fn launch_configured(
+        mcp: bool,
+        labeller: Option<&'static str>,
+        more: impl FnOnce(&mut Command),
+    ) -> Self {
         let llm = TcpListener::bind("127.0.0.1:0").unwrap();
         llm.set_nonblocking(true).unwrap();
         let dir = mcp.then(|| {
@@ -47,6 +61,7 @@ impl Agent {
             ));
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("server.py"), SERVER).unwrap();
+            let _ = std::fs::remove_file(dir.join("called"));
             let config = json!({"mcpServers": {"stub": {
                 "command": "/usr/bin/python3", "args": ["-I", dir.join("server.py")]}}});
             std::fs::write(dir.join("mcp.json"), config.to_string()).unwrap();
@@ -66,6 +81,7 @@ impl Agent {
                 cmd.env("OPENVOICE_LABS", "1")
                     .env("OPENVOICE_EXPERIMENTAL_SPEAKERS", labeller);
             }
+            more(cmd);
         });
         Self {
             host,
@@ -82,8 +98,14 @@ impl Agent {
         reply(stream, 200, body);
     }
 
+    /// The tools the MCP server was told to call so far, one a line.
+    pub(super) fn called(&self) -> String {
+        let file = self._dir.as_ref().unwrap().join("called");
+        std::fs::read_to_string(file).unwrap_or_default()
+    }
+
     /// The next chat request, which must be streamed.
-    fn chat(&self) -> (TcpStream, Value) {
+    pub(super) fn chat(&self) -> (TcpStream, Value) {
         if !self.discovered.replace(true) {
             self.models(r#"{"data":[{"id":"experimental-polish-stub","max_model_len":32768}]}"#);
         }
