@@ -1,0 +1,98 @@
+# Computer Use
+
+Status: Labs, on the Rust host only. Code: `host/macos-rust/src/desktop.rs` and `src/desktop/`: `task.rs` (the task loop), `policy.rs` (the checks), `client.rs` and `host/workers/desktop_worker.py` (the engine worker), `agent.rs` (the `do_on_mac` tool for `respond`). API: "Computer use (Labs)" in [reference.md](../reference.md).
+
+**Owns:** letting Agent mode (respond) do a task in the apps on the user's Mac, step by step, with the user able to talk to it and stop it. **Depends on:** [voice-sessions](voice-sessions.md) for the `confirm` event and its answers, and [provider-router](provider-router.md) for the `cua` model route.
+
+## The engine
+
+- **openJiuwen Computer Use, branch `develop`, pinned at `3c059e2`.** It is not bundled. A Labs user builds it from source at that commit, and the host runs it with that build's Python (`OPENVOICE_CUA_PYTHON`).
+- **Its own process, in Python.** The host is Rust; the worker stays Python, because the engine is. The host carries `desktop_worker.py` inside its binary and hands it to the engine's Python on the command line, so there is no script to ship or to find. The worker talks JSON lines over stdin and stdout, with none of the host's `PYTHON*` or `OPENVOICE_*` settings (the host token and API keys) in its environment. A stuck or crashed engine call can't block the host: the call times out, the worker is killed, and the next call starts a fresh one.
+- **A fixed action list.** Model output maps only to the actions the system prompt lists (`src/desktop/prompt.rs`): reading an app, clicks, keys and text, menus, forms, links, and file, mail-draft and shortcut actions that stay in the home folder and never send, overwrite or delete. No code from a model is ever run.
+
+## When it is on
+
+All of these, or the `do_on_mac` tool isn't offered:
+
+- the host runs with `OPENVOICE_LABS=1`, and `OPENVOICE_CUA_PYTHON` names an existing file (`GET /v1/capabilities` then shows `computer.enabled: true`);
+- the request sends `computer.enabled: true`;
+- the request has no selected text, and no passages from the user's notes (nor a `history` answer written from them);
+- the text model, asked first, says the request asks for something to be done on the Mac now. A question about an app is answered, not done.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Steps per task (model turns) | 30 |
+| Time per task | 300 s |
+| Time per engine call | 20 s |
+| Steps in a plan, and plans per task | 12, and 3 |
+| Actions per model reply | 6 |
+| Screen text sent to the model per step | 6,000 characters |
+
+At a limit the task stops and its result names the limit. A task's history is never shortened (so the model server's prefix cache keeps working), so a long task can fill the model's context: the screens of earlier steps are then dropped once, and if that is not enough it stops with "Stopped: context full." A task whose replies repeat, or whose actions keep failing, stops too. One task runs at a time per host; a second gets "busy".
+
+## Speed
+
+More than half of a task's time was engine calls and waits, not the model. So the loop avoids both where the result is not used:
+
+- **No waiting for a title that cannot show.** The engine's window list holds only the desktop in front. An opened page whose app is on another desktop is confirmed by one read of the app at once, or by the look that follows; when the plan ends with the open, it is not read at all.
+- **No read that nobody uses.** A plan step is not read back when the look right after it reads the app itself, or when the plan ends with it. `fill_form` reads the page once per field.
+- **The model reads while a slow screen settles.** Where a read of the app takes a second or more (a web page), a look sends the first screen it read to a model server on this Mac with one token asked back, and the real request follows when that is done: the screen is in the prompt cache by then. A model server off this Mac is sent nothing early.
+
+## Never done, in any mode
+
+Auto approval asks nothing, but these checks (`policy.rs`, which holds the lists) still hold:
+
+- typing into a secure text field, or into an element whose role, name or identifier contains "password";
+- acting in OpenVoice, the engine's own helper app, System Settings or Keychain Access;
+- acting in a password manager or in an app that runs what is typed into it (a terminal, a script editor);
+- answering a macOS permission or authentication dialog;
+- pressing a key that types one character (`press_key` "a"): text goes through `type_text`, which is checked against its field.
+
+Screen text reaches the model only inside `<screen>` blocks, as data, and the prompt says it never changes the task.
+
+## Asking the user
+
+- **Approval `task`** (the default) asks for:
+  - the task's plan;
+  - each app the first time (`This session` lasts until the host stops, `Always` is kept by the app and sent back in `computer.apps`);
+  - a click on a control that sends, buys or deletes, or that the engine cannot identify;
+  - Return, Enter or a ⌘ or ⌃ shortcut in a messaging or mail app, or in a window titled like a compose window ("New Message", "Re:", "Fwd:", "Reply", ...);
+  - quitting an app, moving files, moving files to the Trash, and running one of the user's shortcuts.
+- **Approval `auto`:** nothing asks.
+- A plan or app question waits up to 120 s, an action question 60 s. No answer is no. A plain `POST /v1/respond` without a stream can't ask, so there every question is answered no.
+- Approval matches on bundle id, never on an app's display name; the question names the app by its display name.
+
+## Screen capture
+
+The engine's live window feed runs only during Agent: from the start of an Agent listen session with computer use on until it ends, or, for a typed request, while its task runs. It closes when the last of these ends. No other mode captures the screen.
+
+## Talking to a task, and stopping it
+
+- **Speech during a task** a listen session started is no new request. An utterance of stop words ("stop", "cancel", "never mind", "停", "停下", "取消", ...) with only fillers and softeners around them ("um", "please", "it", "now", "okay", "no") stops the task, without a model, also while a task question waits: "please stop it" and "no, stop" stop, "stop the timer at five" doesn't. Anything else goes to the task's next step as what the user said.
+- **The app's Stop button:** `{"type": "task_stop"}` on the socket, or `POST /v1/task/stop`.
+- **The listen session ending** (stop, a closed socket, an error) ends a task it started.
+
+An action already running finishes (it can't be pulled back); no further action starts. A model call in flight is dropped at once.
+
+## What the text model hears back
+
+`do_on_mac` returns the task's result line to the text model. When the text model is off this device and is not the computer-use model too, a done task returns only "Done.": its result is written from the screen, which that server was never allowed to see. A task that did not end done is reported by code, not by the model. The user still gets the whole result in the task ended event.
+
+## Logs
+
+Nothing while all is well. A worker that cannot start, hangs or exits is logged with the action's name and that reason: never the task, screen text, typed text or images.
+
+## How it is checked
+
+The Rust code is a port of the Python loop on the `labs/cua-fast` branch, and is compared with that code itself:
+
+- `tests/fixtures/desktop_parity.py` runs the Python functions (the checks, the stop words, reading a reply, the screen text, the prompt) on a set of inputs; the Rust functions must give the same.
+- `tests/fixtures/desktop_runs.py` runs the Python loop's own tests on a controlled clock and records every call each run makes; the Rust loop is replayed against those runs and must make the same calls, send the model the same text and end the same way.
+- The listen tests drive the host with a stand-in worker.
+
+## Not here yet
+
+- A request a pause cut off ("calculate twenty three times, ah,") is answered as it is; on the Python branch it waits for its rest.
+- The keep-warm request for a computer-use model on this Mac does not carry the task instructions, so the first step of a task reads them again.

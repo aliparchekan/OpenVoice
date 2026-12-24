@@ -878,6 +878,40 @@ same labels for a three-voice recording, overlaps included; only the order
 of the `speaker` object's keys differs. CI has neither, so the listen tests
 use a test labeller (`OPENVOICE_EXPERIMENTAL_SPEAKERS=fake`).
 
+## Computer use (Labs)
+
+Agent mode does a task in the apps on this Mac, as the task loop of the
+Python `labs/cua-fast` branch does (it is not in the Python host on `dev`):
+what it does, its limits and what it never does are in
+[computer-use](../../docs/subsystems/computer-use.md). With
+`OPENVOICE_LABS=1` and `OPENVOICE_CUA_PYTHON` naming the Python of the
+user's engine build, capabilities show `computer: {"enabled": true}` and a
+respond request that sends `computer.enabled: true` is offered `do_on_mac`.
+The computer-use model is the text model unless `OPENVOICE_CUA_URL`,
+`OPENVOICE_CUA_MODEL` and `OPENVOICE_CUA_KEY` name another;
+`OPENVOICE_CUA_IMAGES=1` sends it screenshots too. Without Labs these
+settings do nothing, and a valid `computer` option changes nothing.
+
+The engine worker stays in Python (`host/workers/desktop_worker.py`): the
+host carries its source and runs it as `python -I -c`, under the engine's
+own interpreter. `OPENVOICE_CUA_WORKER` names a script to run in its place,
+for the tests and for work on the worker.
+
+Each part is compared with the Python code itself.
+`tests/fixtures/desktop_parity.py` checks the functions (the checks before
+an action, the stop words, reading a reply, the screen text and its
+changed lines, the prompt text byte for byte). `tests/fixtures/desktop_runs.py`
+runs the Python loop's own tests on a controlled clock and records every
+call of every run; `src/desktop/task.rs` replays those runs and must make
+the same calls in the same order, send the model the same text and end the
+same way. Both scripts need the `labs/cua-fast` checkout on `PYTHONPATH`.
+The listen tests drive the host with a stand-in worker in `sh`.
+
+Unlike the prototype: the host prints nothing while a task runs; a model reply
+whose `app` is not text is "not found" where Python raises; a key press of
+an invisible character is refused. Not ported: holding a request a pause
+cut off, and the task instructions on the keep-warm request.
+
 ## Remaining gaps
 
 Chinese names a dictionary lacks and PDF layout as Python finds them (see

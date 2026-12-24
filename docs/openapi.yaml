@@ -165,20 +165,39 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
   /v1/confirm:
     post:
-      summary: Answer a `confirm` event (an MCP action waiting for the user)
+      summary: Answer a `confirm` event (an MCP action or a computer-use question waiting for the user)
+      description: >
+        approve answers any question; choice answers one with choices (a computer-use task, Labs). For those,
+        approve true is the mildest yes (yes, or session for an app) and a choice not offered is no.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [id, approve]
-              properties:
-                id: { type: string }
-                approve: { type: boolean }
+              oneOf:
+                - type: object
+                  required: [id, approve]
+                  properties:
+                    id: { type: string }
+                    approve: { type: boolean }
+                - type: object
+                  required: [id, choice]
+                  properties:
+                    id: { type: string }
+                    choice: { type: string, enum: [session, always, "yes", "no"] }
       responses:
         "200": { description: Answer delivered; the action runs or is declined }
+        "400": { $ref: "#/components/responses/Error" }
         "404": { description: No action is waiting for that id (answered already or timed out) }
+  /v1/task/stop:
+    post:
+      summary: Stop the running computer-use task before its next action (Labs)
+      responses:
+        "200":
+          description: Whether a task was running
+          content:
+            application/json:
+              schema: { type: object, required: [stopped], properties: { stopped: { type: boolean } } }
   /v1/respond:
     post:
       summary: Typed request or follow-up in respond mode (add ?stream=1 for server-sent events)
@@ -194,6 +213,7 @@ paths:
                 output_language: { type: string }
                 history: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Turn" } }
                 context: { $ref: "#/components/schemas/AppContext" }
+                computer: { $ref: "#/components/schemas/ComputerOptions" }
                 request_id: { type: string, maxLength: 64 }
       responses:
         "200":
@@ -409,6 +429,20 @@ components:
           description: "The user's shortcuts. Applied in transcribe, polish, translate and summarize; not in respond. raw keeps what was said."
           items: { $ref: "#/components/schemas/Replacement" }
         context: { $ref: "#/components/schemas/AppContext" }
+        computer: { $ref: "#/components/schemas/ComputerOptions" }
+    ComputerOptions:
+      type: object
+      additionalProperties: false
+      description: "Labs, Rust host: let respond mode do tasks in the Mac's apps (do_on_mac). Needs OPENVOICE_LABS=1 and OPENVOICE_CUA_PYTHON on the host, which then shows computer.enabled in its capabilities"
+      properties:
+        enabled: { type: boolean, default: false }
+        input: { type: string, enum: [background, foreground], default: background }
+        approval: { type: string, enum: [task, auto], default: task, description: "task: ask for the plan, each new app and risky actions; auto: ask nothing (the never list still holds)" }
+        apps:
+          type: array
+          maxItems: 100
+          description: Bundle ids the user approved "Always"
+          items: { type: string, pattern: "^[A-Za-z0-9.\\-]{1,200}$" }
     Turn:
       type: object
       required: [role, content]
@@ -538,6 +572,11 @@ components:
             enabled: { type: boolean }
             modes: { type: array, items: { type: string } }
             max_seconds: { type: integer }
+        computer:
+          type: object
+          description: "Labs, Rust host: present on a host that can do tasks in the Mac's apps (OPENVOICE_LABS=1 and OPENVOICE_CUA_PYTHON). Send the computer option only to such a host"
+          properties:
+            enabled: { type: boolean }
         speak:
           type: object
           description: Speech output, POST /v1/speak (Labs, with OPENVOICE_LABS=1 and OPENVOICE_TTS_URL)

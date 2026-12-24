@@ -1132,6 +1132,13 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
             raise Fault(404, "not_found", "No action is waiting for that id.")
         return dict(id=cid, approve=approve)
 
+    @app.post("/v1/task/stop")
+    async def task_stop(request: Request):
+        """Stops the running computer-use task (Labs). Computer use is in the Rust host only (host/macos-rust), so
+        this host never has one to stop."""
+        auth(request)
+        return dict(stopped=False)
+
     @app.websocket("/v1/listen")
     async def listen(ws: WebSocket):
         """Hands-free session: the client streams the microphone; the host finds utterances with a VAD model,
