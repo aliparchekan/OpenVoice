@@ -509,6 +509,7 @@ components:
             vad_models: { type: array, items: { type: string } }
             speakers: { type: boolean }
             speaker_model: { type: [string, "null"] }
+            talk: { type: boolean, description: "Labs: a respond-mode session can send talk: true to have its answers spoken (macOS Rust host)" }
         speeds:
           type: array
           items: { type: string, enum: [accurate, fast] }
