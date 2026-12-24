@@ -287,6 +287,7 @@ impl Options {
             selected_text: self.selected_text.clone(),
             output_language: self.output_language,
             speakers: false,
+            spoken: None,
         }
     }
 
