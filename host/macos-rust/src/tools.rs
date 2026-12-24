@@ -150,5 +150,10 @@ pub async fn run(client: Option<&reqwest::Client>, name: &str, args: &Value) -> 
         (Some(client), "web_search") => web_search(client, &arg("query")).await,
         _ => return format!("Unknown tool {name}."),
     };
-    result.unwrap_or_else(|| format!("The {name} lookup failed. Say you could not look it up."))
+    result.unwrap_or_else(|| failed(name))
+}
+
+/// What the model is told when a lookup could not be made.
+pub fn failed(name: &str) -> String {
+    format!("The {name} lookup failed. Say you could not look it up.")
 }
