@@ -13,6 +13,9 @@ use tokio::net::TcpListener;
 
 mod casefold;
 mod context;
+// Computer use (Labs): the task loop that calls these is not ported yet.
+#[allow(dead_code)]
+mod desktop;
 mod diarizer;
 mod dictate;
 mod dictionary;
