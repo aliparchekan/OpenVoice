@@ -1,0 +1,150 @@
+// The models behind a talk, apart from the session that runs it
+// (converse.rs). The session knows the socket, the turns, interruptions,
+// the wait before an action and the history; it reaches the models only
+// through `Engine`: what was said, the answer to a turn, and the voice for
+// a piece of it.
+//
+// There is one kind of engine today, a pipeline of three model servers:
+// speech to text, the text model, and a voice. A model that hears and
+// speaks by itself would be a second kind here, with the session unchanged.
+use super::{
+    super::{Failure, Options, Result, Waiter, process},
+    Answering,
+};
+use crate::{
+    noise, respond,
+    talk::{for_voice, quiet_start},
+    worker::Worker,
+};
+use serde_json::Value;
+use tokio::sync::watch;
+
+/// The voices the speech model is told by name; others go without a hint.
+const VOICES: [(&str, &str); 10] = [
+    ("en", "English"),
+    ("zh", "Chinese"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("de", "German"),
+    ("fr", "French"),
+    ("ru", "Russian"),
+    ("pt", "Portuguese"),
+    ("es", "Spanish"),
+    ("it", "Italian"),
+];
+
+pub(super) struct Engine {
+    worker: Worker,
+    options: Options,
+}
+
+impl Engine {
+    pub(super) fn new(worker: &Worker, mut options: Options) -> Self {
+        // A talk uses the fast speech model whenever there is one.
+        options.fast = worker.has_fast();
+        Self {
+            worker: worker.clone(),
+            options,
+        }
+    }
+
+    /// What was said in `pcm`, for a quick look: live text, words over the
+    /// voice, a yes or no. As a transcription: without coughs, then with
+    /// the shortcuts. Empty when nothing was said, or recognition failed.
+    pub(super) async fn hear(&self, pcm: Vec<u8>) -> String {
+        if pcm.iter().all(|&b| b == 0) {
+            return String::new();
+        }
+        let options = &self.options;
+        let prompt = options.dictionary.prompt();
+        let heard = self
+            .worker
+            .recognize(&pcm, options.fast, prompt.as_deref(), &options.language)
+            .await;
+        match heard {
+            Ok((raw, _)) => options.replacements.apply(&noise::without_noise(&raw)),
+            Err(_) => String::new(),
+        }
+    }
+
+    /// Recognises a turn and writes its answer, as any respond-mode
+    /// request. `answering` is told what was heard and each event of the
+    /// answer as it comes, and may end it (`Err`) when there is nothing to
+    /// answer.
+    pub(super) async fn answer(
+        &self,
+        turn: usize,
+        pcm: &[u8],
+        answering: &mut Answering,
+    ) -> Result<std::result::Result<Value, Failure>> {
+        let mut waiter = Waiter::Talk(answering);
+        process(&mut waiter, &self.worker, turn, pcm, &self.options).await
+    }
+
+    /// The voice for one piece of an answer, as it is made. `None` when
+    /// the speech model can't be reached or refuses.
+    pub(super) async fn voice(&self, text: &str) -> Option<Voice> {
+        let language = self.options.output_language.and_then(|code| {
+            let code = code.split('-').next().unwrap_or(code).to_lowercase();
+            VOICES.iter().find(|v| v.0 == code).map(|v| v.1)
+        });
+        let response = self.worker.speak(&for_voice(text), "", language).await?;
+        Some(Voice {
+            response,
+            lead: true,
+            odd: Vec::new(),
+        })
+    }
+
+    /// Whether this host warms its models.
+    pub(super) fn warms(&self) -> bool {
+        self.worker.warms()
+    }
+
+    /// The text model reads its instructions and tools now, not after the
+    /// user's first question (1.4 s with tools). The answer is thrown away,
+    /// and nothing can be done for it: what an action waits for never comes.
+    pub(super) async fn prime(&self, past: Vec<Value>) {
+        let mut hello = self.options.ask("Hello", &[]);
+        hello.spoken = Some(respond::Spoken {
+            finished: watch::channel(false).1,
+            past,
+        });
+        respond::respond(&self.worker, &hello, &[], None).await;
+    }
+
+    pub(super) fn keep_warm(&self) {
+        self.worker.keep_warm();
+    }
+}
+
+/// The voice of one piece of an answer: 24 kHz mono 16-bit PCM.
+pub(super) struct Voice {
+    response: reqwest::Response,
+    /// Nothing but silence has come yet.
+    lead: bool,
+    /// Half a sample, when a network piece ends inside one.
+    odd: Vec<u8>,
+}
+
+impl Voice {
+    /// The next audio, in whole samples; `Ok(None)` at its end, `Err` when
+    /// the speech model failed. The voice starts most pieces with up to
+    /// 0.45 s of silence, which is left out.
+    pub(super) async fn next(&mut self) -> std::result::Result<Option<Vec<u8>>, ()> {
+        loop {
+            let Some(piece) = self.response.chunk().await.map_err(|_| ())? else {
+                return Ok(None);
+            };
+            let mut pcm = [self.odd.as_slice(), &piece].concat();
+            self.odd = pcm.split_off(pcm.len() - pcm.len() % 2);
+            if self.lead {
+                pcm.drain(..quiet_start(&pcm));
+            }
+            if !pcm.is_empty() {
+                self.lead = false;
+                return Ok(Some(pcm));
+            }
+        }
+    }
+}

@@ -3,14 +3,14 @@
 // models a listen session will use when it opens.
 use super::*;
 
-fn listener() -> (TcpListener, String) {
+pub(super) fn listener() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     (listener, url)
 }
 
-fn warm_asr(listener: &TcpListener, model: &str) {
+pub(super) fn warm_asr(listener: &TcpListener, model: &str) {
     let (stream, body) = request(listener, "/v1/audio/transcriptions", 99_999);
     let field = format!("name=\"model\"\r\n\r\n{model}\r\n");
     assert!(body.windows(field.len()).any(|w| w == field.as_bytes()));
@@ -21,7 +21,7 @@ fn warm_asr(listener: &TcpListener, model: &str) {
     reply(stream, 200, r#"{"text":""}"#);
 }
 
-fn warm_chat(listener: &TcpListener, model: &str) {
+pub(super) fn warm_chat(listener: &TcpListener, model: &str) {
     let (stream, body) = request(listener, "/v1/chat/completions", 4096);
     let body: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(

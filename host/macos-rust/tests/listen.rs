@@ -713,7 +713,7 @@ fn configured_discovery_advertises_silero_level_and_off() {
     assert_eq!(
         capabilities(&host),
         json!({"contract":"0.9","modes":["transcribe"],"audio_formats":["wav","pcm_s16le","m4a","webm","mp3"],
-        "listen":{"available":true,"vad":"silero","vad_models":["silero","level","off"],"speakers":false,"speaker_model":null},"max_audio_seconds":3,"jobs":{"enabled":false},
+        "listen":{"available":true,"vad":"silero","vad_models":["silero","level","off"],"speakers":false,"speaker_model":null,"talk":false},"max_audio_seconds":3,"jobs":{"enabled":false},
         "speeds":["accurate"],"max_dictionary_terms":500,"languages":["auto","en","zh"],
         "tools":{"enabled":false,"mcp":[]},"notes":{"enabled":false}})
     );
@@ -1362,6 +1362,8 @@ mod keys;
 mod respond;
 #[path = "listen/speakers.rs"]
 mod speakers;
+#[path = "listen/talk.rs"]
+mod talk;
 #[path = "listen/text.rs"]
 mod text;
 #[path = "listen/transcriptions.rs"]
