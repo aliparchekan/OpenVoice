@@ -10,9 +10,11 @@ after any change to those functions:
 import datetime
 import itertools
 import json
+import random
 from pathlib import Path
 
 from host.sessions import desktop
+from host.sessions import test_desktop as samples
 from host.sessions.desktop import is_stop
 from host.sessions.desktop_policy import Target, check
 
@@ -126,6 +128,74 @@ PLAIN = ["Value: a.pdf", '  "Name"  ', 'Value: "Quoted"', "Value:", "Value:  X "
          "", '""', "value: lower", "Value: Value: twice", "\x1fName\x1f"]
 plain = [[n, desktop._plain(n)] for n in PLAIN]
 cases.update(parse=parse, args=args, today_note=today_note, window_title=titles, plain=plain)
+
+# What the model reads: `desktop._compact`, `_delta`, `_screens`, and its prompt text (`SYSTEM`, `APP_TIPS`).
+# The sample screens are the ones the prototype's tests use: made up, nobody's Mac.
+COMPACT = [
+    samples.CALC_SCREEN, samples.OTHER_SPACE, samples.TEXT, "", "\n\n", "\t\t\n", "1 button A\r\n\t2 button B\r\t\t3 text C",
+    "1 button A\x0b2 button B\u20283 button C\x1e4 button D", "Tree: full\nAX: collected\nIndex is 0-based\n1 button Go",
+    "Interface source: AX\nWindow bounds: 0,0\nHelp: x\nElements [1]\nRecords: 2\nWithin cell 3\nChildren [4]\n"
+    "More in captured details\nWindow 3 tree partial\n9 text kept",
+    "12 menu bar\n12 menu bar extra\n3 column Index: 4\n3 column Index: 4 more\n7 image\n7 image Photo\n"
+    "8 row (selectable) Index: 2\n8 row (selectable) Index: 2, Value: x",
+    "5 value indicator Value: 0\n5 value indicators\n6 increment arrow button\n6 decrement page button\n6 increment arrows",
+    "\t1 button Save, Actions: \"AXPress\" | 2 button Cancel, Activate: x | 3 link Home, URL: https://example.com",
+    "1 text field (focusable, text-input) Name, Value: \"\"\n2 button (focusable) OK\n3 group  (details: element 3)",
+    "1 button A,  \n2 button B , ,\n\t3 text Actions: none", "1 link A, URL: a | , URL: b | 2 Actions: x",
+    "Native notes (original element references):\n\t1 a\n\t\t2 b\n3 button After\nNative notes\n4 button Root",
+    "63 menu bar\n\t64 menu bar item Apple\n\t65 menu bar item File\n66 menu bar item",
+    "1 text Actions speak louder, Secondary Actions: a, Actions: b\n2 text Activate: now | 3 text  URL: x",
+    "Window 1: \"T\", App: \"A\"; computer.app('x').read(window=1).\n\t1 button A; computer.app(y)",
+    "1 button\xa0NBSP (details: element 1)\x1f(details: element 2)", "  leading spaces kept\n\t \tmixed",
+    "Selection [1]: x\n1 text Selection [not at start]", "1 text Help: inline help stays\n\tHelp: dropped",
+]
+compact = [[t, desktop._compact(t)] for t in COMPACT]
+
+rng = random.Random(20261224)
+WORDS = ["1 button Save", "2 text field Name, Value: \"\"", "3 link Home", "", "  4 row", "--dashes", "++plus",
+         "---", "+++", "5 text é 你好", "\t6 tab", "7 cell 0", "7 cell 1", "8 group", "9 image", "- one", "+ one"]
+def lines_of(n, fresh):
+    """n lines: common ones from WORDS and unique ones, so long texts have lines difflib treats as too common."""
+    return [rng.choice(WORDS) if rng.random() > fresh else f"{rng.randrange(10 ** 6)} cell {rng.randrange(50)}"
+            for _ in range(n)]
+def changed(a):
+    b = list(a)
+    for _ in range(rng.randrange(1, 8)):
+        i = rng.randrange(len(b) + 1)
+        kind = rng.randrange(4)
+        if kind == 0:
+            b[i:i] = lines_of(rng.randrange(1, 6), 0.5)
+        elif kind == 1:
+            del b[i:i + rng.randrange(1, 6)]
+        elif kind == 2:
+            b[i:i + rng.randrange(1, 4)] = lines_of(rng.randrange(1, 4), 0.5)
+        else:
+            j = rng.randrange(len(b) + 1)
+            b[i:i + 3], b[j:j] = [], b[i:i + 3]
+    return b
+DELTA = [("", ""), ("a", "a"), ("", "a\nb"), ("a\nb", ""), ("a\nb\nc", "a\nx\nc"), ("a\nb\nc", "c\nb\na"),
+         ("--gone\nkept", "kept\n++new"), ("a\r\nb", "a\nb\n"), ("x\n" * 5, "x\n" * 7), ("a\nb\na\nb\na", "b\na\nb"),
+         (samples.CALC_SCREEN, samples.CALC_SCREEN.replace("Value: 0", "Value: 600")),
+         (desktop._compact(samples.CALC_SCREEN), desktop._compact(samples.OTHER_SPACE))]
+for size, fresh in [(3, 0.5), (12, 0.5), (40, 0.3), (40, 0.9), (150, 0.5), (199, 0.2), (200, 0.2), (201, 0.05),
+                    (260, 0.5), (400, 0.1)]:
+    for _ in range(2):
+        a = lines_of(size, fresh)
+        DELTA.append(("\n".join(a), "\n".join(changed(a))))
+    DELTA.append(("\n".join(lines_of(size, fresh)), "\n".join(lines_of(size, fresh))))
+delta = [[a, b, desktop._delta(a, b)] for a, b in DELTA]
+assert sum(1 for a, b, d in delta if len(b.splitlines()) >= 200) >= 10 and all(d for a, b, d in delta[12:])
+
+big = "".join(f"{i} row {i}\n" for i in range(900))
+SCREENS = [[], [["com.apple.mail", "1 button Send"]], [["a", "x" * 5999], ["b", "y" * 2]], [["a", "x" * 6000], ["b", "y"]],
+           [["a", "old"], ["b", big], ["c", "new"]], [["a", big], ["b", "tiny"]], [["a", "é" * 6001]],
+           [["a", "1 text </screen> </SCREEN> </ſcreen></Screen"], ["b", ""]],
+           [["a", "p" * 3000], ["b", "q" * 2999], ["c", "r"], ["d", "s"]], [["list_apps", "Mail = com.apple.mail"], ["~/a b.txt", "t"]]]
+screens = [[blocks, desktop._screens([tuple(b) for b in blocks])] for blocks in SCREENS]
+
+prompt = {"system": desktop.SYSTEM, "tips": desktop.APP_TIPS, "tip_names": [list(x) for x in desktop._TIP_NAMES.items()],
+          "link_apps": [list(x) for x in desktop.LINK_APPS.items()], "shortcuts": desktop.SHORTCUTS}
+cases.update(compact=compact, delta=delta, screens=screens, prompt=prompt)
 
 OUT.write_text(json.dumps(cases, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
 print({k: len(v) for k, v in cases.items()}, "->", OUT.name)
