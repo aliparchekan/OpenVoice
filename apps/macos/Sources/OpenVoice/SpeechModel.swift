@@ -79,9 +79,10 @@ enum SpeechRuntime: String, CaseIterable, Identifiable {
     }
 }
 
-/// Which host the app runs on its port (#318): the Python host, the default
-/// and the way back, or the Rust host a build carries beside it. The Rust
-/// host is experimental; nothing changes unless the user picks it.
+/// Which host the app runs on its port (#318): the Rust host, the default,
+/// or the Python host, which the user can pick and which takes over when
+/// the Rust host keeps stopping or the build has none. An unset or unknown
+/// choice is the default; a saved "python" stays Python.
 enum HostImplementation: String, CaseIterable, Identifiable {
     case python
     case rust
@@ -91,6 +92,6 @@ enum HostImplementation: String, CaseIterable, Identifiable {
     static let defaultsKey = "hostImplementation"
 
     nonisolated static var chosen: HostImplementation {
-        HostImplementation(rawValue: UserDefaults.standard.string(forKey: defaultsKey) ?? "") ?? .python
+        HostImplementation(rawValue: UserDefaults.standard.string(forKey: defaultsKey) ?? "") ?? .rust
     }
 }

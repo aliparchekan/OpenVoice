@@ -12,7 +12,7 @@ struct CloudModelsTests {
         let session = stub(.http(200, #"{"data":[{"id":"second/v2"},{"id":""},{"id":"second/v2"},{"id":"  "},{"id":" First "}]}"#))
         defer { session.invalidateAndCancel() }
         let ids = try await CloudModels.discover(url: "https://api.example.com/prefix/v1/", key: "draft-key", session: session)
-        #expect(ids == ["second/v2", " First "])
+        #expect(ids.ids == ["second/v2", " First "])
         let requests = Stub.state.withLock { $0.requests }
         let request = try #require(requests.first)
         #expect(requests.count == 1)
@@ -27,7 +27,7 @@ struct CloudModelsTests {
         let session = stub(.http(200, #"{"data":[{"id":"local"}]}"#))
         defer { session.invalidateAndCancel() }
         let ids = try await CloudModels.discover(url: "http://127.0.0.1:11434", key: "", session: session)
-        #expect(ids == ["local"])
+        #expect(ids.ids == ["local"])
         let request = try #require(Stub.state.withLock { $0.requests.first })
         #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
     }
@@ -37,7 +37,85 @@ struct CloudModelsTests {
         let session = stub(.http(200, body))
         defer { session.invalidateAndCancel() }
         let ids = try await CloudModels.discover(url: "https://api.example.com", key: "", session: session)
-        #expect(ids.map { Array($0.utf8) } == [Array("caf\u{00E9}".utf8), Array("cafe\u{0301}".utf8)])
+        #expect(ids.ids.map { Data($0.utf8) } == [Data("caf\u{00E9}".utf8), Data("cafe\u{0301}".utf8)])
+    }
+
+    @Test func speechMergesBothCatalogsInOrderByExactBytes() async throws {
+        let session = stub(.http(200, #"{"data":[{"id":"shared"},{"id":" caf\u00e9 "}]}"#),
+                           speech: .http(200, #"{"data":[{"id":"shared"},{"id":"voice-only"},{"id":" cafe\u0301 "}]}"#))
+        defer { session.invalidateAndCancel() }
+        let ids = try await CloudModels.discover(url: "http://127.0.0.1:8100", key: "", stage: .asr, session: session)
+        #expect(ids.ids.map { Data($0.utf8) } == ["shared", " caf\u{00e9} ", "voice-only", " cafe\u{0301} "].map { Data($0.utf8) })
+        #expect(ids.warning == nil)
+        let requests = Stub.state.withLock { $0.requests }
+        #expect(requests.map { $0.url?.path } == ["/v1/models", "/v1/audio/transcriptions/models"])
+        #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == nil })
+    }
+
+    @Test(arguments: [200, 404, 405, 501])
+    func speechKeepsEitherCatalogWhenTheOtherIsEmptyOrUnsupported(_ status: Int) async throws {
+        let session = stub(.http(status, #"{"data":[]}"#),
+                           speech: .http(200, #"{"data":[{"id":" voice "}]}"#))
+        defer { session.invalidateAndCancel() }
+        let ids = try await CloudModels.discover(url: "https://api.example.com/api/v1", key: "draft", stage: .asr, session: session)
+        #expect(ids.ids == [" voice "])
+        #expect(ids.warning == nil)
+        let requests = Stub.state.withLock { $0.requests }
+        #expect(requests.map { $0.url?.path } == ["/api/v1/models", "/api/v1/audio/transcriptions/models"])
+        #expect(requests.allSatisfy {
+            $0.httpMethod == "GET" && $0.httpBody == nil && $0.httpBodyStream == nil
+                && $0.value(forHTTPHeaderField: "Authorization") == "Bearer draft"
+        })
+        let reverse = stub(.http(200, #"{"data":[{"id":"generic"}]}"#), speech: .http(status, #"{"data":[]}"#))
+        defer { reverse.invalidateAndCancel() }
+        let generic = try await CloudModels.discover(url: "https://api.example.com", key: "", stage: .asr, session: reverse)
+        #expect(generic.ids == ["generic"])
+        #expect(generic.warning == nil)
+    }
+
+    @Test func speechKeepsResultsAndReportsPartialFailures() async throws {
+        let valid = Reply.http(200, #"{"data":[{"id":"available"}]}"#)
+        for (reply, failure) in [(Reply.http(401, ""), CloudModels.Failure.authentication),
+                                 (.error(.timedOut), .network), (.http(500, ""), .server(500))] {
+            for (general, speech) in [(reply, valid), (valid, reply)] {
+                let session = stub(general, speech: speech)
+                defer { session.invalidateAndCancel() }
+                let catalog = try await CloudModels.discover(url: "https://api.example.com", key: "", stage: .asr, session: session)
+                #expect(catalog.ids == ["available"])
+                #expect(catalog.warning == failure)
+            }
+        }
+    }
+
+    @Test func speechPreservesFailureCategoriesAcrossCatalogs() async {
+        await checkCatalogFailure(.asr, .http(200, #"{"data":[]}"#), .http(404, ""), .emptyList, count: 2)
+        await checkCatalogFailure(.asr, .http(404, ""), .http(404, ""), .unsupported, count: 2)
+        await checkCatalogFailure(.asr, .http(404, ""), .http(401, ""), .authentication, count: 2)
+        await checkCatalogFailure(.asr, .error(.timedOut), .http(401, ""), .authentication, count: 2)
+        await checkCatalogFailure(.asr, .error(.timedOut), .http(404, ""), .network, count: 2)
+        await checkCatalogFailure(.asr, .http(500, ""), .http(404, ""), .server(500), count: 2)
+        await checkCatalogFailure(.asr, .error(.cancelled), .http(404, ""), .cancelled, count: 1)
+    }
+
+    @Test(arguments: [Stage.llm, .mt])
+    func textStagesNeverTryTheSpeechCatalog(_ stage: Stage) async throws {
+        await checkCatalogFailure(stage, .http(404, ""), .http(200, #"{"data":[{"id":"speech"}]}"#), .unsupported, count: 1)
+        let session = stub(.http(200, #"{"data":[{"id":"text"}]}"#), speech: .http(401, ""))
+        defer { session.invalidateAndCancel() }
+        let catalog = try await CloudModels.discover(url: "https://api.example.com", key: "", stage: stage, session: session)
+        #expect(catalog.ids == ["text"])
+        #expect(catalog.warning == nil)
+        #expect(Stub.state.withLock { $0.requests.map { $0.url?.path } } == ["/v1/models"])
+    }
+
+    private func checkCatalogFailure(_ stage: Stage, _ generic: Reply, _ speech: Reply,
+                                     _ failure: CloudModels.Failure, count: Int) async {
+        let session = stub(generic, speech: speech)
+        defer { session.invalidateAndCancel() }
+        await #expect(throws: failure) {
+            try await CloudModels.discover(url: "https://api.example.com", key: "", stage: stage, session: session)
+        }
+        #expect(Stub.state.withLock { $0.requests.count } == count)
     }
 
     @Test(arguments: [
@@ -79,7 +157,7 @@ struct CloudModelsTests {
         let session = stub(.http(200, body))
         defer { session.invalidateAndCancel() }
         let ids = try await CloudModels.discover(url: "https://api.example.com", key: "", session: session)
-        #expect(ids == ["boundary"])
+        #expect(ids.ids == ["boundary"])
     }
 
     @Test(.timeLimit(.minutes(1))) func oversizedStreamCancelsTheTransportBeforeEOF() async {
@@ -108,16 +186,19 @@ struct CloudModelsTests {
         #expect(!requests.contains { $0.hasPrefix("GET /redirect-target ") })
     }
 
-    @Test(.timeLimit(.minutes(1))) func cancelsAnInFlightRequest() async {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func cancelsEitherInFlightCatalogWithoutReturningPartialResults(_ second: Bool) async {
         let (started, startedSignal) = AsyncStream<Void>.makeStream()
-        let session = stub(.pending(startedSignal))
+        let valid = Reply.http(200, #"{"data":[{"id":"available"}]}"#)
+        let session = stub(second ? valid : .pending(startedSignal), speech: second ? .pending(startedSignal) : valid)
         defer { session.invalidateAndCancel() }
         let task = Task {
-            try await CloudModels.discover(url: "https://api.example.com", key: "", session: session)
+            try await CloudModels.discover(url: "https://api.example.com", key: "", stage: .asr, session: session)
         }
         for await _ in started { break }
         task.cancel()
         await #expect(throws: CloudModels.Failure.cancelled) { try await task.value }
+        #expect(Stub.state.withLock { $0.requests.count } == (second ? 2 : 1))
     }
 
     @Test(.timeLimit(.minutes(1))) func cancellingAfterHeadersStopsTheBody() async {
@@ -143,9 +224,10 @@ struct CloudModelsTests {
         }
     }
 
-    private func stub(_ reply: Reply, stopped: AsyncStream<Void>.Continuation? = nil) -> URLSession {
+    private func stub(_ reply: Reply, stopped: AsyncStream<Void>.Continuation? = nil,
+                      speech: Reply? = nil) -> URLSession {
         Stub.state.withLock {
-            $0 = (reply, [], stopped)
+            $0 = (reply, [], stopped, speech)
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [Stub.self]
@@ -158,8 +240,8 @@ struct CloudModelsTests {
     }
 
     private final class Stub: URLProtocol, @unchecked Sendable {
-        static let state = Mutex<(reply: Reply, requests: [URLRequest], stopped: AsyncStream<Void>.Continuation?)>(
-            (.error(.unknown), [], nil))
+        static let state = Mutex<(reply: Reply, requests: [URLRequest], stopped: AsyncStream<Void>.Continuation?, speech: Reply?)>(
+            (.error(.unknown), [], nil, nil))
         private let stopSignal = Mutex<AsyncStream<Void>.Continuation?>(nil)
 
         override class func canInit(with request: URLRequest) -> Bool { true }
@@ -168,6 +250,9 @@ struct CloudModelsTests {
         override func startLoading() {
             let (reply, stopped) = Self.state.withLock {
                 $0.requests.append(request)
+                if request.url?.path.hasSuffix("/v1/audio/transcriptions/models") == true, let speech = $0.speech {
+                    return (speech, $0.stopped)
+                }
                 return ($0.reply, $0.stopped)
             }
             stopSignal.withLock { $0 = stopped }

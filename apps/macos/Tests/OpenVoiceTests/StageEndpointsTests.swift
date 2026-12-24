@@ -3,6 +3,14 @@ import Testing
 @testable import OpenVoice
 
 struct StageEndpointsTests {
+    @Test @MainActor func serverSummaryOmitsCredentialsFromLegacyURLs() {
+        let legacy = "https://fixture:fixture-only@api.example.com/api?token=fixture-only#draft"
+        let models = ModelsView()
+        #expect(models.serverLabel(legacy, "model") == "api.example.com · model")
+        #expect(!models.serverLabel("broken fixture-only", "model").contains("fixture-only"))
+        #expect(models.serverLabel("https://api.example.com/api/v1/", "model") == "https://api.example.com/api · model")
+    }
+
     @Test(arguments: [
         ("https://api.example.com", "https://api.example.com"),
         ("https://api.example.com/", "https://api.example.com"),
@@ -36,6 +44,14 @@ struct StageEndpointsTests {
         let url = "http://192.168.1.20:8000/v1"
         #expect(StageEndpoints.baseURL(url, hasKey: true) == nil)
         #expect(StageEndpoints.baseURL(url)?.absoluteString == "http://192.168.1.20:8000")
+    }
+
+    @Test func savedKeysUseTheDiscoveryFormat() {
+        #expect(StageEndpoints.validKey(""))
+        #expect(StageEndpoints.validKey("fixture-key_+/="))
+        #expect(!StageEndpoints.validKey("fixture key"))
+        #expect(!StageEndpoints.validKey("fixture\nkey"))
+        #expect(!StageEndpoints.validKey("fixture-密钥"))
     }
 
     @Test func equivalentEditsKeepTheDraftKeyAndConsent() {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Puts the Rust host (host/macos-rust, #318) into an app bundle, beside the
-# Python host, which stays the default and the way back:
+# Puts the Rust host (host/macos-rust, #318), the default, into an app
+# bundle, beside the Python host, which stays the way back:
 #   ./scripts/bundle-rust-host.sh <OpenVoice.app>
 # Contents/Resources/rust-host/openvoice-host is a release build for Apple
 # silicon. sign-app.sh signs it with the rest of Resources.

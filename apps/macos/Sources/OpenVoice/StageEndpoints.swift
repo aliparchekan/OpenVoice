@@ -122,16 +122,26 @@ final class StageEndpoints: ObservableObject {
         return parts.url
     }
 
+    nonisolated static func modelForSave(_ model: String, exactID: Data?) -> String {
+        let trimmed = model.trimmingCharacters(in: .whitespaces)
+        return !trimmed.isEmpty && exactID == Data(model.utf8) ? model : trimmed
+    }
+
+    nonisolated static func validKey(_ key: String) -> Bool {
+        key.utf8.allSatisfy { (33...126).contains($0) }
+    }
+
     /// Saves `stage`'s server; the host restarts with it. A server off this
     /// Mac needs `consent`. An empty key removes the stored one.
-    func set(_ stage: Stage, url: String, model: String, key: String, consent: Bool) -> String? {
-        let model = model.trimmingCharacters(in: .whitespaces)
+    func set(_ stage: Stage, url: String, model: String, key: String, consent: Bool, exactModelID: Data? = nil) -> String? {
+        let model = Self.modelForSave(model, exactID: exactModelID)
         guard let base = Self.baseURL(url, hasKey: !key.isEmpty),
               let server = Self.check(url: base.absoluteString, hasKey: !key.isEmpty) else {
             return tr("Enter a valid HTTP or HTTPS base URL. A server off this Mac requires HTTPS when using an API key.",
                       "请输入有效的 HTTP 或 HTTPS 基础 URL。远程服务器使用 API 密钥时必须使用 HTTPS。")
         }
         guard !model.isEmpty else { return tr("Enter the model's name, as the server lists it.", "请输入服务器上的模型名称。") }
+        guard Self.validKey(key) else { return tr("Check the API key format.", "请检查 API 密钥的格式。") }
         guard server.local || consent else {
             return tr("Tick the box to agree to send this to \(server.host).", "请勾选同意发送到 \(server.host)。")
         }
@@ -164,9 +174,12 @@ final class StageEndpoints: ObservableObject {
 
     /// Sends translation where the text model went, with its model and key;
     /// the user agreed in the Remove dialog, which says what it sends.
-    func moveTranslationToTheTextModel() {
-        guard let llm = endpoints[.llm] else { return }
-        _ = set(.mt, url: llm.url, model: llm.model, key: Keychain.get(for: .llm) ?? "", consent: true)
+    func moveTranslationToTheTextModel() -> String? {
+        guard let llm = endpoints[.llm] else {
+            return tr("The text model server is no longer configured.", "文本模型服务器已取消配置。")
+        }
+        let key = Keychain.get(for: .llm) ?? ""
+        return set(.mt, url: llm.url, model: llm.model, key: key, consent: true, exactModelID: Data(llm.model.utf8))
     }
 
     nonisolated static func environment(_ endpoints: [Stage: StageEndpoint], keys: (Stage) -> String?,

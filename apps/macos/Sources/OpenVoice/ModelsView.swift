@@ -15,7 +15,8 @@ struct ModelsView: View {
     /// Each downloaded model's size, measured off the main thread.
     @State private var sizes: [URL: Int64] = [:]
     @State private var freed: String?
-    @State private var editing: Stage?
+    @State private var removalError: String?
+    @State private var cloudEditors: Set<Stage> = []
     /// Models Ollama or LM Studio serve on this Mac, checked while the tab is open.
     @State private var localModels: [LocalServers.Model] = []
 
@@ -23,8 +24,7 @@ struct ModelsView: View {
     private enum Choice: Hashable {
         case speech(SpeechModel, fast: Bool)
         case builtIn
-        case server(url: String, model: String)
-        /// Opens the sheet to name a server.
+        case server(url: String, model: Data)
         case another
     }
 
@@ -98,7 +98,9 @@ struct ModelsView: View {
                          : tr("Downloaded once from Hugging Face, then everything runs on this Mac.", "从 Hugging Face 下载一次，之后全部在本机运行。"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    if let freed {
+                    if let removalError {
+                        Text(removalError).font(.caption).foregroundStyle(.red)
+                    } else if let freed {
                         Text(freed).font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -113,7 +115,11 @@ struct ModelsView: View {
                                     presenting: removing) { model in
                     if let server = translationServer(removing: model) {
                         Button(tr("Remove, and Translate on \(server)", "删除，并在 \(server) 上翻译"), role: .destructive) {
-                            endpoints.moveTranslationToTheTextModel()
+                            if let error = endpoints.moveTranslationToTheTextModel() {
+                                removalError = tr("The local model was kept because Translation couldn't be moved. \(error)",
+                                                  "无法迁移翻译配置，已保留本地模型。\(error)")
+                                return
+                            }
                             remove(model)
                         }
                     }
@@ -170,7 +176,6 @@ struct ModelsView: View {
                 try? await Task.sleep(for: .seconds(5))
             }
         }
-        .sheet(item: $editing) { EndpointSheet(stage: $0) }
     }
 
     /// A stage's dropdown: `options` first, then the server it is sent to (if
@@ -179,31 +184,43 @@ struct ModelsView: View {
     @ViewBuilder private func stageRow<Options: View>(_ stage: Stage, service: HostSupervisor.Service?,
                                                       @ViewBuilder options: () -> Options) -> some View {
         let saved = endpoints.endpoints[stage]
+        let speechLocked = stage == .asr && (supervisor.sessionRunning || supervisor.states[.asr] == .downloading)
         HStack {
             Picker(stage.label, selection: choice(stage)) {
                 options()
-                if let saved, !localModels.contains(.init(url: saved.url, id: saved.model)) {
-                    Text(serverLabel(saved.url, saved.model)).tag(Choice.server(url: saved.url, model: saved.model))
+                if let saved {
+                    let id = Data(saved.model.utf8)
+                    if stage == .asr || !localModels.contains(where: { $0.url == saved.url && Data($0.id.utf8) == id }) {
+                        Text(serverLabel(saved.url, saved.model)).tag(Choice.server(url: saved.url, model: id))
+                    }
                 }
                 Divider()
                 Text(tr("Another server…", "其他服务器…")).tag(Choice.another)
             }
             .pickerStyle(.menu)
-            .disabled(stage == .asr && (supervisor.sessionRunning || supervisor.states[.asr] == .downloading))
+            .disabled(speechLocked)
             if let service, saved == nil { state(of: service) }
+            if saved != nil, !cloudEditors.contains(stage) {
+                Button(tr("Edit", "编辑")) { _ = cloudEditors.insert(stage) }
+                    .disabled(speechLocked)
+            }
         }
         if let service, saved == nil { progress(of: service) }
+        if cloudEditors.contains(stage) {
+            StageEndpointEditor(stage: stage, saveDisabled: speechLocked) { _ = cloudEditors.remove(stage) }
+        }
     }
 
     /// The models Ollama or LM Studio serve on this Mac, as choices.
     @ViewBuilder private func localOptions(_ stage: Stage) -> some View {
         ForEach(localModels, id: \.self) { model in
-            Text(serverLabel(model.url, model.id)).tag(Choice.server(url: model.url, model: model.id))
+            Text(serverLabel(model.url, model.id)).tag(Choice.server(url: model.url, model: Data(model.id.utf8)))
         }
     }
 
-    private func serverLabel(_ url: String, _ model: String) -> String {
-        (LocalServers.name(of: url) ?? URLComponents(string: url)?.host ?? url) + " · " + model
+    func serverLabel(_ url: String, _ model: String) -> String {
+        let address = StageEndpoints.baseURL(url)?.absoluteString ?? StageEndpoints.check(url: url, hasKey: false)?.host
+        return (LocalServers.name(of: url) ?? address ?? tr("Saved server", "已保存的服务器")) + " · " + model
     }
 
     private func choice(_ stage: Stage) -> Binding<Choice> {
@@ -211,25 +228,27 @@ struct ModelsView: View {
     }
 
     private func current(_ stage: Stage) -> Choice {
-        if let saved = endpoints.endpoints[stage] { return .server(url: saved.url, model: saved.model) }
+        if let saved = endpoints.endpoints[stage] { return .server(url: saved.url, model: Data(saved.model.utf8)) }
         if stage == .asr { return .speech(settings.speechModel, fast: settings.speechModel == .qwen && settings.speechSpeed == .fast) }
         return .builtIn
     }
 
     private func choose(_ choice: Choice, for stage: Stage) {
         guard choice != current(stage) else { return }
+        if choice != .another { cloudEditors.remove(stage) }
         switch choice {
         case .another:
-            editing = stage
+            cloudEditors.insert(stage)
         case .builtIn:
             endpoints.clear(stage)
         case .speech(let model, let fast):
             if endpoints.endpoints[.asr] != nil { endpoints.clear(.asr) }
             settings.speechSpeed = fast ? .fast : .accurate
             settings.speechModel = model
-        case .server(let url, let model):
-            // Only servers on this Mac are offered here; one elsewhere goes through the sheet's consent.
-            _ = endpoints.set(stage, url: url, model: model, key: "", consent: false)
+        case .server(let url, let id):
+            // Only servers on this Mac are offered here; one elsewhere goes through the editor's consent.
+            _ = endpoints.set(stage, url: url, model: String(decoding: id, as: UTF8.self),
+                              key: "", consent: false, exactModelID: id)
         }
     }
 
@@ -268,6 +287,7 @@ struct ModelsView: View {
     }
 
     private func remove(_ model: HostSupervisor.DownloadedModel) {
+        removalError = nil
         Task {
             let bytes = await supervisor.remove(model)
             sizes[model.folder] = nil
@@ -382,40 +402,73 @@ struct ModelsView: View {
 
 /// Where one stage runs: this Mac, or a server the user names, with its
 /// model, an API key if it needs one, and the user's consent to send there.
-private struct EndpointSheet: View {
+private struct StageEndpointEditor: View {
     let stage: Stage
-    @Environment(\.dismiss) private var dismiss
-    @State private var elsewhere: Bool
+    let saveDisabled: Bool
+    let close: () -> Void
+    private enum ConnectionField: Hashable { case url, key }
+    @ObservedObject private var settings = AppSettings.shared
+    @FocusState private var focus: ConnectionField?
+    @State private var discovery = ModelDiscoveryState()
+    // nil closes the catalog; an empty query browses the full list.
+    @State private var query: String?
+    @State private var exactModelID: Data?
     @State private var draft: EndpointDraft
     @State private var error: String?
 
-    init(stage: Stage) {
+    init(stage: Stage, saveDisabled: Bool, close: @escaping () -> Void) {
         self.stage = stage
+        self.saveDisabled = saveDisabled
+        self.close = close
         let saved = StageEndpoints.shared.endpoints[stage]
-        _elsewhere = State(initialValue: saved != nil)
         _draft = State(initialValue: EndpointDraft(saved: saved, key: saved != nil ? Keychain.get(for: stage) ?? "" : ""))
+        _exactModelID = State(initialValue: saved.map { Data($0.model.utf8) })
     }
 
     var body: some View {
+        let url = draft.url, key = draft.key
+        let base = StageEndpoints.baseURL(url, hasKey: !key.isEmpty)
+        let request = discovery.request(connectionReady: base != nil && focus == nil)
         VStack(alignment: .leading, spacing: 12) {
-            Text(stage.label).font(.headline)
-            Picker(tr("Runs on", "运行于"), selection: $elsewhere) {
-                Text(tr("This Mac", "本机")).tag(false)
-                Text(tr("Another server", "其他服务器")).tag(true)
-            }
-            .pickerStyle(.radioGroup)
-            if elsewhere {
-                Form {
-                    TextField(tr("API Base URL", "API 基础 URL"), text: $draft.url, prompt: Text("https://api.example.com"))
-                    TextField(tr("Model", "模型"), text: $draft.model)
-                    SecureField(tr("API key (if it needs one)", "API 密钥（如需要）"), text: $draft.key)
-                }
+            VStack(alignment: .leading, spacing: 12) {
+                TextField(tr("API base URL", "API 基础 URL"), text: connectionField(\.url), prompt: Text("https://api.example.com"))
+                    .focused($focus, equals: .url)
+                SecureField(tr("API key (optional, HTTPS for remote servers)", "API 密钥（可选，远程服务器需用 HTTPS）"), text: connectionField(\.key))
+                    .focused($focus, equals: .key)
                 let path = stage == .asr ? "/v1/audio/transcriptions" : "/v1/chat/completions"
                 Text(tr("Use an OpenAI-compatible base URL. A trailing /v1 is optional. The host sends POST requests to \(path) under this base.",
                         "请输入兼容 OpenAI 的基础 URL，末尾可带 /v1。Host 会向此基础 URL 下的 \(path) 发送 POST 请求。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if let base = StageEndpoints.baseURL(draft.url, hasKey: !draft.key.isEmpty),
+                if let base {
+                    let catalog = "GET \(base.absoluteString)\(CloudModels.modelsPath)"
+                    let speech = "\nGET \(base.absoluteString)\(CloudModels.speechModelsPath)"
+                    Text(catalog + (stage == .asr ? speech : "") + "\nPOST \(base.absoluteString)\(path)")
+                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                let modelInput = Binding(get: { query ?? draft.model }, set: { query = $0 })
+                TextField(tr("Model ID", "模型 ID"), text: modelInput)
+                Button(query == nil ? tr("Browse models", "浏览模型") : tr("Hide list", "收起列表")) {
+                    query = query == nil ? "" : nil
+                }
+                Button(tr("Refresh", "刷新")) {
+                    discovery = ModelDiscoveryState()
+                    focus = nil
+                }
+                .disabled(base == nil)
+                modelList(loading: request != nil)
+                if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button(tr("Use \(query)", "使用 \(query)")) { select(query, exactID: nil) }
+                }
+                if stage == .asr {
+                    Text(tr("Speech recognition merges the general and audio transcription model lists.",
+                            "语音识别会合并通用模型列表和音频转写模型列表。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Text(tr("Listing uses the draft server and key. It does not verify support for POST \(path).",
+                        "模型列表使用草稿中的服务器和密钥获取，无法验证模型是否支持 POST \(path)。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                if let base,
                    let server = StageEndpoints.check(url: base.absoluteString, hasKey: !draft.key.isEmpty), !server.local {
                     Toggle(isOn: $draft.consent) {
                         Text(tr("Send \(stage.sends) to \(server.host). It leaves this Mac, and that server's own terms apply.",
@@ -435,18 +488,112 @@ private struct EndpointSheet: View {
                 Button(tr("Cancel", "取消"), role: .cancel) { dismiss() }
                 Button(tr("Save", "保存")) {
                     let endpoints = StageEndpoints.shared
-                    if !elsewhere {
-                        if endpoints.endpoints[stage] != nil { endpoints.clear(stage) }
-                        dismiss()
-                        return
-                    }
-                    error = endpoints.set(stage, url: draft.url, model: draft.model, key: draft.key, consent: draft.consent)
+                    error = endpoints.set(stage, url: draft.url, model: draft.model, key: draft.key, consent: draft.consent,
+                                          exactModelID: exactModelID)
                     if error == nil { dismiss() }
                 }
-                .keyboardShortcut(.defaultAction)
+                .disabled(ModelDiscoveryState.saveDisabled(stageLocked: saveDisabled, query: query))
             }
         }
-        .padding(20)
-        .frame(width: 460)
+        .onChange(of: draft.consent) { error = nil }
+        .onChange(of: Data(draft.model.utf8)) { error = nil }
+        .task(id: request) {
+            guard let request, request == discovery.id, focus == nil, !Task.isCancelled else { return }
+            do throws(CloudModels.Failure) {
+                let catalog = try await CloudModels.discover(url: url, key: key, stage: stage)
+                discovery.finish(.success(catalog), for: request)
+            } catch {
+                discovery.finish(.failure(error), for: request)
+            }
+        }
+    }
+
+    private func connectionField(_ field: WritableKeyPath<EndpointDraft, String>) -> Binding<String> {
+        Binding(get: { draft[keyPath: field] }, set: { value in
+            guard value != draft[keyPath: field] else { return }
+            draft[keyPath: field] = value
+            discovery = ModelDiscoveryState()
+            query = nil
+            error = nil
+        })
+    }
+
+    private func select(_ model: String, exactID: Data?) {
+        draft.model = model
+        exactModelID = exactID
+        query = nil
+    }
+
+    private func dismiss() {
+        discovery = ModelDiscoveryState()
+        close()
+    }
+
+    @ViewBuilder private func modelList(loading: Bool) -> some View {
+        if case .success(let catalog)? = discovery.result, let warning = catalog.warning {
+            Text(tr("Some model lists could not be loaded: \(message(for: warning))",
+                    "部分模型列表未能加载：\(message(for: warning))"))
+                .font(.caption).foregroundStyle(.orange)
+        }
+        switch discovery.result {
+        case .success(let catalog)? where query != nil:
+            let matches = ModelDiscoveryState.matching(catalog.ids, search: query ?? "")
+            if matches.isEmpty {
+                Text(tr("No matching models.", "没有匹配的模型。")).font(.caption)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading) {
+                        ForEach(matches, id: \.self) { id in
+                            let model = String(decoding: id, as: UTF8.self)
+                            Button(Data(draft.model.utf8) == id ? "✓ " + model : model) {
+                                select(model, exactID: id)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+                .frame(maxHeight: 120)
+            }
+        case .failure(let failure)?:
+            Text(message(for: failure)).font(.caption)
+        case .success?, nil:
+            if loading { ProgressView(tr("Loading models…", "正在加载模型…")).controlSize(.small) }
+        }
+    }
+
+    private func message(for failure: CloudModels.Failure) -> String {
+        switch failure {
+        case .invalidURL: tr("Enter a valid API base URL.", "请输入有效的 API 基础 URL。")
+        case .invalidKey: tr("Check the API key format.", "请检查 API 密钥的格式。")
+        case .authentication: tr("The server rejected the credentials.", "服务器拒绝了凭据。")
+        case .unsupported: tr("This server does not support model listing.", "此服务器不支持列出模型。")
+        case .network: tr("The server could not be reached or timed out.", "无法连接服务器，或请求超时。")
+        case .emptyList: tr("The server listed no models.", "服务器未列出任何模型。")
+        default: tr("Could not list models. Try Refresh or enter an ID.", "无法列出模型。请刷新或输入模型 ID。")
+        }
+    }
+}
+
+/// A request ID belongs to one connection edit or refresh, even if the same URL and key come back later.
+struct ModelDiscoveryState {
+    let id = UUID()
+    private(set) var result: Result<CloudModels.Catalog, CloudModels.Failure>?
+
+    func request(connectionReady: Bool) -> UUID? {
+        connectionReady && result == nil ? id : nil
+    }
+
+    static func saveDisabled(stageLocked: Bool, query: String?) -> Bool {
+        stageLocked || query != nil
+    }
+
+    mutating func finish(_ result: Result<CloudModels.Catalog, CloudModels.Failure>, for id: UUID) {
+        guard self.id == id, !Task.isCancelled else { return }
+        self.result = result
+    }
+
+    static func matching(_ ids: [String], search: String) -> [Data] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ids.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }.map { Data($0.utf8) }
     }
 }

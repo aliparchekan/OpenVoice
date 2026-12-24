@@ -204,8 +204,8 @@ struct SettingsView: View {
         }
         if HostSupervisor.canChooseHost {
             Picker(tr("Run the host with", "Host 运行方式"), selection: $settings.hostImplementation) {
+                Text(tr("Rust (default)", "Rust（默认）")).tag(HostImplementation.rust)
                 Text("Python").tag(HostImplementation.python)
-                Text(tr("Rust (experimental)", "Rust（实验性）")).tag(HostImplementation.rust)
             }
             if supervisor.rustHostFellBack {
                 HStack {

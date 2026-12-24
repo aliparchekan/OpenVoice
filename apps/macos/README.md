@@ -356,8 +356,9 @@ binaries takes under a minute. Downloaded once into
 Beside the Python host it carries the Rust host (`scripts/bundle-rust-host.sh`,
 needs [Rust](https://rustup.rs), #318): a release build of `host/macos-rust`
 for Apple silicon in `Contents/Resources/rust-host/openvoice-host`, about
-7 MB. The Python host stays the default, and the way back; the app starts
-the Rust host only when Settings asks for it.
+7 MB. The app runs the Rust host by default; the Python host stays the way
+back. Settings can pick Python, and the Python host takes over when the
+Rust host stops three times within a minute.
 
 For a development build with the host: `OPENVOICE_WITH_HOST=1
 ./scripts/build-app.sh`; with the runtime too: `OPENVOICE_WITH_RUNTIME=1`.

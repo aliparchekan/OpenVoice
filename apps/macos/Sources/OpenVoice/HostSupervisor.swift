@@ -444,7 +444,7 @@ final class HostSupervisor: ObservableObject {
         exits[service] = recent
         if service == .host { runningHost = nil }
         guard recent.count < 3 else {
-            // The Rust host is experimental: when it keeps stopping, the Python host takes over (#318).
+            // When the Rust host keeps stopping, the Python host takes over (#318).
             if service == .host, wantedHost == .rust, Self.bundledHost != nil {
                 rustHostFellBack = true
                 exits[service] = []
@@ -594,7 +594,7 @@ final class HostSupervisor: ObservableObject {
         restartPending = false
         guard processes[.host] != nil, let running = hostSettings else { return applyNotesModel() }
         // The host rereads the notes file by itself; the rest it reads only when it starts.
-        if running.environment != settings.environment || running.servers != settings.servers
+        if !Self.sameEnvironment(running.environment, settings.environment) || running.servers != settings.servers
             || (runningHost != nil && runningHost != wantedHost) {
             if sessionRunning {
                 restartPending = true
@@ -606,6 +606,11 @@ final class HostSupervisor: ObservableObject {
             hostSettings = settings
         }
         applyNotesModel()
+    }
+
+    /// Environment values reach the Host as bytes, including opaque model IDs.
+    nonisolated static func sameEnvironment(_ lhs: [String: String], _ rhs: [String: String]) -> Bool {
+        lhs.mapValues { Data($0.utf8) } == rhs.mapValues { Data($0.utf8) }
     }
 
     /// The Model tab changed where a stage runs: the host restarts with it,
