@@ -275,7 +275,6 @@ impl Worker {
     /// The Python host's `tts` route (host/router): with OPENVOICE_LABS=1, the server that
     /// OPENVOICE_TTS_URL names (unset, empty or "none": no voice), with
     /// OPENVOICE_TTS_MODEL and _KEY.
-    #[allow(dead_code)] // used by the talking session, which follows in the stack
     pub fn tts_route() -> io::Result<Option<Route>> {
         let labs = env::var_os("OPENVOICE_LABS").is_some_and(|v| v == "1");
         let named = env::var_os("OPENVOICE_TTS_URL").is_some_and(|v| !v.is_empty() && v != "none");
@@ -286,13 +285,11 @@ impl Worker {
         }
     }
 
-    #[allow(dead_code)] // used by the talking session, which follows in the stack
     pub fn add_tts(&mut self, route: Route) {
         self.tts = Some(route);
     }
 
     /// Answers can be spoken (talking with the Agent).
-    #[allow(dead_code)] // used by the talking session, which follows in the stack
     pub fn can_speak(&self) -> bool {
         self.tts.is_some() && self.has_chat()
     }
@@ -302,7 +299,6 @@ impl Worker {
     /// as it is made. `None`
     /// when the server can't be reached or refuses. Dropping the response
     /// stops the server. `language`: one the voice is told, by its name.
-    #[allow(dead_code)] // used by the talking session, which follows in the stack
     pub async fn speak(
         &self,
         text: &str,
@@ -639,7 +635,6 @@ impl Worker {
 
     /// Whether this host warms its models (`--app`, unless
     /// OPENVOICE_WARM_UP=0).
-    #[allow(dead_code)] // used by the talking session, which follows in the stack
     pub fn warms(&self) -> bool {
         self.warmed.is_some()
     }
@@ -648,7 +643,6 @@ impl Worker {
     /// memory back from the GPU after about 15 s, and the next answer then
     /// starts seconds late. The speech and text models, unless warmed in
     /// the last 4 s.
-    #[allow(dead_code)] // used by the talking session, which follows in the stack
     pub fn keep_warm(&self) {
         let gap = Duration::from_secs(4);
         self.warm_after(if self.has_fast() { "asr_fast" } else { "asr" }, 1, gap);
