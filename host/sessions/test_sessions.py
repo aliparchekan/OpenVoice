@@ -1020,6 +1020,36 @@ def test_mcp_action_waits_for_confirmation():
     assert ev[-1]["text"] == "Result: Opened." and ev[-1]["tool_calls"][0]["approved"] is True
 
 
+def test_confirm_takes_a_choice():
+    # The documented API is one for both hosts: "yes" approves an action, a choice it does not offer declines it.
+    for choice, ran in (("yes", True), ("always", False)):
+        mcp = FakeMCP()
+        with TestClient(create_app(mcp_backend("open_url"), mcp=mcp), base_url="http://127.0.0.1") as c:
+            with c.stream("POST", "/v1/respond?stream=1", json={"text": "open example.com"}) as r:
+                for line in r.iter_lines():
+                    if line.startswith("data: ") and "label" in (ev := json.loads(line[6:])):
+                        answer = {"id": ev["id"], "choice": choice}
+                        assert c.post("/v1/confirm", json=answer).json() == answer
+            assert c.post("/v1/confirm", json={"id": "gone", "choice": "yes"}).status_code == 404
+            for bad in ("maybe", True, None):
+                assert c.post("/v1/confirm", json={"id": "gone", "choice": bad, "approve": True}).status_code == 400
+        assert bool(mcp.ran) is ran
+
+
+def test_listen_takes_a_choice_and_a_task_stop():
+    mcp = FakeMCP()
+    app = create_app(mcp_backend("open_url", asr=("open example.com",)), vad_factory=FakeVAD, mcp=mcp)
+    with TestClient(app, base_url="http://127.0.0.1") as c, c.websocket_connect("ws://127.0.0.1/v1/listen") as ws:
+        listen_respond(ws)
+        ws.send_json({"type": "task_stop"})  # nothing to stop: the session goes on
+        speak(ws)
+        ws.send_json({"type": "confirm", "id": listen_events(ws, "confirm")[-1]["id"], "choice": "yes"})
+        assert listen_events(ws, "final")[-1]["result"]["text"] == "Result: Opened."
+        ws.send_json({"type": "stop"})
+        listen_events(ws, "done")
+    assert mcp.ran == [("open_url", {"url": "https://example.com"})]
+
+
 def listen_respond(ws):
     ws.send_json({**START, "options": {"mode": "respond"}, "vad": {"partials": False}})
     assert ws.receive_json()["type"] == "ready"

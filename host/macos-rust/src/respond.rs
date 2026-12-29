@@ -117,13 +117,72 @@ pub fn capabilities() -> Value {
 }
 
 // Confirmations: id -> the waiting action's answer, as Python's dict.
-static WAITING: LazyLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> =
-    LazyLock::new(Mutex::default);
+/// Answers to a computer-use task's question; each question offers some
+/// of them.
+pub const CHOICES: &[&str] = &["session", "always", "yes", "no"];
+
+/// A question waiting for its answer. A task's question offers `choices`;
+/// an MCP action's is yes or no.
+struct Wait {
+    answer: oneshot::Sender<&'static str>,
+    choices: Option<&'static [&'static str]>,
+}
+
+static WAITING: LazyLock<Mutex<HashMap<String, Wait>>> = LazyLock::new(Mutex::default);
 
 /// The answer to a `confirm` event; false when nothing waits for `id`.
+/// For a task's question, approve is its mildest yes: its first choice
+/// ("yes", or "session" for an app).
 pub fn resolve(id: &str, approve: bool) -> bool {
-    let sender = WAITING.lock().unwrap().remove(id);
-    sender.is_some_and(|s| s.send(approve).is_ok())
+    answer(id, |choices| match (approve, choices) {
+        (false, _) => "no",
+        (true, None) => "yes",
+        (true, Some(choices)) => choices.first().copied().unwrap_or("no"),
+    })
+}
+
+/// A choice as the answer: one the question does not offer is a no, an
+/// explicit "yes" to an app question included.
+pub fn choose(id: &str, said: &str) -> bool {
+    answer(id, |choices| match choices {
+        None if said == "yes" => "yes",
+        None => "no",
+        Some(choices) => choices
+            .iter()
+            .find(|c| **c == said)
+            .copied()
+            .unwrap_or("no"),
+    })
+}
+
+/// A `confirm` message on a socket: a `choice` goes before `approve`, and
+/// anything but a yes is no.
+pub fn take_answer(message: &Value) {
+    if let Some(id) = message["id"].as_str() {
+        match message.get("choice") {
+            Some(choice) => choose(id, choice.as_str().unwrap_or("no")),
+            None => resolve(id, message["approve"] == true),
+        };
+    }
+}
+
+fn answer(id: &str, pick: impl FnOnce(Option<&'static [&'static str]>) -> &'static str) -> bool {
+    let Some(wait) = WAITING.lock().unwrap().remove(id) else {
+        return false;
+    };
+    wait.answer.send(pick(wait.choices)).is_ok()
+}
+
+/// Answers every waiting task question no (a stopped task ends now). MCP
+/// confirmations are left alone.
+pub fn decline_task_questions() {
+    WAITING
+        .lock()
+        .unwrap()
+        .extract_if(|_, wait| wait.choices.is_some())
+        .for_each(|(_, wait)| {
+            let _ = wait.answer.send("no");
+        });
 }
 
 /// An action still waits for this answer.
@@ -178,6 +237,21 @@ pub fn noted(result: &mut Value, found: Option<&[Hit]>, ms: u128) {
 
 /// Sends a `confirm` event and waits for the answer or the timeout (= no).
 async fn ask(events: &Events, name: &str, label: String, args: &Value) -> bool {
+    question(events, name, label, args, CONFIRM_SECONDS, None).await == "yes"
+}
+
+/// Python's `ask`: a `confirm` event, then the answer by POST /v1/confirm
+/// or a listen session, or "no" at the timeout. An MCP action's question
+/// (`task: None`) is answered "yes" or "no"; a computer-use task's gives
+/// its kind and choices and is answered with one of the choices.
+pub async fn question(
+    events: &Events,
+    name: &str,
+    label: String,
+    args: &Value,
+    wait: u64,
+    task: Option<(&str, &'static [&'static str])>,
+) -> &'static str {
     /// Takes the confirmation off `WAITING` however the wait ends, even
     /// when the request is dropped while it waits: Python's `finally`.
     struct Waiting(String);
@@ -188,18 +262,28 @@ async fn ask(events: &Events, name: &str, label: String, args: &Value) -> bool {
     }
     let id = new_id();
     let (sender, answer) = oneshot::channel();
-    WAITING.lock().unwrap().insert(id.clone(), sender);
+    let choices = task.map(|(_, choices)| choices);
+    WAITING.lock().unwrap().insert(
+        id.clone(),
+        Wait {
+            answer: sender,
+            choices,
+        },
+    );
     let _waiting = Waiting(id.clone());
-    let sent = events.send((
-        "confirm",
-        json!({"id": id, "name": name, "label": label, "arguments": args,
-               "timeout_s": CONFIRM_SECONDS}),
-    ));
-    sent.is_ok()
-        && matches!(
-            tokio::time::timeout(Duration::from_secs(CONFIRM_SECONDS), answer).await,
-            Ok(Ok(true))
-        )
+    let mut event = json!({"id": id, "name": name, "label": label, "arguments": args,
+                           "timeout_s": wait});
+    if let Some((kind, choices)) = task {
+        event["kind"] = json!(kind);
+        event["choices"] = json!(choices);
+    }
+    if events.send(("confirm", event)).is_err() {
+        return "no";
+    }
+    match tokio::time::timeout(Duration::from_secs(wait), answer).await {
+        Ok(Ok(said)) => said,
+        _ => "no",
+    }
 }
 
 /// Python's `respond`: the answer to the request (or the rewrite of the
@@ -847,9 +931,82 @@ pub fn text_call(text: &str, tools: &HashMap<String, Value>) -> Option<(String, 
     Some((name.to_owned(), json!({ first: value[1].to_owned() })))
 }
 
+/// Held by the tests that answer task questions: `stop_task` answers every
+/// waiting one, so they run one at a time.
+#[cfg(test)]
+pub(crate) static TASK_QUESTIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Asks a question and answers it with `said` (a choice, or approve
+    /// as "yes"/"no" through `resolve`).
+    async fn answered(
+        task: Option<(&'static str, &'static [&'static str])>,
+        said: &str,
+    ) -> (Value, &'static str) {
+        let (events, mut sent) = mpsc::unbounded_channel();
+        let asked = tokio::spawn(async move {
+            question(
+                &events,
+                "do_on_mac",
+                "Let the agent use Mail?".into(),
+                &json!({}),
+                120,
+                task,
+            )
+            .await
+        });
+        let (kind, event) = sent.recv().await.unwrap();
+        assert_eq!(kind, "confirm");
+        let id = event["id"].as_str().unwrap();
+        assert!(waiting(id));
+        let found = match said {
+            "approve" => resolve(id, true),
+            "decline" => resolve(id, false),
+            "stop" => {
+                decline_task_questions();
+                !waiting(id)
+            }
+            choice => choose(id, choice),
+        };
+        assert!(found);
+        assert!(!choose(id, "yes"), "answered once");
+        (event, asked.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_task_question_is_answered_with_one_of_its_choices() {
+        const APP: &[&str] = &["session", "always", "no"];
+        const PLAN: &[&str] = &["yes", "no"];
+        let _alone = TASK_QUESTIONS.lock().await;
+        let (event, said) = answered(Some(("app", APP)), "always").await;
+        assert_eq!(said, "always");
+        assert_eq!(
+            (
+                &event["kind"],
+                &event["choices"],
+                &event["timeout_s"],
+                &event["name"]
+            ),
+            (&json!("app"), &json!(APP), &json!(120), &json!("do_on_mac"))
+        );
+        // approve true is the mildest yes; a choice not offered is a no.
+        assert_eq!(answered(Some(("app", APP)), "approve").await.1, "session");
+        assert_eq!(answered(Some(("plan", PLAN)), "approve").await.1, "yes");
+        assert_eq!(answered(Some(("plan", PLAN)), "always").await.1, "no");
+        // "yes" is not one of an app question's choices: only approve is its mildest yes.
+        assert_eq!(answered(Some(("app", APP)), "yes").await.1, "no");
+        assert_eq!(answered(Some(("app", APP)), "decline").await.1, "no");
+        assert_eq!(answered(Some(("app", APP)), "stop").await.1, "no");
+        // An MCP action's question has no kind or choices and is yes or no.
+        let (event, said) = answered(None, "approve").await;
+        assert_eq!(said, "yes");
+        assert!(event.get("kind").is_none() && event.get("choices").is_none());
+        assert_eq!(answered(None, "session").await.1, "no");
+        assert_eq!(answered(None, "yes").await.1, "yes");
+    }
 
     #[test]
     fn tidy_drops_intro_and_quotes() {
@@ -1096,7 +1253,13 @@ mod tests {
     fn confirmations_resolve_once() {
         assert!(!resolve("missing", true));
         let (tx, _rx) = oneshot::channel();
-        WAITING.lock().unwrap().insert("abc".into(), tx);
+        WAITING.lock().unwrap().insert(
+            "abc".into(),
+            Wait {
+                answer: tx,
+                choices: None,
+            },
+        );
         assert!(waiting("abc"));
         assert!(resolve("abc", true));
         assert!(!waiting("abc"));

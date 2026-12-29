@@ -1171,10 +1171,11 @@ pub(super) async fn converse(ws: &mut WebSocket, worker: &Worker, options: Optio
                 let ms = message["ms"].as_f64().unwrap_or(0.0);
                 s.played = s.sent.min(s.played.max(ms));
             }
-            Some("confirm") => {
-                if let Some(id) = message["id"].as_str() {
-                    respond::resolve(id, message["approve"] == true);
-                }
+            Some("confirm") => respond::take_answer(&message),
+            // The Stop button: another session's or request's task, as no
+            // task runs inside a talk.
+            Some("task_stop") => {
+                crate::desktop::stop_task();
             }
             Some("reset") => {
                 let mut s = talk.lock();
