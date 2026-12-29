@@ -218,6 +218,8 @@ pub(crate) struct Options {
     history: Vec<Turn>,
     selected_text: String,
     output_language: Option<&'static str>,
+    /// Respond only (Labs): whether the model may do tasks in the Mac's apps.
+    computer: crate::desktop::Computer,
 }
 
 fn start(value: Value, worker: Option<&Worker>) -> Result<Start> {
@@ -312,6 +314,7 @@ impl Options {
             output_language: self.output_language,
             speakers: false,
             spoken: None,
+            computer: self.computer.clone(),
         }
     }
 
@@ -445,9 +448,9 @@ pub(crate) fn options(given: Option<&Value>, worker: Option<&Worker>) -> Result<
             .ok_or(BAD)?,
     };
     let context = Context::parse(value.get("context")).ok_or(BAD)?;
-    // Computer use (Labs) is not offered by this host yet: the option is
-    // checked as the prototype checks it and then has no effect.
-    crate::desktop::Computer::parse(value.get("computer")).ok_or(BAD)?;
+    // Computer use (Labs): checked as the prototype checks it; it has an effect
+    // only in respond mode, on a host with the engine.
+    let computer = crate::desktop::Computer::parse(value.get("computer")).ok_or(BAD)?;
     let style = context.style();
     // Python infers a style only for polish; translate's clean-up has none.
     let hinted = if mode == Mode::Polish {
@@ -469,6 +472,7 @@ pub(crate) fn options(given: Option<&Value>, worker: Option<&Worker>) -> Result<
         style,
         settings,
         history: context::history(value.get("history")),
+        computer,
         selected_text: context.selected_text,
         output_language,
     })
