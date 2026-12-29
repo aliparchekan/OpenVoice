@@ -25,7 +25,7 @@ All of these, or the `do_on_mac` tool isn't offered:
 |---|---|
 | Steps per task (model turns) | 30 |
 | Time per task | 300 s |
-| Time per engine call | 20 s |
+| Time per engine call | 20 s; reading a file, a new document and a mail draft 40 s; a shortcut and a zip file 70 s |
 | Steps in a plan, and plans per task | 12, and 3 |
 | Actions per model reply | 6 |
 | Screen text sent to the model per step | 6,000 characters |

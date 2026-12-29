@@ -25,7 +25,8 @@ use crate::notes::{noted_key, py_ascii_string};
 use crate::respond::{self, Events};
 use crate::worker::Worker;
 
-/// How long one worker reply may take (Python's ACTION_SECONDS).
+/// How long one worker reply may take (Python's ACTION_SECONDS); `client`
+/// gives slow actions longer.
 const ACTION: Duration = Duration::from_secs(20);
 /// A task's plan and app questions wait this long; its action questions
 /// wait 60 s, as MCP ones do.
