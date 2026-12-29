@@ -23,6 +23,7 @@
 // Not ported yet: the tone of voice, and computer use beside the
 // conversation.
 mod engine;
+pub(super) mod live;
 
 use super::{
     BAD, DISCONNECTED, Failure, IDLE, MAX_FRAME, Options, Result, control, event, frame,

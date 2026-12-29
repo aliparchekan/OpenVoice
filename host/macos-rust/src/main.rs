@@ -110,6 +110,9 @@ async fn main() -> io::Result<()> {
     if let (Some(worker), Some(route)) = (worker.as_mut(), worker::Worker::tts_route()?) {
         worker.add_tts(route);
     }
+    if let (Some(worker), Some(url)) = (worker.as_mut(), worker::Worker::live_url()?) {
+        worker.add_live(url);
+    }
     if let Some(worker) = &worker {
         worker.warm_all();
     }
@@ -322,7 +325,7 @@ fn capabilities(worker: Option<&worker::Worker>, jobs: &jobs::Jobs) -> Json<Valu
         let mut response = json!({
             "contract": "0.9", "modes": modes, "audio_formats":["wav","pcm_s16le","m4a","webm","mp3"],
             "listen": {"available":true,"vad":"silero","vad_models":["silero","level","off"],
-                       "speakers":diarizer::available(),"talk":worker.can_speak(),
+                       "speakers":diarizer::available(),"talk":worker.can_talk(),
                        "speaker_model":diarizer::available().then_some(diarizer::MODEL_ID)},
             "max_audio_seconds": worker.seconds(), "jobs": jobs.capabilities(),
             "speeds": if worker.has_fast() { json!(["accurate","fast"]) } else { json!(["accurate"]) },

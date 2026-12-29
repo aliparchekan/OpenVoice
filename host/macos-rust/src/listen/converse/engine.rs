@@ -4,9 +4,9 @@
 // through `Engine`: what was said, the answer to a turn, and the voice for
 // a piece of it.
 //
-// There is one kind of engine today, a pipeline of three model servers:
-// speech to text, the text model, and a voice. A model that hears and
-// speaks by itself would be a second kind here, with the session unchanged.
+// It is a pipeline of three model servers: speech to text, the text model,
+// and a voice. A model that hears and speaks by itself also decides the
+// turns, so it has a session of its own (live.rs), which only uses `hear`.
 use super::{
     super::{Failure, Options, Result, Waiter, process},
     Answering,

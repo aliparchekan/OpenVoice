@@ -791,6 +791,10 @@ repository.
   either start-up form; capabilities then show `listen.talk: true`.
   Otherwise `talk: true` gets `speak_off`. With `vad`, `speakers` or another
   mode it is `bad_request`.
+- `OPENVOICE_LIVE_URL` (Labs, `ws://` on this machine) hands the whole talk
+  to a live model that hears, speaks and decides the turns by itself:
+  `src/listen/converse/live.rs`. Which of the rules below then step aside is
+  in [full-duplex](../../docs/subsystems/full-duplex.md#a-live-model-instead).
 - `src/talk.rs` holds the rules that need no model: what counts as a
   listener's "yeah", when a sentence sounds unfinished, how an answer is
   cut into pieces for the voice, figures in words, an action's question,

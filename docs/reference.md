@@ -355,7 +355,7 @@ In respond mode the session keeps the conversation (20 turns) for the life of th
 - Labels are a hint for display, notes and the conversation. They never authorise an action.
 
 **Talking** (Labs, opt-in; when `GET /v1/capabilities` shows `listen.talk: true`): with `"talk": true` in `start`, the answers of a respond-mode session are spoken, and the user can talk over them. The rules, and what an interruption does to an action: [full-duplex](subsystems/full-duplex.md).
-- It is on only when the host runs with `OPENVOICE_LABS=1` and `OPENVOICE_TTS_URL`; otherwise `start` gets `speak_off`. The host has its own rules for when a turn ends, so `vad` and `speakers` can't be sent with it, and the mode must be `respond` (`bad_request`).
+- It is on only when the host runs with `OPENVOICE_LABS=1` and `OPENVOICE_TTS_URL`, or `OPENVOICE_LIVE_URL` for a [live model](subsystems/full-duplex.md#a-live-model-instead); otherwise `start` gets `speak_off`. The host has its own rules for when a turn ends, so `vad` and `speakers` can't be sent with it, and the mode must be `respond` (`bad_request`).
 - `ready` has `"voice": {"encoding": "pcm_s16le", "sample_rate": 24000, "channels": 1}`. Binary frames from the host are the voice in that format, sent faster than it plays: queue it.
 - The client keeps sending the microphone while the voice plays, with its own playback removed (echo cancellation).
 - The client sends `{"type": "played", "ms": 1234}`, the milliseconds of voice played in the whole session, about every 50 ms while it plays. The host needs it to know whether the user is talking over the voice, and what they heard. Voice dropped at `voice_stop` is not played, so it does not count.
@@ -390,6 +390,7 @@ The host reads these environment variables at start-up. The others are described
 | `OPENVOICE_ASR_FAST_URL`, `OPENVOICE_ASR_FAST_MODEL` | `http://127.0.0.1:8103`, `Qwen3-ASR-1.7B-4bit` | The fast speech model, for `speed: "fast"` and live partials. `none` turns it off. |
 | `OPENVOICE_LLM_URL`, `OPENVOICE_LLM_MODEL` | `http://127.0.0.1:8101`, `mlx-community/Qwen3-4B-Instruct-2507-4bit` | The text model: clean-up, summaries and answers. |
 | `OPENVOICE_MT_URL`, `OPENVOICE_MT_MODEL` | the text model | The translation model. |
+| `OPENVOICE_LIVE_URL` | none | A live model that holds the talks in `/v1/listen` by itself (Labs, with `OPENVOICE_LABS=1`, Rust host only): the WebSocket of an AmphionLive-1.0 server on this machine, `ws://127.0.0.1:<port>/ws/amphionlive`. Unset or `none`: talks use the speech, text and speech output models. |
 | `OPENVOICE_TTS_URL`, `OPENVOICE_TTS_MODEL` | none, `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` | The speech output model for `POST /v1/speak` and for talking in `/v1/listen` (Labs, with `OPENVOICE_LABS=1`). Unset or `none`: no speech output. |
 | `OPENVOICE_MAX_AUDIO_SECONDS` | `600` | `max_audio_seconds`: the longest recording accepted (see [Audio](#audio)). |
 | `OPENVOICE_JOBS` | unset | `1` turns on [long recordings](#long-recordings-v1jobs), stored in `OPENVOICE_DATA_DIR/jobs`; unset, that folder is deleted at start-up. |
