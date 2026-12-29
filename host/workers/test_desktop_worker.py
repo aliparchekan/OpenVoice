@@ -615,3 +615,29 @@ def test_a_file_that_appears_after_the_check_is_not_overwritten(desktop_worker, 
         with pytest.raises(desktop_worker.Err) as e:
             write(a, b)
         assert e.value.code == "exists" and (a.read_text(), b.read_text()) == ("a", "b")
+
+
+def test_what_was_made_is_not_failed_by_a_window_that_stays_behind(desktop_worker, monkeypatch, tmp_path):
+    """The document is there, the file is written: showing it comes after, and may take too long (review of #399).
+    The program that makes it running out of time is another thing: nobody knows whether it did."""
+    monkeypatch.setattr(desktop_worker.Path, "home", lambda: tmp_path)
+    desktop_worker._S["input"] = "foreground"
+    slow, runs = {"open"}, []
+
+    def run(cmd, timeout=None, **k):
+        runs.append(cmd[0])
+        if cmd[0] in slow:
+            raise desktop_worker.subprocess.TimeoutExpired(cmd, timeout)
+        return desktop_worker.subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(desktop_worker.subprocess, "run", run)
+    call = lambda op, **a: asyncio.run(desktop_worker.handle({"id": 1, "op": op, "args": a}))
+    assert call("new_document", text="a list")["ok"] and runs == ["osascript", "open"]
+    assert call("save_text", path="~/list.txt", text="a list")["ok"] and (tmp_path / "list.txt").read_text() == "a list"
+    slow = {"osascript", "shortcuts", "zip"}
+    (tmp_path / "a.txt").write_text("a")
+    for op, args in [("new_document", {"text": "a list"}), ("run_shortcut", {"name": "Pay rent"}),
+                     ("mail_draft", {"to": "", "subject": "Hi", "body": ""}),
+                     ("zip_files", {"files": ["~/a.txt"], "name": "a"})]:
+        # The task loop ends a task at this detail (task.rs, `Task::call`).
+        assert call(op, **args)["error"] == {"code": "error", "detail": "TimeoutExpired"}, op
+    assert not (tmp_path / "a.zip").exists()

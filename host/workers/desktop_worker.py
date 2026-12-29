@@ -182,10 +182,18 @@ def _open(*args):
     return ["open", *(["-g"] if _S["input"] != "foreground" else []), *args]
 
 
+def _show(cmd):
+    """Shows what was done already: a window that does not come in time changes nothing about that."""
+    try:
+        subprocess.run(cmd, check=False, timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def _to_front(bundle_id):
     """Foreground tasks only: brings a running app forward (the user watches it work)."""
     if _S["input"] == "foreground":
-        subprocess.run(["open", "-b", bundle_id], check=False, timeout=10)
+        _show(["open", "-b", bundle_id])
 
 
 def _start(a):
@@ -286,7 +294,7 @@ def _new_folder(a):
 
 
 def _show_in_textedit(path):
-    subprocess.run(_open("-a", "TextEdit", str(path)), check=False, timeout=10)
+    _show(_open("-a", "TextEdit", str(path)))
 
 
 def _save_text(a):

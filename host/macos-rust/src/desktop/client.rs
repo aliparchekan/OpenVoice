@@ -52,6 +52,20 @@ pub struct DesktopWorker {
     state: Mutex<State>,
 }
 
+/// How much longer than an ordinary action `op` may take. The worker gives
+/// these more time (30 s, 60 s; 20 s is an ordinary action's whole time), and
+/// ends what it started when that is over. Killed before, it would leave a
+/// shortcut running that the user is told has failed.
+fn longer(op: &str) -> Duration {
+    Duration::from_secs(match op {
+        "run_shortcut" | "zip_files" => 50,
+        "new_document" => 30, // and 10 s to bring TextEdit forward
+        "mail_draft" | "read_file" => 20,
+        "list_shortcuts" => 10,
+        _ => 0,
+    })
+}
+
 /// The worker's environment: this process's without the host's own
 /// settings. The engine's Python finds its own packages, and PYTHON* would
 /// point it at the host's; OPENVOICE_* carries the host's token and API
@@ -77,8 +91,8 @@ fn environment(
 
 impl DesktopWorker {
     /// `python`: the engine's interpreter (OPENVOICE_CUA_PYTHON). `args`:
-    /// what it runs, the worker script. `action_timeout`: how long one
-    /// request and its reply may take.
+    /// what it runs, the worker script. `action_timeout`: how long an
+    /// ordinary action's request and reply may take (`longer`: the others).
     pub fn new(python: PathBuf, args: Vec<OsString>, action_timeout: Duration) -> Self {
         Self {
             python,
@@ -140,7 +154,11 @@ impl DesktopWorker {
         state.next += 1;
         let id = state.next;
         // One limit for the request and its reply.
-        let reply = timeout(self.action_timeout, reply(&mut process, id, op, args)).await;
+        let reply = timeout(
+            self.action_timeout + longer(op),
+            reply(&mut process, id, op, args),
+        )
+        .await;
         let reply = match reply.unwrap_or(Err("timeout")) {
             Ok(reply) => {
                 state.process = Some(process);
@@ -239,6 +257,7 @@ while IFS= read -r line; do
     *'"op":"click"'*) exec sleep 30 ;;
     *'"op":"read"'*) exit 1 ;;
     *'"op":"scroll"'*) while :; do echo "{\"id\":0,\"ok\":true}"; sleep 0.1; done ;;
+    *'"op":"zip_files"'*) sleep 1; echo "{\"id\":$id,\"ok\":true,\"result\":{\"path\":\"~/a.zip\"}}" ;;
     *'"op":"bad"'*) echo "{\"id\":$id,\"ok\":false,\"error\":{\"code\":\"not_found\",\"detail\":\"x\"}}" ;;
     *'"op":"list"'*) echo "[1]" ;;
     *'"op":"noise"'*) echo "{\"id\":0,\"ok\":true}"; echo "{\"id\":$id,\"ok\":true,\"result\":{\"late\":true}}" ;;
@@ -348,6 +367,53 @@ done
         let after = w.call("list_apps", json!({})).await.unwrap();
         assert_ne!(before["pid"], after["pid"]);
         done(w).await;
+    }
+
+    #[tokio::test]
+    async fn an_action_the_worker_gives_more_time_is_waited_for() {
+        // Three times what an ordinary action may take here.
+        let w = worker(Duration::from_millis(300));
+        let zipped = w.call("zip_files", json!({})).await;
+        assert_eq!(zipped, Ok(json!({"path": "~/a.zip"})));
+        done(w).await;
+    }
+
+    // The limits are the worker's own, in Python: one that is raised there
+    // must be raised here.
+    #[test]
+    fn the_host_waits_longer_than_the_worker_does() {
+        let worker = include_str!("../../../workers/desktop_worker.py");
+        // The function whose limit it is, or whose default: the last `def`.
+        let (mut def, mut seen) = ("", Vec::new());
+        for line in worker.lines() {
+            if let Some(name) = line.strip_prefix("def _") {
+                def = name.split('(').next().unwrap();
+            } else if line.contains("\"list_shortcuts\":") {
+                def = "list_shortcuts"; // in the table of operations
+            }
+            let limits = line.split("timeout=").skip(1);
+            let limits = limits.filter_map(|s| s.split([',', ')']).next()?.parse::<u64>().ok());
+            seen.extend(limits.map(|s| (def, s)));
+        }
+        let most = |op: &str| 20 + longer(op).as_secs();
+        for (def, limit) in &seen {
+            let op = match *def {
+                "shortcuts" => "run_shortcut",
+                // The default of every tool the worker runs.
+                "tool" => "read_file",
+                other => other,
+            };
+            assert!(most(op) > *limit, "{def}: {limit} s");
+        }
+        assert!(seen.contains(&("shortcuts", 60)) && seen.contains(&("zip_files", 60)));
+        assert!(seen.contains(&("list_shortcuts", 20)));
+        // An operation of two steps takes both limits.
+        let of = |name: &str| {
+            let limits = seen.iter().filter(|(def, _)| *def == name);
+            limits.map(|(_, limit)| limit).sum::<u64>()
+        };
+        assert_eq!((of("new_document"), of("show")), (30, 10));
+        assert!(most("new_document") > 30 + 10);
     }
 
     #[tokio::test]
