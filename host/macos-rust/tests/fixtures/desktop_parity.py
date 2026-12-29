@@ -11,10 +11,15 @@ import datetime
 import itertools
 import json
 import random
+import re
 from pathlib import Path
 
+from host.sessions import prompts
+from host.sessions.notes import noted_key
+from host.sessions.options import Options
 from desktop_prototype import desktop
 from desktop_prototype import loop_tests as samples
+from desktop_prototype import shared
 from desktop_prototype.desktop import is_stop
 from desktop_prototype.desktop_policy import Target, check
 
@@ -202,6 +207,30 @@ REPR = ["", "Save", "it's", 'say "hi"', "it's \"both\"", "a\\b", "line\nbreak\tt
         "zero\u200bwidth", "\x00\x1f\x7f\x85", "\u2028sep\u2029", "\U0001f600 smile", "soft\u00adhyphen", "\ufeffbom", "\u3000wide space",
         "\ue000 private", "\U000e0001 tag", "  spaces  ", "'"]
 cases["repr"] = [[x, repr(x)] for x in REPR]
+
+# Agent mode: earlier Mac answers shown as calls (`shared.as_mac_calls`), and the system prompt with `do_on_mac`
+# offered (`shared.mac_prompt`).
+USER, AI = "user", "assistant"
+turn = lambda role, content: {"role": role, "content": content}
+MAC_CALLS = [
+    ([turn(USER, "Open Calculator."), turn(AI, "Calculator is open.")], ["Calculator is open."]),
+    ([turn(USER, "Open Calculator."), turn(AI, "Calculator is open.")], []),
+    ([turn(USER, 'Write "héllo 你好 😀" in a note\tnow\\'), turn(AI, "[To S1] Written."), turn(USER, "Thanks."),
+      turn(AI, "You're welcome.")], ["Written."]),
+    ([turn(AI, "Done."), turn(USER, "A"), turn(AI, "Done."), turn(AI, "Done."), turn(USER, "B"), turn(AI, " Done. ")],
+     ["Done."]),
+    ([turn(USER, "A"), turn(AI, "One."), turn(USER, "B"), turn(AI, "Two."), turn(USER, "C"), turn(AI, "Three.")],
+     ["One.", "Three."]),
+    ([], ["Done."]),
+]
+mac_calls = [{"history": history, "answers": answers, "out": shared.as_mac_calls(history, {noted_key(a) for a in answers})}
+             for history, answers in MAC_CALLS]
+
+RAW = "Open Calculator."
+system = re.sub(r" Today is [^.]*\.", "", prompts.respond(RAW, Options(mode="respond"), actions=True)[0]["content"])
+mac_prompt = {"raw": RAW, "with": shared.mac_prompt(system), "without": system}
+assert mac_prompt["with"] != mac_prompt["without"]
+cases.update(as_mac_calls=mac_calls, mac_prompt=mac_prompt)
 
 OUT.write_text(json.dumps(cases, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
 print({k: len(v) for k, v in cases.items()}, "->", OUT.name)
