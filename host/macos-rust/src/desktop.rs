@@ -4,12 +4,12 @@
 // task-at-a-time switch behind Stop, and in `policy` the checks made before
 // every action. `client` is the link to the engine worker. `reply` reads what
 // the model sends. `screen` and `prompt` are what the model reads and is
-// told. `task` is the loop itself; nothing starts a task yet. "Python" in
-// these comments is the Python prototype of computer use (the `labs/cua-fast`
-// branch), not the Python host in this repository, which has none. Each part
-// is compared with the prototype's code itself (tests/fixtures/desktop-
-// parity.json) and with whole runs of its loop (tests/fixtures/desktop-
-// runs.json).
+// told. `task` is the loop itself, and `agent` what Agent mode needs around a
+// task: the engine and the `do_on_mac` tool. "Python" in these comments is
+// the Python prototype of computer use (the `labs/cua-fast` branch), not the
+// Python host in this repository, which has none. Each part is compared with
+// the prototype's code itself (tests/fixtures/desktop-parity.json) and with
+// whole runs of its loop (tests/fixtures/desktop-runs.json).
 
 use std::sync::{LazyLock, Mutex};
 
@@ -17,6 +17,7 @@ use regex::Regex;
 use serde_json::Value;
 use tokio::sync::watch;
 
+pub mod agent;
 pub mod client;
 pub mod policy;
 pub mod prompt;
