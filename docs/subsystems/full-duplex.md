@@ -84,6 +84,40 @@ Five conversations: two with a "yeah" and an interruption, three with an action 
 - At most 5 s of voice waits for the socket. The voice is made faster than it plays, so with a slow client it waits, and the host stops reading the speech server. A client 1,024 messages behind is dropped.
 - At most 32 pieces of an answer wait for the voice; the text model then waits.
 
+## A live model instead
+
+A live model hears and speaks by itself, all the time, and decides the turns. With `OPENVOICE_LIVE_URL` (Labs) a talk goes to one instead of the three models above; without it nothing changes. The first is AmphionLive-1.0, through its `/ws/amphionlive` WebSocket; the code is `src/listen/converse/live.rs`. The client's protocol is the same, so the app and a test client need no change.
+
+**Which rules step aside,** because the model decides them itself:
+
+| Rule above | With a live model |
+|---|---|
+| When a turn ends: 160, 400 and 1200 ms of quiet, words that sound unfinished | The model starts to answer when it judges the user is done. Its own server makes it answer after 1.6 s of quiet at the latest. |
+| Thinking early and taking an unseen answer back | None: it answers once. |
+| Turning the voice down, reading the words, "yeah" and the voice's own echo | None: no `voice_pause` or `voice_resume`. The voice plays until the model stops for the user, then `voice_stop` and `interrupted`. |
+| Joining what comes after an answer that was too early | None: `joined` is always `false`. |
+| The voice clause by clause, figures in words, silence cut | The model's server does its own. |
+
+**Which stay,** as they are about the client and not about turns: `speech_start` and `speech_end` (from the same voice detector, only to show them), what was played and what is dropped, the numbers of the turns, `stop`, `reset` and the end of an idle session. The client's `played` also tells the model when the end of its voice was heard; until then it can still be interrupted.
+
+**What the user said** is written down by the speech model, as the live model does not say what it heard. That starts with the answer, so it does not hold the answer up; `say` waits for it, the voice does not.
+
+**How a turn ends.** Each turn the client was told of ends once:
+
+| What happened | The client gets |
+|---|---|
+| It was answered | `final` |
+| It was interrupted | no `final`, as above; also `speech_dropped` when its words were not written down yet |
+| There were no words in it (a cough) | `speech_dropped`; `say` can still follow if the model answers |
+| The speech model failed | `error` with its `utterance`; the answer is still spoken |
+| No answer after 5 s of quiet | `final` with an empty `text` and the warning `respond_failed`, or `speech_dropped` if there were no words |
+
+**A model that hangs** ends the session with `internal`: when it does not take a message within 2 s, or writes more than 64 KB for one answer. A `reset` has 30 s to open the new conversation. What the client sends meanwhile is kept for it, and `stop` works.
+
+**Limits of what was heard.** `played` counts over the whole session, so a report from before a `voice_stop` that arrives after it can be counted for the next answer. The model may then be told a little early that its voice was played. `say` names a clause when its voice is sent, not when it is heard, so after an interruption the last one may not have been heard, or only in part.
+
+**What it can't do:** no tools, actions, notes or web lookups, and `history` in `start` is not used. The model only talks, so nothing can be done without asking. It runs on this machine only: another address is refused at start-up.
+
 ## Echo
 
 The client removes its own playback from the microphone; the macOS app's talk window does it with the system's voice processing ([macOS app](../../apps/macos/README.md), Talk with Agent aloud). The host only checks the words: sounds over the voice that are mostly the voice's own last words are not an interruption. A "no", "stop", "cannot" or any "n't" the voice is not saying is always the user's.

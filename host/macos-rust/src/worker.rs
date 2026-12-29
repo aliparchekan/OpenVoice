@@ -29,6 +29,9 @@ pub struct Worker {
     embed: Option<Route>,
     /// The voice (Labs until Speak): OPENVOICE_LABS=1 and OPENVOICE_TTS_URL.
     tts: Option<Route>,
+    /// A live model for talking (Labs): the WebSocket OPENVOICE_LIVE_URL
+    /// names. It takes the place of the pipeline.
+    live: Option<String>,
     seconds: usize,
     models: Arc<Models>,
     /// `--app` only, unless OPENVOICE_WARM_UP=0: when each stage was last
@@ -265,6 +268,7 @@ impl Worker {
             mt: Some(mt),
             embed: None,
             tts: None,
+            live: None,
             seconds,
             warmed: (env::var_os("OPENVOICE_WARM_UP").is_none_or(|v| v != "0")).then(Arc::default),
             warming: Arc::default(),
@@ -291,6 +295,42 @@ impl Worker {
 
     pub fn add_tts(&mut self, route: Route) {
         self.tts = Some(route);
+    }
+
+    /// With OPENVOICE_LABS=1, the live model a talk goes to:
+    /// OPENVOICE_LIVE_URL, as `ws://127.0.0.1:8080/ws/amphionlive`. Unset,
+    /// empty or "none": the pipeline.
+    pub fn live_url() -> io::Result<Option<String>> {
+        let labs = env::var_os("OPENVOICE_LABS").is_some_and(|v| v == "1");
+        let Some(url) =
+            env::var_os("OPENVOICE_LIVE_URL").filter(|v| labs && !v.is_empty() && v != "none")
+        else {
+            return Ok(None);
+        };
+        let invalid = || io::Error::other("Invalid OPENVOICE_LIVE_URL");
+        let url = url.into_string().map_err(|_| invalid())?;
+        let parsed = reqwest::Url::parse(&url).map_err(|_| invalid())?;
+        // No TLS here, so only a model on this machine: the microphone goes
+        // to it without a pause.
+        if parsed.scheme() != "ws"
+            || !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+        {
+            return Err(invalid());
+        }
+        Ok(Some(url))
+    }
+
+    pub fn add_live(&mut self, url: String) {
+        self.live = Some(url);
+    }
+
+    pub fn live(&self) -> Option<&str> {
+        self.live.as_deref()
+    }
+
+    /// A talk can be held: by the live model, or by the pipeline.
+    pub fn can_talk(&self) -> bool {
+        self.live.is_some() || self.can_speak()
     }
 
     /// Answers can be spoken (talking with the Agent).
@@ -478,6 +518,7 @@ impl Worker {
             mt,
             embed: None,
             tts: None,
+            live: None,
             seconds,
             warmed: None,
             warming: Arc::default(),
