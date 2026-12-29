@@ -34,3 +34,11 @@ def test_http_operations_match_openapi():
 def test_listen_is_the_only_websocket():
     websockets = {route.path for route in create_app().routes if isinstance(route, WebSocketRoute)}
     assert websockets == {LISTEN}
+
+
+def test_task_stop_has_no_task_on_this_host():
+    # Computer use (Labs) is in the Rust host only; the route is served so both hosts answer the documented API.
+    from starlette.testclient import TestClient
+
+    with TestClient(create_app(), base_url="http://127.0.0.1") as client:
+        assert client.post("/v1/task/stop").json() == {"stopped": False}

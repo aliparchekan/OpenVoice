@@ -142,6 +142,7 @@ fn talking_is_a_labs_feature_of_respond_mode_with_its_own_turn_rules() {
     invalid(|start| start["options"]["mode"] = json!("transcribe"));
     invalid(|start| start["vad"] = json!({"model":"silero"}));
     invalid(|start| start["speakers"] = json!(true));
+    invalid(|start| start["options"]["computer"] = json!({"enabled":true}));
     // Without `talk`, the session is the one it was.
     let mut ws = on.agent.host.connect("", &[]);
     let mut plain = talk();
@@ -395,8 +396,8 @@ fn nothing_is_done_for_half_a_request() {
 }
 
 /// "Ring Sam." is asked for, the model calls `ring`, and the voice asks.
-/// `played`: the client has played the whole question.
-fn asked_to_ring(t: &Talk, ws: &mut Socket, played: bool) {
+/// `played`: the client has played the whole question. Its id.
+fn asked_to_ring(t: &Talk, ws: &mut Socket, played: bool) -> Value {
     speech(ws);
     event(ws, "speech_start");
     event(ws, "speech_end");
@@ -418,6 +419,7 @@ fn asked_to_ring(t: &Talk, ws: &mut Socket, played: bool) {
         ws.send(Message::text(r#"{"type":"played","ms":1500}"#))
             .unwrap();
     }
+    seen[1]["id"].clone()
 }
 
 #[test]
@@ -467,6 +469,23 @@ fn an_action_is_asked_aloud_and_a_spoken_yes_runs_it() {
     );
     stop(&mut ws);
     done(&mut ws);
+}
+
+// The button's answer as a `choice`, and a `task_stop` with nothing to stop:
+// a talk takes the messages every other session takes.
+#[test]
+fn a_talk_takes_a_choice_and_a_task_stop() {
+    let t = Talk::launch(true, true);
+    let mut ws = t.open();
+    let id = asked_to_ring(&t, &mut ws, true);
+    for input in [
+        json!({"type":"task_stop"}),
+        json!({"type":"confirm","id":id,"choice":"yes"}),
+    ] {
+        ws.send(Message::text(input.to_string())).unwrap();
+    }
+    assert_eq!(event(&mut ws, "tool")["name"], "ring");
+    assert_eq!(event(&mut ws, "tool_done")["ok"], true);
 }
 
 // A client that lets some of its own voice through must not have the
