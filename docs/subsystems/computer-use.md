@@ -68,12 +68,13 @@ Every task asks. There is no setting that asks nothing: a tool that changes anyt
 
 ## Screen capture
 
-The engine's live window feed runs only while a task runs, and closes when it ends. No other mode captures the screen.
+The engine's live window feed runs only during Agent: from the start of an Agent listen session with computer use on until it ends, or, for a typed request, while its task runs. It closes when the last of these ends. No other mode captures the screen.
 
-## Stopping
+## Talking to a task, and stopping it
 
+- **Speech during a task** a listen session started is no new request. At an app question, "always" or "this session" picks that choice, as a spoken yes picks the mildest one. Anything else goes to the task and leaves the question waiting. An utterance of stop words ("stop", "cancel", "never mind", "停", "停下", "取消", ...) with only fillers and softeners around them ("um", "please", "it", "now", "okay", "no") stops the task, without a model, also while a task question waits: "please stop it" and "no, stop" stop, "stop the timer at five" doesn't. Anything else goes to the task's next step as what the user said.
 - **The app's Stop button:** `{"type": "task_stop"}` on the socket, or `POST /v1/task/stop`.
-- **The request going away** (a closed stream or socket) ends its task.
+- **The listen session ending** (stop, a closed socket, an error) ends a task it started.
 
 An action already running finishes (it can't be pulled back); no further action starts. A model call in flight is dropped at once.
 
