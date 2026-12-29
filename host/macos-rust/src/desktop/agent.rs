@@ -138,7 +138,25 @@ impl Engine {
     /// this input, so the Computer and its feed are reused, and opens the
     /// feed when it is closed.
     async fn start(&self, foreground: bool) -> Result<(), WorkerError> {
-        let mut open = self.open.lock().await;
+        let open = self.open.lock().await;
+        self.ready(open, foreground).await
+    }
+
+    /// The same for a session, before any task: not while one runs, which
+    /// has the engine as it needs it, nor for a session that is gone.
+    async fn warm(&self, foreground: bool, busy: fn() -> bool) -> Result<(), WorkerError> {
+        let open = self.open.lock().await;
+        if busy() || *self.feeds.lock().unwrap() == 0 {
+            return Ok(());
+        }
+        self.ready(open, foreground).await
+    }
+
+    async fn ready(
+        &self,
+        mut open: tokio::sync::MutexGuard<'_, bool>,
+        foreground: bool,
+    ) -> Result<(), WorkerError> {
         // A call that was dropped took the worker with it.
         let alive = self.worker.alive().await;
         if !alive || *self.input.lock().unwrap() != Some(foreground) {
@@ -171,7 +189,7 @@ impl Engine {
 
 /// One user of the window feed: when the last one is done, the feed is
 /// closed, also when the request that ran the task is dropped.
-struct Feed(&'static Engine);
+pub struct Feed(&'static Engine);
 
 impl Feed {
     fn join(engine: &'static Engine) -> Self {
@@ -198,6 +216,23 @@ impl Drop for Feed {
             });
         }
     }
+}
+
+/// A listen session in Agent mode with computer use on, as Python: the
+/// window feed runs for the whole session, so a task needs no warm-up.
+/// Dropped with the session. `None` on a host without the engine, or for a
+/// session that did not ask for computer use.
+pub fn session_feed(computer: &Computer) -> Option<Feed> {
+    let engine = ENGINE.get().filter(|_| computer.enabled)?;
+    let feed = Feed::join(engine);
+    let foreground = computer.foreground;
+    // Not stopped with the session: half a start would take the worker down.
+    tokio::spawn(async move {
+        if let Err(e) = engine.warm(foreground, super::busy).await {
+            engine.lost(&e);
+        }
+    });
+    Some(feed)
 }
 
 /// The task's own side of the host: the engine worker, the computer-use
@@ -321,7 +356,7 @@ pub async fn do_on_mac(
     if text.trim_matches(crate::noise::space).is_empty() {
         return ("empty", "No task was given.".into());
     }
-    let Some(running) = Running::begin() else {
+    let Some(mut running) = Running::begin() else {
         return (
             "busy",
             "The Mac is busy with another task. Wait for it or stop it.".into(),
@@ -333,7 +368,7 @@ pub async fn do_on_mac(
             let _ = events.send(("task", data));
         }
     };
-    emit(json!({"state": "started", "text": text}));
+    emit(json!({"state": "started", "id": running.id, "text": text}));
     let (status, result, always_apps) = match engine.start(computer.foreground).await {
         Err(e) => {
             engine.lost(&e);
@@ -347,8 +382,8 @@ pub async fn do_on_mac(
                 started: Instant::now(),
                 stopped: running.stopped.clone(),
             });
-            // What the user says while the task runs reaches it in the next part.
-            let (_, spoken) = mpsc::unbounded_channel();
+            // What the user says while the task runs (`desktop::say`).
+            let spoken = std::mem::replace(&mut running.spoken, mpsc::unbounded_channel().1);
             let approved = engine.session_apps.lock().unwrap().clone();
             let day = today().await.unwrap_or((1970, 1, 1));
             let task = Task::new(
@@ -562,6 +597,23 @@ done
         // With the same input there is nothing left to do.
         engine.start(true).await.unwrap();
         assert_eq!(asked(&log).len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_session_never_restarts_the_engine_under_a_task() {
+        let (engine, log) = engine("warm");
+        let session = Feed::join(engine);
+        engine.start(true).await.unwrap();
+        // It waits for the task's start, and looks for a task only then.
+        let (task, warm) = tokio::join!(engine.start(true), engine.warm(false, || true));
+        assert!(task.is_ok() && warm.is_ok());
+        assert_eq!(asked(&log), ["start foreground", "feed_open"]);
+        // With no task it does, for a session that is still there.
+        engine.warm(false, || false).await.unwrap();
+        assert_eq!(asked(&log)[2..], ["start background", "feed_open"]);
+        drop(session);
+        engine.warm(true, || false).await.unwrap();
+        assert_eq!(asked(&log)[4..], [] as [&str; 0]);
     }
 
     #[tokio::test]

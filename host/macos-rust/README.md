@@ -995,6 +995,9 @@ Unlike the prototype:
 - The host prints nothing while a task runs; a model reply whose `app` is
   not text is "not found" where Python raises; a key press of an invisible
   character is refused.
+- In a listen session, "always" or "this session" spoken to an app question picks
+  that choice; the prototype took only yes or no. Anything else said there goes
+  to the task and the question waits on; the prototype took it as a no.
 
 Not ported: holding a request a pause cut off, and the task instructions on
 the keep-warm request.

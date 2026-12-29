@@ -218,10 +218,11 @@ Respond mode can do a task in the apps on the user's Mac through openJiuwen Comp
 - **One task per host.** A second one while a task runs gets a result saying the Mac is busy.
 - **It always asks.** The plan, each app the first time, and any action that sends, buys, deletes, quits an app, moves files or runs a shortcut. There is no setting that asks nothing ([D-009](decisions/D-009-ask-before-acting.md)).
 - **Events**, in the stream or on the socket (with `utterance`):
-  - `task` `{state: "started", text}` with the task, then `{state: "ended", text, status, always_apps}`: `text` is the result line; `status` is `done`, `stopped`, `limit`, `refused` or `failed`; `always_apps` lists the bundle ids the user approved "Always" during the task, for the app to keep and send back in `computer.apps`.
+  - `task` `{state: "started", id, text}` with the task and its number (no other task of this host has it), then `{state: "ended", text, status, always_apps}`: `text` is the result line; `status` is `done`, `stopped`, `limit`, `refused` or `failed`; `always_apps` lists the bundle ids the user approved "Always" during the task, for the app to keep and send back in `computer.apps`.
   - `step` `{n, app, action, text}`: an action is about to run.
   - `confirm` with `kind` (`"plan"`, `"app"` or `"action"`) and `choices` (`["session", "always", "no"]` for an app, `["yes", "no"]` otherwise). Answer with a `choice`. `approve: true` is the question's first choice, its mildest yes, and `approve: false` is `no`. A choice the question did not offer is `no`. A plan or app question waits 120 s (`timeout_s`), an action one 60 s; no answer is no. Without a stream nothing can be asked, so the plan is declined.
-- **Stopping:** `POST /v1/task/stop` returns `{"stopped": true}` when a task was running, `false` otherwise (always `false` on the Python host, which has no computer use). In a listening session, `{"type": "task_stop"}` does the same. The action in flight finishes; no other starts.
+- **Stopping:** `POST /v1/task/stop` returns `{"stopped": true}` when a task was running, `false` otherwise (always `false` on the Python host, which has no computer use). In a listening session, `{"type": "task_stop"}` does the same. A spoken stop word and the session ending stop it too (below). The action in flight finishes; no other starts.
+- **Speaking during a task** (a listening session): what the user says is no new request. A stop word stops the task; anything else goes to the task's next step. At an app question, "always" or "this session" picks that choice, as yes picks the mildest one. Anything else goes to the task and leaves the question waiting.
 
 ### Notes folders
 
@@ -296,7 +297,7 @@ This is the one streaming route (#47). The client streams the microphone. The ho
 |---|---|---|
 | `start` | first, within 30 s | `{"type": "start", "audio": {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}, "options"?: DictateOptions, "vad"?: {"model": "silero" \| "level" \| "off", "end_silence_ms": 512, "partials": true}, "speakers"?: false, "talk"?: false}`. `audio` must be exactly this. |
 | audio | after `start`, continuously, silence included | Raw PCM16 LE, 16 kHz, mono. Any length up to 64000 bytes (2 s), in whole samples (an even number of bytes). |
-| `{"type": "stop"}` | the user ends the session | The utterance in progress ends; the host answers everything queued, sends `done` and closes with 1000. |
+| `{"type": "stop"}` | the user ends the session | The utterance in progress ends; the host answers everything queued, sends `done` and closes with 1000. A computer-use task the session started is stopped first. |
 | `{"type": "reset"}` | respond mode | Forgets the conversation. The host answers `reset`. |
 | `{"type": "confirm", "id": "...", "approve": true}` | after a `confirm` event | Answers it (see MCP tools above). For a question with `choices`, send `"choice"` instead. |
 | `{"type": "task_stop"}` | while a computer-use task runs | Stops it before its next action (see [Computer use](#computer-use-labs)). Nothing happens when none runs. |
@@ -328,8 +329,9 @@ This is the one streaming route (#47). The client streams the microphone. The ho
 | `delta` | `utterance`, `text` | respond mode: a piece of the answer |
 | `reset` | | the answer to `reset` |
 | `confirm` | `utterance`, `id`, `name`, `label`, `arguments`, `timeout_s`, `kind`?, `choices`? | an action waits for the user |
-| `transcript` with `answer` | `utterance`, `raw`, `answer`: `"yes"` or `"no"` | the user spoke a reply to a `confirm` |
+| `transcript` with `answer` | `utterance`, `raw`, `answer`: `"yes"` or `"no"`; at an app question the choice it got (`"session"`, also for a plain yes, `"always"` or `"no"`) | the user spoke a reply to a `confirm` |
 | `task`, `step` | `utterance`, as in [Computer use](#computer-use-labs) | respond mode: a computer-use task starts, steps, ends |
+| `transcript` with `task` | `utterance`, `raw`, `task`: `"stop"` or `"said"` | the user spoke while this session's task ran: a stop word stopped it, or the words go to its next step. Such an utterance gets no `final` |
 
 `start_ms` and `end_ms` are positions in the session's audio, in milliseconds from its first audio byte. They include the ~256 ms kept from before speech started, so `start_ms` to `end_ms` is exactly the audio the host recognised.
 
