@@ -169,6 +169,47 @@ pub fn take_answer(message: &Value) {
     }
 }
 
+/// A spoken answer to the question `id`: the choice it gave, which the
+/// question gets. `None` is no answer: it declines an MCP action, as in
+/// Python, but a task's question goes on waiting, since what the user said
+/// goes to the task (the prototype declined it, which ended the task).
+pub fn hear(id: &str, heard: &str) -> Option<&'static str> {
+    let choices = WAITING.lock().unwrap().get(id).and_then(|w| w.choices);
+    let said = choice_heard(heard, choices);
+    if said.is_some() || choices.is_none() {
+        answer(id, |_| said.unwrap_or("no"));
+    }
+    said
+}
+
+/// A yes is the question's mildest yes, as `approve: true`. A choice the
+/// question offers may be said by its name on the button ("always", "this
+/// session"): the prototype heard only yes or no, so those were a no.
+fn choice_heard(heard: &str, choices: Option<&'static [&'static str]>) -> Option<&'static str> {
+    let Some(choices) = choices else {
+        return yes_or_no(heard).map(|yes| if yes { "yes" } else { "no" });
+    };
+    let lower = heard.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !matches!(*w, "yes" | "just" | "for" | "only" | "allow"))
+        .collect();
+    let named = match words[..] {
+        ["always"] => Some("always"),
+        ["session"] | ["this", "session"] => Some("session"),
+        _ => None,
+    };
+    match (
+        named.filter(|name| choices.contains(name)),
+        yes_or_no(heard),
+    ) {
+        (Some(name), _) => Some(name),
+        (None, Some(true)) => choices.first().copied(),
+        (None, Some(false)) => Some("no"),
+        (None, None) => None,
+    }
+}
+
 fn answer(id: &str, pick: impl FnOnce(Option<&'static [&'static str]>) -> &'static str) -> bool {
     let Some(wait) = WAITING.lock().unwrap().remove(id) else {
         return false;
@@ -1100,6 +1141,10 @@ mod tests {
                 decline_task_questions();
                 !waiting(id)
             }
+            say if say.starts_with("say:") => {
+                hear(id, &say[4..]);
+                !waiting(id)
+            }
             choice => choose(id, choice),
         };
         assert!(found);
@@ -1137,6 +1182,42 @@ mod tests {
         assert!(event.get("kind").is_none() && event.get("choices").is_none());
         assert_eq!(answered(None, "session").await.1, "no");
         assert_eq!(answered(None, "yes").await.1, "yes");
+        // Spoken: the question gets the choice that was said, or a no.
+        assert_eq!(
+            answered(Some(("app", APP)), "say:Always.").await.1,
+            "always"
+        );
+        assert_eq!(answered(None, "say:Open Mail instead").await.1, "no");
+        assert_eq!(answered(None, "say:Sure, go ahead").await.1, "yes");
+    }
+
+    #[test]
+    fn a_spoken_answer_may_name_a_choice_the_question_offers() {
+        const APP: Option<&[&str]> = Some(&["session", "always", "no"]);
+        const PLAN: Option<&[&str]> = Some(&["yes", "no"]);
+        for (heard, choices, want) in [
+            ("Always.", APP, Some("always")),
+            ("Yes, always allow.", APP, Some("always")),
+            ("This session.", APP, Some("session")),
+            ("Just for this session", APP, Some("session")),
+            // A plain yes is the mildest yes, as approve true.
+            ("Yes.", APP, Some("session")),
+            ("Okay, go ahead", APP, Some("session")),
+            ("No.", APP, Some("no")),
+            ("Not always", APP, Some("no")),
+            ("No, always ask", APP, Some("no")),
+            // No answer.
+            ("Always ask me first", APP, None),
+            ("Open Mail instead", APP, None),
+            // A choice this question does not offer is no answer.
+            ("Always.", PLAN, None),
+            ("This session", None, None),
+            ("Yes.", PLAN, Some("yes")),
+            ("Yes.", None, Some("yes")),
+            ("Don't.", None, Some("no")),
+        ] {
+            assert_eq!(choice_heard(heard, choices), want, "{heard}");
+        }
     }
 
     #[test]
