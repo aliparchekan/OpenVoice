@@ -175,6 +175,14 @@ def spoken_by(text, speaker, tag="Speaker"):
     return f"[{tag} {speaker.get('name') or speaker['id']}] {text}" if speaker else text
 
 
+def approval(message):
+    """What a `confirm` answer says: True, False, or None when it is neither. An action here is yes or no, so of the
+    choices of a computer-use question (Rust host only) "yes" approves and every other one declines."""
+    if "choice" in message:
+        return message["choice"] == "yes" if message["choice"] in ("session", "always", "yes", "no") else None
+    return message["approve"] if isinstance(message.get("approve"), bool) else None
+
+
 def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None):
     """vad_factory: makes one voice-activity scorer per listening session (tests inject a fake).
     mcp: MCP tools to offer in respond mode; by default the servers listed in the OPENVOICE_MCP file.
@@ -1119,18 +1127,26 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
 
     @app.post("/v1/confirm")
     async def confirm(request: Request):
-        """The answer to a `confirm` event: {"id": ..., "approve": true|false}."""
+        """The answer to a `confirm` event: {"id": ..., "approve": true|false} or {"id": ..., "choice": ...}."""
         auth(request)
         try:
             body = json.loads(await request.body())
-            cid, approve = body["id"], body["approve"]
-            if not isinstance(cid, str) or not isinstance(approve, bool):
+            cid, key = body["id"], "choice" if "choice" in body else "approve"
+            approve = approval(body)
+            if not isinstance(cid, str) or approve is None:
                 raise ValueError
         except (ValueError, KeyError, TypeError):
             raise invalid() from None
         if not resolve(cid, approve):
             raise Fault(404, "not_found", "No action is waiting for that id.")
-        return dict(id=cid, approve=approve)
+        return {"id": cid, key: body[key]}
+
+    @app.post("/v1/task/stop")
+    async def task_stop(request: Request):
+        """Stops the running computer-use task (Labs). Computer use is in the Rust host only (host/macos-rust), so
+        this host never has one to stop."""
+        auth(request)
+        return dict(stopped=False)
 
     @app.websocket("/v1/listen")
     async def listen(ws: WebSocket):
@@ -1318,7 +1334,9 @@ def create_app(transport=None, vad_factory=None, mcp=None, speaker_factory=None)
                             await queue.put("reset")
                             continue
                         if isinstance(msg, dict) and msg.get("type") == "confirm":
-                            resolve(msg.get("id"), msg.get("approve") is True)
+                            resolve(msg.get("id"), approval(msg) is True)
+                            continue
+                        if msg == {"type": "task_stop"}:  # no computer use here (POST /v1/task/stop)
                             continue
                         if msg != {"type": "stop"}:
                             raise invalid()

@@ -210,7 +210,9 @@ fn respond_answers_typed_requests_with_history_and_selection() {
         "/v1/respond",
         &json!({"request_id": "r1", "text": "Now in French.", "output_language": "fr",
                 "history": [{"role": "user", "content": "Say hi."}, {"role": "assistant", "content": "Hi!"}],
-                "context": {"selected_text": "See you at 3."}})
+                "context": {"selected_text": "See you at 3."},
+                // Computer use (Labs) is not offered yet: a valid option changes nothing.
+                "computer": {"enabled": true, "input": "background", "apps": ["com.apple.mail"]}})
         .to_string(),
     );
     let (stream, payload) = a.chat();
@@ -275,6 +277,20 @@ fn respond_answers_typed_requests_with_history_and_selection() {
         ),
         (r#"{"text":"x","extra":1}"#, "bad_request"),
         (
+            r#"{"text":"x","computer":{"enabled":true,"extra":1}}"#,
+            "bad_request",
+        ),
+        (r#"{"text":"x","computer":{"enabled":1}}"#, "bad_request"),
+        // There is no approval that asks nothing.
+        (
+            r#"{"text":"x","computer":{"approval":"auto"}}"#,
+            "bad_request",
+        ),
+        (
+            r#"{"text":"x","computer":{"apps":["not a bundle id"]}}"#,
+            "bad_request",
+        ),
+        (
             r#"{"text":"x","output_language":"xx"}"#,
             "unsupported_option",
         ),
@@ -293,6 +309,23 @@ fn respond_answers_typed_requests_with_history_and_selection() {
         (status, &result["error"]["code"]),
         (404, &json!("not_found"))
     );
+    // A computer-use task's question takes a choice (Labs); none waits here.
+    for (body, status, code) in [
+        (r#"{"id":"nope","choice":"always"}"#, 404, "not_found"),
+        (r#"{"id":"nope","choice":"maybe"}"#, 400, "bad_request"),
+        (r#"{"id":"nope","choice":true}"#, 400, "bad_request"),
+        (r#"{"id":"nope"}"#, 400, "bad_request"),
+    ] {
+        let (got, result) = post(&a.host, "/v1/confirm", body).join().unwrap();
+        assert_eq!(
+            (got, &result["error"]["code"]),
+            (status, &json!(code)),
+            "{body}"
+        );
+    }
+    // The Stop button with no task running.
+    let (status, result) = post(&a.host, "/v1/task/stop", "").join().unwrap();
+    assert_eq!((status, result), (200, json!({"stopped": false})));
     let caps = capabilities(&a.host);
     assert!(
         caps["modes"]
@@ -858,4 +891,64 @@ fn a_spoken_yes_acts_before_its_label() {
     assert_eq!(last.unwrap()["result"]["tool_calls"][0]["approved"], true);
     stop(&mut ws);
     done(&mut ws);
+}
+
+// As POST /v1/confirm: a `choice` answers a waiting question on the socket,
+// and `task_stop` with no task running changes nothing.
+#[test]
+fn the_socket_takes_a_choice_and_a_task_stop() {
+    let a = Agent::launch(true);
+    let mut ws = a.host.connect("", &[]);
+    let mut input = start();
+    input["vad"]["model"] = json!("level");
+    input["options"] = json!({"mode": "respond", "request_id": "case"});
+    ready(&mut ws, input);
+    ws.send(Message::text(r#"{"type":"task_stop"}"#)).unwrap();
+    let say = |ws: &mut Socket, n: u64, text: &str| {
+        let audio = [(-6000i16).to_le_bytes().repeat(16 * 300), vec![0; 32 * 600]].concat();
+        for part in audio.chunks(64000) {
+            ws.send(Message::binary(part.to_vec())).unwrap();
+        }
+        assert_eq!(event(ws, "speech_start")["utterance"], n);
+        assert_eq!(event(ws, "speech_end")["utterance"], n);
+        let (asr, _) = request(&a.host.stub, "/v1/audio/transcriptions", 1 << 22);
+        reply(
+            asr,
+            200,
+            &json!({"text": text, "language": "en"}).to_string(),
+        );
+        assert_eq!(event(ws, "transcript")["raw"], text);
+    };
+    let choose = |ws: &mut Socket, choice: &str| {
+        let (chat, _) = a.chat();
+        reply(
+            chat,
+            200,
+            &streamed(&[], Some(("ring", r#"{"who":"Sam"}"#)), "tool_calls"),
+        );
+        let id = event(ws, "confirm")["id"].clone();
+        let answer = json!({"type": "confirm", "id": id, "choice": choice});
+        ws.send(Message::text(answer.to_string())).unwrap();
+    };
+    // The session is still there after the task_stop, and "yes" approves.
+    say(&mut ws, 1, "Ring Sam.");
+    choose(&mut ws, "yes");
+    assert_eq!(event(&mut ws, "tool")["name"], "ring");
+    let (chat, _) = a.chat();
+    reply(chat, 200, &streamed(&["Ringing Sam."], None, "stop"));
+    event(&mut ws, "delta");
+    let done = event(&mut ws, "final");
+    assert_eq!(done["result"]["tool_calls"][0]["approved"], true);
+    // A choice this question does not offer is a no.
+    say(&mut ws, 2, "Ring Sam again.");
+    choose(&mut ws, "always");
+    let (chat, payload) = a.chat();
+    let told = payload["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+    assert!(told.as_str().unwrap().starts_with("The user declined"));
+    reply(chat, 200, &streamed(&["Not ringing."], None, "stop"));
+    event(&mut ws, "delta");
+    let done = event(&mut ws, "final");
+    assert_eq!(done["result"]["tool_calls"][0]["approved"], false);
+    stop(&mut ws);
+    super::done(&mut ws);
 }

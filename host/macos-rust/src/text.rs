@@ -168,6 +168,7 @@ impl Text {
                 "output_language",
                 "history",
                 "context",
+                "computer",
             ],
         )
         .await
@@ -179,7 +180,7 @@ impl Text {
             return invalid();
         };
         let mut given = json!({"mode": "respond", "request_id": id});
-        for key in ["output_language", "history", "context"] {
+        for key in ["output_language", "history", "context", "computer"] {
             if let Some(v) = fields.get(key) {
                 given[key] = v.clone();
             }
@@ -284,23 +285,30 @@ impl futures_core::Stream for Events {
 
 /// POST /v1/confirm: the answer to a `confirm` event, `{"id", "approve"}`.
 pub async fn confirm(req: Request) -> Response {
-    let fields = match body(req, &["id", "approve"]).await {
+    let fields = match body(req, &["id", "approve", "choice"]).await {
         Ok(fields) => fields,
         Err(response) => return response,
     };
-    let (Some(Value::String(id)), Some(Value::Bool(approve))) =
-        (fields.get("id"), fields.get("approve"))
-    else {
+    let Some(Value::String(id)) = fields.get("id") else {
         return invalid();
     };
-    if !respond::resolve(id, *approve) {
+    // As the prototype: a `choice` (a computer-use task's question) goes before
+    // `approve`.
+    let (key, found) = match (fields.get("choice"), fields.get("approve")) {
+        (Some(Value::String(choice)), _) if respond::CHOICES.contains(&choice.as_str()) => {
+            ("choice", respond::choose(id, choice))
+        }
+        (None, Some(Value::Bool(approve))) => ("approve", respond::resolve(id, *approve)),
+        _ => return invalid(),
+    };
+    if !found {
         return fail(
             StatusCode::NOT_FOUND,
             "not_found",
             "No action is waiting for that id.",
         );
     }
-    Json(json!({"id": id, "approve": approve})).into_response()
+    Json(json!({"id": id, key: fields[key]})).into_response()
 }
 
 /// The request's JSON object, refused as Python's strict models refuse it:

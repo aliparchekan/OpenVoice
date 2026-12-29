@@ -278,7 +278,10 @@ fn start(value: Value, worker: Option<&Worker>) -> Result<Start> {
             return Err(SPEAK_OFF);
         }
         let given = |key: &str| value.get(key).is_some_and(|v| !crate::talk::falsy(v));
-        if options.mode != Mode::Respond || given("vad") || given("speakers") {
+        // No computer-use task runs inside a talk yet, so asking for both is
+        // refused, not left out in silence.
+        let tasks = value["options"]["computer"]["enabled"] == true;
+        if options.mode != Mode::Respond || given("vad") || given("speakers") || tasks {
             return Err(BAD);
         }
     }
@@ -334,7 +337,7 @@ pub(crate) fn options(given: Option<&Value>, worker: Option<&Worker>) -> Result<
     if options.is_some_and(|opts| {
         opts.keys().any(|k| match k.as_str() {
             "mode" | "request_id" | "replacements" | "speed" | "dictionary" | "language"
-            | "history" | "context" => false,
+            | "history" | "context" | "computer" => false,
             "form" => !summarizing,
             "output_language" => !translating && !responding,
             "clean_up" => !translating,
@@ -442,6 +445,9 @@ pub(crate) fn options(given: Option<&Value>, worker: Option<&Worker>) -> Result<
             .ok_or(BAD)?,
     };
     let context = Context::parse(value.get("context")).ok_or(BAD)?;
+    // Computer use (Labs) is not offered by this host yet: the option is
+    // checked as the prototype checks it and then has no effect.
+    crate::desktop::Computer::parse(value.get("computer")).ok_or(BAD)?;
     let style = context.style();
     // Python infers a style only for polish; translate's clean-up has none.
     let hinted = if mode == Mode::Polish {
@@ -896,9 +902,12 @@ impl<'a> Session<'a> {
                     return Ok(());
                 }
                 if message["type"] == "confirm" {
-                    if let Some(id) = message["id"].as_str() {
-                        respond::resolve(id, message["approve"] == true);
-                    }
+                    respond::take_answer(&message);
+                    return Ok(());
+                }
+                if message == json!({"type":"task_stop"}) {
+                    // The Stop button: stops the computer-use task, if one runs.
+                    crate::desktop::stop_task();
                     return Ok(());
                 }
                 if message != json!({"type":"stop"}) {

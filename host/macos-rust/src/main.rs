@@ -225,6 +225,7 @@ fn app(
             post(move |req: Request| respond_text.clone().respond(req)),
         )
         .route("/v1/confirm", post(text::confirm))
+        .route("/v1/task/stop", post(task_stop))
         .route(
             "/v1/jobs",
             get(move || async move { list.list() })
@@ -364,6 +365,12 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
         Json(json!({"error": {"code": code, "message": message, "retryable": false}})),
     )
         .into_response()
+}
+
+/// The Stop button: stops the running computer-use task (Labs) before its
+/// next action.
+async fn task_stop() -> Json<Value> {
+    Json(json!({"stopped": desktop::stop_task()}))
 }
 
 async fn method_error() -> Response {

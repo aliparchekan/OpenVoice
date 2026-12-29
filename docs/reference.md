@@ -46,6 +46,7 @@ Without a token, the host serves only this machine's own pages: a request whose 
 | `dictionary` | `DictTerm[]` (≤ 500) | `[]` | Names and jargon. Sent to the speech model as context where it supports that, and always to the LLM. |
 | `replacements` | `Replacement[]` (≤ 500) | `[]` | The user's own shortcuts, `{say, write}` (`say` ≤ 100 characters, `write` ≤ 2000): whenever `say` is heard as whole words, in any case, `write` is written instead ("btw" → "by the way", "my email" → the address). Applied in `transcribe`, `polish` and `summarize` (after recognition and clean-up, so the model never sees the expansion) and in `translate` (before translating; `write` is kept as it is). Not used in `respond`. `raw` keeps what was said. |
 | `context` | `AppContext` | none | Where the text will go. |
+| `computer` | `ComputerOptions` | off | Labs, Rust host only (see [Computer use](#computer-use-labs)): `{"enabled": false, "input": "background" \| "foreground", "apps": [bundle ids approved "always", ≤ 100]}`. Checked strictly: an unknown field is `bad_request`. |
 
 `DictTerm`: `{ "term": "WorkSwarm", "aliases": ["work swarm", "works for"] }`. `term` is the spelling to output. `aliases` are known mishearings the LLM may map to it.
 
@@ -180,10 +181,10 @@ Response: `200 DictateResult`, or an error as above. This is the whole MVP: reco
   - Options: `output_language` (optional reply language) and `context.selected_text` (text the request is about).
   - The result adds `tool_calls: [{name, arguments, ms, approved?}]`; `approved` is present for actions that needed confirmation. If no answer is produced, `text` is empty and the warning is `respond_failed`.
 - **`history`:** a list of `{role: "user"|"assistant", content}`, up to 20 turns. It carries the earlier conversation, so a request can be a follow-up ("now in Chinese", "shorter").
-- **`POST /v1/respond`:** a typed request or follow-up. JSON body `{text, history?, output_language?, context?, request_id?}`. Same result shape as `/v1/dictate`.
+- **`POST /v1/respond`:** a typed request or follow-up. JSON body `{text, history?, output_language?, context?, computer?, request_id?}`. Same result shape as `/v1/dictate`.
 - **Streaming:** add `?stream=1` to `/v1/dictate` or `/v1/respond`. The response is `text/event-stream` with these events, in order:
   - `transcript` `{raw, language}`: speech only, right after recognition
-  - `confirm` `{id, name, label, arguments, timeout_s}`: an action waits for the user (see below)
+  - `confirm` `{id, name, label, arguments, timeout_s, kind?, choices?}`: an action waits for the user (see below)
   - `tool` `{name, arguments}`: when a lookup or action starts
   - `delta` `{text}`: pieces of the answer as they are written
   - `final` `<result>`: the same object as the non-streaming response
@@ -200,10 +201,18 @@ Response: `200 DictateResult`, or an error as above. This is the whole MVP: reco
 - **Which tools ask first:** with `"confirm": "auto"` (the default), the host trusts the server's `readOnlyHint`. A tool marked read-only runs without a prompt. Other tools send a `confirm` event and wait.
   - Set `"confirm": "always"` to prompt for every call to that server, even if its annotations mark the tool read-only. Unsupported values log a warning and fall back to `"auto"`.
 - **Answering:**
-  - `POST /v1/confirm` with `{"id", "approve": true|false}`.
-  - In a listening session, `{"type": "confirm", "id", "approve"}`, or simply say yes or no.
+  - `POST /v1/confirm` with `{"id", "approve": true|false}`, or `{"id", "choice"}` for a question with `choices`.
+  - In a listening session, `{"type": "confirm", "id", "approve"}` or `{"type": "confirm", "id", "choice"}`, or simply say yes or no.
   - No answer within `timeout_s` (60 s) counts as no. A declined action does not run, and the model says so.
 - **Without a stream** (plain `POST /v1/respond` or `/v1/dictate`), nobody can be asked, so actions are declined. Read-only tools still run.
+
+### Computer use (Labs)
+
+Respond mode is to do tasks in the apps on the user's Mac, on the Rust host (`host/macos-rust`) only. So far that host checks the `computer` option and takes the messages below; it cannot run a task yet.
+
+- **The option:** `computer` on `/v1/listen` and `POST /v1/respond`. The Python host does not know it and answers `400` to the whole request.
+- **Questions with choices:** a `confirm` event may carry `kind` and `choices`. Answer with a `choice`. `approve: true` is the question's first choice, its mildest yes, and `approve: false` is `no`. A choice the question did not offer is `no`.
+- **Stopping:** `POST /v1/task/stop` returns `{"stopped": true}` when a task was running, `false` otherwise (always `false` on the Python host, which has no computer use). In a listening session, `{"type": "task_stop"}` does the same.
 
 ### Notes folders
 
@@ -280,7 +289,8 @@ This is the one streaming route (#47). The client streams the microphone. The ho
 | audio | after `start`, continuously, silence included | Raw PCM16 LE, 16 kHz, mono. Any length up to 64000 bytes (2 s), in whole samples (an even number of bytes). |
 | `{"type": "stop"}` | the user ends the session | The utterance in progress ends; the host answers everything queued, sends `done` and closes with 1000. |
 | `{"type": "reset"}` | respond mode | Forgets the conversation. The host answers `reset`. |
-| `{"type": "confirm", "id": "...", "approve": true}` | after a `confirm` event | Answers it (see MCP tools above). |
+| `{"type": "confirm", "id": "...", "approve": true}` | after a `confirm` event | Answers it (see MCP tools above). For a question with `choices`, send `"choice"` instead. |
+| `{"type": "task_stop"}` | while a computer-use task runs | Stops it before its next action (see [Computer use](#computer-use-labs)). Nothing happens when none runs. |
 | `{"type": "played", "ms": 1234}` | talking (Labs), while the voice plays | The milliseconds of voice played in the whole session (see Talking below). |
 
 - **`vad`:**
@@ -308,7 +318,7 @@ This is the one streaming route (#47). The client streams the microphone. The ho
 | `tool` | `utterance`, `name`, `arguments` | respond mode: a lookup or action starts |
 | `delta` | `utterance`, `text` | respond mode: a piece of the answer |
 | `reset` | | the answer to `reset` |
-| `confirm` | `utterance`, `id`, `name`, `label`, `arguments`, `timeout_s` | an action waits for the user |
+| `confirm` | `utterance`, `id`, `name`, `label`, `arguments`, `timeout_s`, `kind`?, `choices`? | an action waits for the user |
 | `transcript` with `answer` | `utterance`, `raw`, `answer`: `"yes"` or `"no"` | the user spoke a reply to a `confirm` |
 
 `start_ms` and `end_ms` are positions in the session's audio, in milliseconds from its first audio byte. They include the ~256 ms kept from before speech started, so `start_ms` to `end_ms` is exactly the audio the host recognised.
@@ -355,7 +365,7 @@ In respond mode the session keeps the conversation (20 turns) for the life of th
 - Labels are a hint for display, notes and the conversation. They never authorise an action.
 
 **Talking** (Labs, opt-in; when `GET /v1/capabilities` shows `listen.talk: true`): with `"talk": true` in `start`, the answers of a respond-mode session are spoken, and the user can talk over them. The rules, and what an interruption does to an action: [full-duplex](subsystems/full-duplex.md).
-- It is on only when the host runs with `OPENVOICE_LABS=1` and `OPENVOICE_TTS_URL`; otherwise `start` gets `speak_off`. The host has its own rules for when a turn ends, so `vad` and `speakers` can't be sent with it, and the mode must be `respond` (`bad_request`).
+- It is on only when the host runs with `OPENVOICE_LABS=1` and `OPENVOICE_TTS_URL`; otherwise `start` gets `speak_off`. The host has its own rules for when a turn ends, so `vad` and `speakers` can't be sent with it, nor can `computer.enabled: true` (no computer-use task runs in a talk), and the mode must be `respond` (`bad_request`).
 - `ready` has `"voice": {"encoding": "pcm_s16le", "sample_rate": 24000, "channels": 1}`. Binary frames from the host are the voice in that format, sent faster than it plays: queue it.
 - The client keeps sending the microphone while the voice plays, with its own playback removed (echo cancellation).
 - The client sends `{"type": "played", "ms": 1234}`, the milliseconds of voice played in the whole session, about every 50 ms while it plays. The host needs it to know whether the user is talking over the voice, and what they heard. Voice dropped at `voice_stop` is not played, so it does not count.
