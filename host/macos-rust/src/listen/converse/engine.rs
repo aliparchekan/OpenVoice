@@ -4,9 +4,9 @@
 // through `Engine`: what was said, the answer to a turn, and the voice for
 // a piece of it.
 //
-// There is one kind of engine today, a pipeline of three model servers:
-// speech to text, the text model, and a voice. A model that hears and
-// speaks by itself would be a second kind here, with the session unchanged.
+// It is a pipeline of three model servers: speech to text, the text model,
+// and a voice. A model that hears and speaks by itself also decides the
+// turns, so it has a session of its own (live.rs), which only uses `hear`.
 use super::{
     super::{Failure, Options, Result, Waiter, process},
     Answering,
@@ -52,8 +52,16 @@ impl Engine {
     /// voice, a yes or no. As a transcription: without coughs, then with
     /// the shortcuts. Empty when nothing was said, or recognition failed.
     pub(super) async fn hear(&self, pcm: Vec<u8>) -> String {
+        self.recognize(pcm).await.unwrap_or_default()
+    }
+
+    /// The same, where a failure is not the same as no words: its code.
+    pub(super) async fn recognize(
+        &self,
+        pcm: Vec<u8>,
+    ) -> std::result::Result<String, &'static str> {
         if pcm.iter().all(|&b| b == 0) {
-            return String::new();
+            return Ok(String::new());
         }
         let options = &self.options;
         let prompt = options.dictionary.prompt();
@@ -61,10 +69,7 @@ impl Engine {
             .worker
             .recognize(&pcm, options.fast, prompt.as_deref(), &options.language)
             .await;
-        match heard {
-            Ok((raw, _)) => options.replacements.apply(&noise::without_noise(&raw)),
-            Err(_) => String::new(),
-        }
+        heard.map(|(raw, _)| options.replacements.apply(&noise::without_noise(&raw)))
     }
 
     /// Recognises a turn and writes its answer, as any respond-mode

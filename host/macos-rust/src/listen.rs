@@ -274,7 +274,7 @@ fn start(value: Value, worker: Option<&Worker>) -> Result<Start> {
         Some(flag) => flag.as_bool().ok_or(BAD)?,
     };
     if talk {
-        if !worker.is_some_and(Worker::can_speak) {
+        if !worker.is_some_and(Worker::can_talk) {
             return Err(SPEAK_OFF);
         }
         let given = |key: &str| value.get(key).is_some_and(|v| !crate::talk::falsy(v));
@@ -550,6 +550,10 @@ async fn capture(ws: &mut WebSocket, worker: Option<&Worker>) -> Result<()> {
         return Err(UNSUPPORTED);
     }
     if let (true, Some(worker)) = (config.talk, worker) {
+        if let Some(url) = worker.live() {
+            worker.warm_session(worker.has_fast(), false, false, false);
+            return converse::live::converse(ws, worker, url, config.options).await;
+        }
         worker.warm_session(worker.has_fast(), true, false, true);
         return converse::converse(ws, worker, config.options).await;
     }
