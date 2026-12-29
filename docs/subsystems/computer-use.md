@@ -65,6 +65,7 @@ Every task asks. There is no setting that asks nothing: a tool that changes anyt
   - Return, Enter or a ⌘ or ⌃ shortcut in a messaging or mail app, or in a window titled like a compose window ("New Message", "Re:", "Fwd:", "Reply", ...);
   - in every app, Delete, Backspace and any ⌘ or ⌃ shortcut that is not on the list of harmless ones (`HARMLESS` in `policy.rs`: select all, copy, find, tabs, zoom, ...); the question names the key;
   - quitting an app, moving files, moving files to the Trash, and running one of the user's shortcuts.
+  - a web link the model writes after it has seen something of this Mac, when the site is not one the user named or the link's query has words that are not theirs: text on a page or in a file could have asked for it, to carry off what else was read. The question shows the site and the link. A site counts as named by its address, and then any path on it opens; or by its name alone ("YouTube"), and then only its front page and its search do, since everyday words can be the name of anyone's site.
 - A plan or app question waits up to 120 s, an action question 60 s. No answer is no. A plain `POST /v1/respond` without a stream can't ask, so there every question is answered no and the task ends refused.
 - `approve: true` picks a question's mildest yes (for an app: this session). A choice that was not offered is no.
 - Approval matches on bundle id, never on an app's display name; the question names the app by its display name.
