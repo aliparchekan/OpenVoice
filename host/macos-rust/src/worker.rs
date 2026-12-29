@@ -29,9 +29,7 @@ pub struct Worker {
     embed: Option<Route>,
     /// The voice (Labs until Speak): OPENVOICE_LABS=1 and OPENVOICE_TTS_URL.
     tts: Option<Route>,
-    /// Labs: the model that drives the Mac. The task loop that asks it is
-    /// not ported yet, so for now its settings are only checked at start-up.
-    #[allow(dead_code)]
+    /// Labs: the model that drives the Mac.
     cua: Option<Route>,
     seconds: usize,
     models: Arc<Models>,
@@ -184,7 +182,9 @@ fn app_route(stage: &str, url: &str, model: &str, key: Option<&str>) -> io::Resu
 
 /// The prototype's `cua` route, only with OPENVOICE_LABS=1: the text model unless
 /// OPENVOICE_CUA_URL or OPENVOICE_CUA_MODEL name another. It inherits the
-/// text model's key only while its URL is the text model's.
+/// text model's key only while its URL is the text model's. This model reads
+/// the user's screen, so off this device only OPENVOICE_CUA_URL names it:
+/// with a text model there and no such URL, computer use is off.
 fn cua_route(llm: &Route) -> io::Result<Option<Route>> {
     if env::var_os("OPENVOICE_LABS").is_none_or(|v| v != "1") {
         return Ok(None);
@@ -194,7 +194,11 @@ fn cua_route(llm: &Route) -> io::Result<Option<Route>> {
             .is_some_and(|u| u.trim_end_matches('/') == llm.base)
     });
     let key = llm.key.as_deref().filter(|_| same);
-    app_route("CUA", &llm.base, &llm.model, key).map(Some)
+    let route = app_route("CUA", &llm.base, &llm.model, key)?;
+    if !local(&route.base) && env::var_os("OPENVOICE_CUA_URL").is_none() {
+        return Ok(None);
+    }
+    Ok(Some(route))
 }
 
 const UNAVAILABLE: &str = "backend_unavailable";
@@ -1019,6 +1023,55 @@ impl Worker {
         }
     }
 
+    /// Labs: this host has a computer-use model (OPENVOICE_LABS=1).
+    pub fn has_cua(&self) -> bool {
+        self.cua.is_some()
+    }
+
+    /// The computer-use model runs on this Mac.
+    pub fn cua_local(&self) -> bool {
+        self.cua.as_ref().is_some_and(|route| local(&route.base))
+    }
+
+    /// A done task's line is written from the screen, and a text model off
+    /// this Mac that isn't also the computer-use model has no consent to
+    /// see it.
+    pub fn screen_stays_from_chat(&self) -> bool {
+        match (&self.chat, &self.cua) {
+            (Some(chat), Some(cua)) => hidden_from(chat, cua),
+            _ => false,
+        }
+    }
+
+    /// One chat request to the computer-use model, which gets its name
+    /// here: the status and the body (at most 1 MiB), or `None` when the
+    /// server cannot be reached.
+    pub async fn cua_chat(&self, mut body: Value) -> Option<(u16, String)> {
+        let route = self.cua.as_ref()?;
+        body["model"] = json!(route.model);
+        let mut response = route
+            .request(&self.client, Method::POST, "/v1/chat/completions")
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .ok()?;
+        let (status, mut text) = (response.status().as_u16(), Vec::new());
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if text.len() + chunk.len() > 1 << 20 {
+                return None;
+            }
+            text.extend_from_slice(&chunk);
+        }
+        Some((status, String::from_utf8(text).ok()?))
+    }
+
+    /// One short answer from the text model (not streamed).
+    pub async fn chat_once(&self, body: Value) -> Option<Value> {
+        self.chat_response(self.chat.as_ref()?, body.to_string(), 1 << 20)
+            .await
+    }
+
     pub async fn chat_stream(&self, body: String) -> Option<reqwest::Response> {
         let route = self.chat.as_ref()?;
         let response = route
@@ -1119,6 +1172,14 @@ fn host(url: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Whether what a task read on the screen stays from the text model: it is
+/// off this Mac and is not the computer-use model itself. Another model on
+/// the same server is another model (the prototype compared the servers
+/// only).
+fn hidden_from(chat: &Route, cua: &Route) -> bool {
+    !local(&chat.base) && (chat.base != cua.base || chat.model != cua.model)
+}
+
 /// On this Mac, as Python's `Route.local`.
 fn local(url: &str) -> bool {
     matches!(host(url).as_str(), "127.0.0.1" | "localhost" | "::1")
@@ -1158,5 +1219,38 @@ mod room_tests {
             assert_eq!(capped(400, &context), python, "{context}");
         }
         assert_eq!(capped(400, &json!(399)), Some(json!(399)));
+    }
+}
+
+#[cfg(test)]
+mod screen_tests {
+    use super::{Route, hidden_from};
+
+    fn route(base: &str, model: &str) -> Route {
+        Route {
+            base: base.into(),
+            model: model.into(),
+            key: None,
+        }
+    }
+
+    #[test]
+    fn the_screen_stays_from_a_text_model_off_this_mac_that_does_not_drive_it() {
+        let cloud = route("https://models.example", "text");
+        // The same model on the same server drives the Mac itself: it has seen the screen.
+        assert!(!hidden_from(&cloud, &cloud));
+        assert!(hidden_from(
+            &cloud,
+            &route("http://127.0.0.1:8108", "local")
+        ));
+        // Another model on the same server is another model.
+        assert!(hidden_from(
+            &cloud,
+            &route("https://models.example", "vision")
+        ));
+        // A text model on this Mac may see it, whatever drives the Mac.
+        let here = route("http://127.0.0.1:8101", "text");
+        assert!(!hidden_from(&here, &cloud));
+        assert!(!hidden_from(&here, &here));
     }
 }

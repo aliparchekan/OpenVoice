@@ -939,6 +939,66 @@ same labels for a three-voice recording, overlaps included; only the order
 of the `speaker` object's keys differs. CI has neither, so the listen tests
 use a test labeller (`OPENVOICE_EXPERIMENTAL_SPEAKERS=fake`).
 
+## Computer use (Labs)
+
+Agent mode does a task in the apps on this Mac, as the task loop of a
+Python prototype did (it was never in the Python host):
+what it does, its limits and what it never does are in
+[computer-use](../../docs/subsystems/computer-use.md). With
+`OPENVOICE_LABS=1` and `OPENVOICE_CUA_PYTHON` naming the Python of the
+user's engine build, capabilities show `computer: {"enabled": true}` and a
+respond request that sends `computer.enabled: true` is offered `do_on_mac`.
+The computer-use model is the text model unless `OPENVOICE_CUA_URL`,
+`OPENVOICE_CUA_MODEL` and `OPENVOICE_CUA_KEY` name another; off this
+device only `OPENVOICE_CUA_URL` names it, else computer use is off;
+`OPENVOICE_CUA_IMAGES=1` sends it screenshots too. Without Labs these
+settings do nothing, and a valid `computer` option changes nothing.
+
+The engine worker stays in Python (`host/workers/desktop_worker.py`): the
+host carries its source and runs it as `python -I -c`, under the engine's
+own interpreter. `OPENVOICE_CUA_WORKER` names a script to run in its place,
+for the tests and for work on the worker.
+
+Each part is compared with the Python code itself.
+`tests/fixtures/desktop_parity.py` checks the functions (the checks before
+an action, the stop words, reading a reply, the screen text and its
+changed lines, the prompt text byte for byte). `tests/fixtures/desktop_runs.py`
+runs the Python loop's own tests on a controlled clock and records every
+call of every run; `src/desktop/task.rs` replays those runs and must make
+the same calls in the same order, send the model the same text and end the
+same way. The runs a fix below
+changed are named there and have their own tests. The prototype's files are kept
+in `tests/fixtures/desktop_prototype`, only for these two scripts; run them
+from the repository root with `PYTHONPATH=.`.
+The listen tests drive the host with a stand-in worker in `sh`.
+
+Unlike the prototype:
+
+- **Every task asks.** The prototype's approval "auto", which asks nothing,
+  is not ported (D-009); its tests for that mode are recorded with every
+  question answered yes.
+- An explicit `choice: "yes"` to an app question, which offers "session",
+  "always" and "no", is a no; only `approve: true` picks the mildest yes.
+- The result of a done task stays from a text model off this Mac unless it
+  is the computer-use model itself, the same model on the same server.
+- A plan's look at an app takes the checks a read takes (the never list, the
+  app question); the prototype read it unasked.
+- A form is not sent while one of its fields is missing, is not set as asked, or
+  shows other text than was typed, or none that can be read. A
+  "done" after new actions that failed is checked against the app again. A link
+  that failed to open may be opened again. Old messages with a screenshot are
+  dropped too when the context is full.
+- The worker's `open_file` opens documents, pictures, sound and video only,
+  never a script or program. Its `open_folder` goes through the home-folder check, Library is
+  off limits in any letter case, a file is never read whole, and text that
+  starts with a dash cannot be taken for an option of `osascript`.
+- The host prints nothing while a task runs; a model reply whose `app` is
+  not text is "not found" where Python raises; a key press of an invisible
+  character is refused.
+
+Not ported: holding a request a pause cut off, and the task instructions on
+the keep-warm request.
+
 ## Remaining gaps
 
 Chinese names a dictionary lacks and PDF layout as Python finds them (see

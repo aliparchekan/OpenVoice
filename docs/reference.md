@@ -46,7 +46,7 @@ Without a token, the host serves only this machine's own pages: a request whose 
 | `dictionary` | `DictTerm[]` (≤ 500) | `[]` | Names and jargon. Sent to the speech model as context where it supports that, and always to the LLM. |
 | `replacements` | `Replacement[]` (≤ 500) | `[]` | The user's own shortcuts, `{say, write}` (`say` ≤ 100 characters, `write` ≤ 2000): whenever `say` is heard as whole words, in any case, `write` is written instead ("btw" → "by the way", "my email" → the address). Applied in `transcribe`, `polish` and `summarize` (after recognition and clean-up, so the model never sees the expansion) and in `translate` (before translating; `write` is kept as it is). Not used in `respond`. `raw` keeps what was said. |
 | `context` | `AppContext` | none | Where the text will go. |
-| `computer` | `ComputerOptions` | off | Labs, Rust host only (see [Computer use](#computer-use-labs)): `{"enabled": false, "input": "background" \| "foreground", "apps": [bundle ids approved "always", ≤ 100]}`. Checked strictly: an unknown field is `bad_request`. |
+| `computer` | `ComputerOptions` | off | Labs, Rust host only: let respond mode do tasks in the Mac's apps (see [Computer use](#computer-use-labs)). `{"enabled": false, "input": "background" \| "foreground", "apps": [bundle ids approved "always", ≤ 100]}`. Checked strictly: an unknown field is `bad_request`. |
 
 `DictTerm`: `{ "term": "WorkSwarm", "aliases": ["work swarm", "works for"] }`. `term` is the spelling to output. `aliases` are known mishearings the LLM may map to it.
 
@@ -179,6 +179,7 @@ Response: `200 DictateResult`, or an error as above. This is the whole MVP: reco
   - With tools enabled (`OPENVOICE_TOOLS=1` on the host, off by default because the query leaves the device), the model may call `get_weather` (wttr.in) and `web_search` (Wikipedia API; set `OPENVOICE_CONTACT` to a project URL or email, as Wikimedia's robot policy asks). They are not offered when the request has `context.selected_text`, so the model cannot copy the selection into a lookup. Lookups use the system proxy if one is set. `GET /v1/capabilities` reports `tools.enabled`.
   - With MCP servers configured (`OPENVOICE_MCP`, see below), their tools are offered too.
   - Options: `output_language` (optional reply language) and `context.selected_text` (text the request is about).
+  - With computer use on (Labs, see [below](#computer-use-labs)), the model may call `do_on_mac` to do a task in the Mac's apps.
   - The result adds `tool_calls: [{name, arguments, ms, approved?}]`; `approved` is present for actions that needed confirmation. If no answer is produced, `text` is empty and the warning is `respond_failed`.
 - **`history`:** a list of `{role: "user"|"assistant", content}`, up to 20 turns. It carries the earlier conversation, so a request can be a follow-up ("now in Chinese", "shorter").
 - **`POST /v1/respond`:** a typed request or follow-up. JSON body `{text, history?, output_language?, context?, computer?, request_id?}`. Same result shape as `/v1/dictate`.
@@ -187,6 +188,7 @@ Response: `200 DictateResult`, or an error as above. This is the whole MVP: reco
   - `confirm` `{id, name, label, arguments, timeout_s, kind?, choices?}`: an action waits for the user (see below)
   - `tool` `{name, arguments}`: when a lookup or action starts
   - `delta` `{text}`: pieces of the answer as they are written
+  - `task` and `step`: a computer-use task starts, takes a step, and ends (see [Computer use](#computer-use-labs))
   - `final` `<result>`: the same object as the non-streaming response
     - In respond mode, `final.text` is what to insert and can differ slightly from the joined `delta`s: an intro line such as "Sure, here's a reply:" and Markdown line-break spaces are removed. Show the `delta`s as a live preview, then replace them with `final.text`.
   
@@ -208,11 +210,18 @@ Response: `200 DictateResult`, or an error as above. This is the whole MVP: reco
 
 ### Computer use (Labs)
 
-Respond mode is to do tasks in the apps on the user's Mac, on the Rust host (`host/macos-rust`) only. So far that host checks the `computer` option and takes the messages below; it cannot run a task yet.
+Respond mode can do a task in the apps on the user's Mac through openJiuwen Computer Use: how it works, its limits and what it never does are in [computer-use](subsystems/computer-use.md).
 
-- **The option:** `computer` on `/v1/listen` and `POST /v1/respond`. The Python host does not know it and answers `400` to the whole request.
-- **Questions with choices:** a `confirm` event may carry `kind` and `choices`. Answer with a `choice`. `approve: true` is the question's first choice, its mildest yes, and `approve: false` is `no`. A choice the question did not offer is `no`.
-- **Stopping:** `POST /v1/task/stop` returns `{"stopped": true}` when a task was running, `false` otherwise (always `false` on the Python host, which has no computer use). In a listening session, `{"type": "task_stop"}` does the same.
+- **Where:** the Rust host (`host/macos-rust`) only. `GET /v1/capabilities` shows `computer: {"enabled": true}` on a host that can do tasks and no `computer` otherwise. The Python host does not know the `computer` option and answers `400` to the whole request, so send the option only to a host that shows it.
+- **When:** the host runs with `OPENVOICE_LABS=1` and `OPENVOICE_CUA_PYTHON` (the Python of the user's engine build), and the request sends `computer.enabled: true`. The text model is first asked whether the request asks for something to be done on the Mac now; if so, it is offered `do_on_mac(task)`, except for requests with `context.selected_text` or passages from the user's notes. Its tool result is the task's one-line result (only "Done." for a done task when the text model is off this device and is not the computer-use model: that result is written from the screen), and the model's answer follows as usual.
+- **The model:** the `cua` route, `OPENVOICE_CUA_URL`, `OPENVOICE_CUA_MODEL` and `OPENVOICE_CUA_KEY` (default: the text model, while that runs on this device: a model elsewhere reads the screen only when `OPENVOICE_CUA_URL` names it, otherwise computer use is off). `OPENVOICE_CUA_IMAGES=1` sends it screenshots too.
+- **One task per host.** A second one while a task runs gets a result saying the Mac is busy.
+- **It always asks.** The plan, each app the first time, and any action that sends, buys, deletes, quits an app, moves files or runs a shortcut. There is no setting that asks nothing ([D-009](decisions/D-009-ask-before-acting.md)).
+- **Events**, in the stream or on the socket (with `utterance`):
+  - `task` `{state: "started", text}` with the task, then `{state: "ended", text, status, always_apps}`: `text` is the result line; `status` is `done`, `stopped`, `limit`, `refused` or `failed`; `always_apps` lists the bundle ids the user approved "Always" during the task, for the app to keep and send back in `computer.apps`.
+  - `step` `{n, app, action, text}`: an action is about to run.
+  - `confirm` with `kind` (`"plan"`, `"app"` or `"action"`) and `choices` (`["session", "always", "no"]` for an app, `["yes", "no"]` otherwise). Answer with a `choice`. `approve: true` is the question's first choice, its mildest yes, and `approve: false` is `no`. A choice the question did not offer is `no`. A plan or app question waits 120 s (`timeout_s`), an action one 60 s; no answer is no. Without a stream nothing can be asked, so the plan is declined.
+- **Stopping:** `POST /v1/task/stop` returns `{"stopped": true}` when a task was running, `false` otherwise (always `false` on the Python host, which has no computer use). In a listening session, `{"type": "task_stop"}` does the same. The action in flight finishes; no other starts.
 
 ### Notes folders
 
@@ -320,6 +329,7 @@ This is the one streaming route (#47). The client streams the microphone. The ho
 | `reset` | | the answer to `reset` |
 | `confirm` | `utterance`, `id`, `name`, `label`, `arguments`, `timeout_s`, `kind`?, `choices`? | an action waits for the user |
 | `transcript` with `answer` | `utterance`, `raw`, `answer`: `"yes"` or `"no"` | the user spoke a reply to a `confirm` |
+| `task`, `step` | `utterance`, as in [Computer use](#computer-use-labs) | respond mode: a computer-use task starts, steps, ends |
 
 `start_ms` and `end_ms` are positions in the session's audio, in milliseconds from its first audio byte. They include the ~256 ms kept from before speech started, so `start_ms` to `end_ms` is exactly the audio the host recognised.
 
@@ -390,7 +400,7 @@ What differs from a session without `talk`:
 
 ## Settings
 
-The host reads these environment variables at start-up. The others are described where they apply: `OPENVOICE_TOKEN` ([Auth](#auth)), `OPENVOICE_STYLES` (App-aware styles), `OPENVOICE_TOOLS` and `OPENVOICE_CONTACT` (respond mode), `OPENVOICE_MCP` ([MCP tools](#mcp-tools-and-confirmations)), `OPENVOICE_NOTES`, `OPENVOICE_DATA_DIR`, `OPENVOICE_EMBED_URL` and `OPENVOICE_EMBED_MODEL` ([Notes folders](#notes-folders)), `OPENVOICE_MAX_SESSIONS` (`/v1/listen`), `OPENVOICE_LABS`, `OPENVOICE_DIAR_LIB` and `OPENVOICE_DIAR_MODEL` (speaker labels), and `OPENVOICE_LABS` with `OPENVOICE_TTS_URL` (speech output).
+The host reads these environment variables at start-up. The others are described where they apply: `OPENVOICE_TOKEN` ([Auth](#auth)), `OPENVOICE_STYLES` (App-aware styles), `OPENVOICE_TOOLS` and `OPENVOICE_CONTACT` (respond mode), `OPENVOICE_MCP` ([MCP tools](#mcp-tools-and-confirmations)), `OPENVOICE_NOTES`, `OPENVOICE_DATA_DIR`, `OPENVOICE_EMBED_URL` and `OPENVOICE_EMBED_MODEL` ([Notes folders](#notes-folders)), `OPENVOICE_MAX_SESSIONS` (`/v1/listen`), `OPENVOICE_LABS`, `OPENVOICE_DIAR_LIB` and `OPENVOICE_DIAR_MODEL` (speaker labels), `OPENVOICE_LABS` with `OPENVOICE_TTS_URL` (speech output), and `OPENVOICE_LABS` with `OPENVOICE_CUA_PYTHON`, `OPENVOICE_CUA_URL`, `OPENVOICE_CUA_MODEL`, `OPENVOICE_CUA_KEY` and `OPENVOICE_CUA_IMAGES` ([computer use](#computer-use-labs)).
 
 | Setting | Default | Meaning |
 |---|---|---|

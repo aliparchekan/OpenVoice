@@ -108,6 +108,12 @@ impl DesktopWorker {
         })
     }
 
+    /// Whether the worker that answered last still runs.
+    pub async fn alive(&self) -> bool {
+        let mut state = self.state.lock().await;
+        (state.process.as_mut()).is_some_and(|p| matches!(p.child.try_wait(), Ok(None)))
+    }
+
     /// One request and its reply's `result`. Calls run one at a time.
     pub async fn call(&self, op: &str, args: Value) -> Result<Value, WorkerError> {
         let mut state = self.state.lock().await;

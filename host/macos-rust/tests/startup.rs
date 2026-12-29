@@ -430,7 +430,8 @@ fn the_computer_use_route_is_read_only_with_labs() {
         &mut cua(true),
         "OPENVOICE_CUA_URL must use https to send its API key off this device.",
     );
-    // By default it is the text model, with the text model's key.
+    // By default it is the text model; one off this device gets no screens,
+    // and the host starts all the same.
     accepted(
         app_command()
             .env("OPENVOICE_LABS", "1")
