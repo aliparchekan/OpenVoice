@@ -867,6 +867,30 @@ pub fn spoken(term: &str) -> Option<String> {
     (parts.len() > 1).then(|| parts.join(" ").to_ascii_lowercase())
 }
 
+/// A string as Python's `json.dumps` writes it: ASCII only.
+pub(crate) fn py_ascii_string(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            ' '..='~' => out.push(c),
+            c => {
+                let mut units = [0u16; 2];
+                for u in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{u:04x}"));
+                }
+            }
+        }
+    }
+    out.push('"');
+}
+
 /// Python's `json.dumps(list_of_str)`: ASCII only, `", "` between.
 fn dumps(words: &[String]) -> String {
     let mut out = String::from("[");
@@ -874,26 +898,7 @@ fn dumps(words: &[String]) -> String {
         if i > 0 {
             out.push_str(", ");
         }
-        out.push('"');
-        for c in w.chars() {
-            match c {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                '\u{8}' => out.push_str("\\b"),
-                '\u{c}' => out.push_str("\\f"),
-                ' '..='~' => out.push(c),
-                c => {
-                    let mut units = [0u16; 2];
-                    for u in c.encode_utf16(&mut units) {
-                        out.push_str(&format!("\\u{u:04x}"));
-                    }
-                }
-            }
-        }
-        out.push('"');
+        py_ascii_string(&mut out, w);
     }
     out.push(']');
     out
@@ -1469,13 +1474,17 @@ pub struct Notes(Arc<Inner>);
 /// Python's `notes_db`: OPENVOICE_DATA_DIR (default `~/.openvoice`), then
 /// notes.sqlite.
 fn notes_db() -> PathBuf {
+    data_dir().join("notes.sqlite")
+}
+
+/// OPENVOICE_DATA_DIR as Python reads it: `~/.openvoice` by default.
+pub(crate) fn data_dir() -> PathBuf {
     let dir = std::env::var("OPENVOICE_DATA_DIR").unwrap_or_else(|_| "~/.openvoice".into());
-    let dir = if dir.is_empty() {
+    if dir.is_empty() {
         PathBuf::from(".")
     } else {
         expand_user(&dir)
-    };
-    dir.join("notes.sqlite")
+    }
 }
 
 impl Notes {

@@ -434,7 +434,7 @@ components:
     ComputerOptions:
       type: object
       additionalProperties: false
-      description: "Labs, Rust host only: checked strictly; no task can run yet"
+      description: "Labs, Rust host only: let respond mode do tasks in the Mac's apps (do_on_mac). Needs OPENVOICE_LABS=1 and OPENVOICE_CUA_PYTHON on the host, which then shows computer.enabled in its capabilities. Every task asks for its plan, each new app and risky actions"
       properties:
         enabled: { type: boolean, default: false }
         input: { type: string, enum: [background, foreground], default: background }
@@ -573,6 +573,11 @@ components:
             enabled: { type: boolean }
             modes: { type: array, items: { type: string } }
             max_seconds: { type: integer }
+        computer:
+          type: object
+          description: "Labs, Rust host: present on a host that can do tasks in the Mac's apps (OPENVOICE_LABS=1 and OPENVOICE_CUA_PYTHON). Send the computer option only to such a host"
+          properties:
+            enabled: { type: boolean }
         speak:
           type: object
           description: Speech output, POST /v1/speak (Labs, with OPENVOICE_LABS=1 and OPENVOICE_TTS_URL)

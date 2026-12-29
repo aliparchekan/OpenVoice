@@ -31,6 +31,7 @@ One doc per subsystem, grouped by the layers in the [architecture overview](../a
 | --- | --- | --- |
 | [Translation](translation.md) | Real-time translation | Listen |
 | [MCP Tools](mcp-tools.md) | MCP tools that ask before acting | Listen |
+| [Computer Use](computer-use.md) | Agent mode does tasks in Mac apps (Labs) | Labs |
 | [Durable Jobs](durable-jobs.md) | Queue, resume, cancel | Listen |
 | [Provider Router](provider-router.md) | Local or cloud, per-stage consent | Listen |
 | [Device Registry](device-registry.md) | Pairing, grants, revocation | Converse |
