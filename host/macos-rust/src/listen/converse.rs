@@ -511,10 +511,16 @@ impl Talk {
             let (talk, turn, pcm) = (self.clone(), s.turn, s.cut(utt));
             let job = async move {
                 let text = talk.engine.hear(pcm).await;
-                let s = talk.lock();
-                if !text.is_empty() && s.utt == Some(utt) && s.talking {
+                let (past, carried) = {
+                    let s = talk.lock();
+                    if text.is_empty() || s.utt != Some(utt) || !s.talking {
+                        return;
+                    }
                     talk.send(json!({"type":"partial","utterance":turn,"text":text}));
-                }
+                    s.past()
+                };
+                let history = said(&past);
+                talk.engine.read_ahead(&text, &history, past, carried).await;
             };
             s.partial = Some(self.spawn(s, job).abort_handle());
         }
@@ -587,6 +593,10 @@ impl Talk {
         let Some(utt) = s.utt.filter(|_| s.overlap.is_none()) else {
             return;
         };
+        if let Some(partial) = &s.partial {
+            // The text model must not still be reading half of it.
+            partial.abort();
+        }
         let pcm = s.cut(utt);
         if let Some(id) = s.confirming() {
             let job = self.clone().judge(id, pcm, s.last_loud, (utt, s.n));
@@ -755,6 +765,23 @@ impl Talk {
     }
 }
 
+/// For the notes and the date in the prompt: what was said in `past`,
+/// without the tool calls, the last 20 (as the prototype).
+fn said(past: &[Value]) -> Vec<Turn> {
+    let said: Vec<Turn> = past
+        .iter()
+        .filter(|m| m["role"] != "tool")
+        .filter_map(|m| {
+            let content = m["content"].as_str().filter(|c| !c.is_empty())?;
+            Some(Turn {
+                user: m["role"] == "user",
+                content: content.to_owned(),
+            })
+        })
+        .collect();
+    said[said.len().saturating_sub(20)..].to_vec()
+}
+
 /// One try at answering a turn.
 struct Answer {
     talk: Arc<Talk>,
@@ -793,20 +820,7 @@ impl Answer {
             let voice = speak(talk.clone(), generation, queue, commit.clone());
             (s.past(), talk.spawn(&mut s, voice))
         };
-        // For the notes and the date in the prompt: what was said, without
-        // the tool calls, the last 20 (as the prototype).
-        let said: Vec<Turn> = past
-            .iter()
-            .filter(|m| m["role"] != "tool")
-            .filter_map(|m| {
-                let content = m["content"].as_str().filter(|c| !c.is_empty())?;
-                Some(Turn {
-                    user: m["role"] == "user",
-                    content: content.to_owned(),
-                })
-            })
-            .collect();
-        let history = said[said.len().saturating_sub(20)..].to_vec();
+        let history = said(&past);
         let _ending = Ending {
             talk: talk.clone(),
             generation,

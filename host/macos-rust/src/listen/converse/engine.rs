@@ -12,12 +12,13 @@ use super::{
     Answering,
 };
 use crate::{
-    noise, respond,
+    noise,
+    respond::{self, Turn},
     talk::{for_voice, quiet_start},
     worker::Worker,
 };
 use serde_json::Value;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 /// The voices the speech model is told by name; others go without a hint.
 const VOICES: [(&str, &str); 10] = [
@@ -116,6 +117,35 @@ impl Engine {
             carried: false,
         });
         respond::respond(&self.worker, &hello, &[], None).await;
+    }
+
+    /// The text model reads the conversation and what the user has said of
+    /// this turn so far, while they go on: only the last words are then left
+    /// to read. It is stopped at the first word it writes. Nothing can be
+    /// done for it, as in `prime`, and no lookup is made: every tool waits
+    /// for a `finished` that never comes.
+    pub(super) async fn read_ahead(
+        &self,
+        said: &str,
+        history: &[Turn],
+        past: Vec<Value>,
+        carried: bool,
+    ) {
+        if !self.worker.llm_is_local() {
+            return;
+        }
+        let mut ask = self.options.ask(said, history);
+        ask.spoken = Some(respond::Spoken {
+            finished: watch::channel(false).1,
+            past,
+            carried,
+        });
+        let (events, mut written) = mpsc::unbounded_channel();
+        tokio::select! {
+            _ = respond::respond(&self.worker, &ask, &[], Some(&events)) => {}
+            // `private` comes before the model is asked.
+            () = async { while written.recv().await.is_some_and(|(kind, _)| kind == "private") {} } => {}
+        }
     }
 
     pub(super) fn keep_warm(&self) {

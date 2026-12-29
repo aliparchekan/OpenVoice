@@ -26,6 +26,7 @@ import time
 import uuid
 import wave
 from itertools import chain
+from types import SimpleNamespace
 from typing import Literal
 
 import uvicorn
@@ -406,14 +407,50 @@ def voice(model, default_voice):
     return synthesize
 
 
-class Ears:
-    """The recognizer, run on the model thread, for mlx_asr.py's app."""
+def drafted(model, audio, draft, language=None, system_prompt=None):
+    """Qwen3-ASR on `audio`, starting from `draft`, the tokens it wrote for the first part of it: one pass over the whole
+    recording checks them, and only what comes after the first it would now write otherwise is written. So the text is
+    what it writes without a draft. Returns (the text as model.generate gives it, its tokens)."""
+    import mlx.core as mx
+    from mlx_lm.models.cache import trim_prompt_cache
+    features, mask, count = model._preprocess_audio(audio)
+    prompt = model._build_prompt(count, language, system_prompt).reshape(1, -1)
+    ids = mx.concatenate([prompt, mx.array([draft], prompt.dtype)], 1) if draft else prompt
+    cache, ends = model.make_cache(), model._eos_token_ids()
+    embedded = model._build_inputs_embeds(ids, model.get_audio_features(features, mask))
+    asked = prompt.shape[1] - 1
+    model.model(inputs_embeds=embedded[:, :asked], cache=cache)  # scores for every word there is only where one is written
+    best = mx.argmax(model._forward_with_embeds(embedded[:, asked:], cache)[0], -1).tolist()
+    right = common(draft, best)
+    trim_prompt_cache(cache, len(draft) - right)
+    tokens, token = draft[:right], best[right]
+    while token not in ends and len(tokens) < CONTEXT:
+        tokens.append(token)
+        token = int(mx.argmax(model._forward_with_embeds(model.model.embed_tokens(mx.array([[token]])), cache)[0, -1]).item())
+    text = model._tokenizer.decode(tokens, skip_special_tokens=True)
+    return (text if language else model.extract_language(text)[1]).strip(), tokens
 
-    def __init__(self, gpu, model):
-        self.gpu, self.model = gpu, model
+
+class Ears:
+    """The recognizer, run on the model thread, for mlx_asr.py's app. While the user speaks the host asks for the words so
+    far, every 0.6 s, and then for all of them. Each time the recording begins with the one before, so its tokens are the
+    draft for the next: at the end little is left to write. A longer recording than a turn (60 s) is no part of a talk."""
+
+    def __init__(self, gpu, model, write=drafted):
+        self.gpu, self.model, self.write, self.last = gpu, model, write, None
 
     def generate(self, audio, language=None, system_prompt=None):
-        return self.gpu.call(HEAR, lambda: self.model.generate(audio, language=language, system_prompt=system_prompt))
+        def hear():
+            if len(audio) > 60 * 16000:
+                return self.model.generate(audio, language=language, system_prompt=system_prompt)
+            asked, draft = (language, system_prompt), []
+            if self.last and self.last[0] == asked and (audio[:len(self.last[1])] == self.last[1][:len(audio)]).all() \
+                    and len(audio) >= len(self.last[1]):
+                draft = self.last[2]
+            text, tokens = self.write(self.model, audio, draft, language, system_prompt)
+            self.last = asked, audio, tokens
+            return SimpleNamespace(text=text)
+        return self.gpu.call(HEAR, hear)
 
 
 def main():

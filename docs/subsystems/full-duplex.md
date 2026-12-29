@@ -61,6 +61,7 @@ If the user goes on before then, the answer is thrown away unseen, and both part
 ## Speed
 
 - **Reading the instructions early.** When a talk opens (`--app`), the text model is sent the instructions and tools with a greeting whose answer is thrown away, so the first real answer does not wait for them. Only a text model on this Mac: one on another machine gets no request the user did not make.
+- **Reading along.** While the user speaks, the words so far are recognized every 0.6 s, and the text model reads them with the conversation. At the end of the turn both have little left to do. What the model writes for half a request is thrown away: no tool runs, no lookup is made and nothing is asked. Only a text model on this Mac, as above.
 - **Staying warm.** macOS takes an idle model's memory back after about 15 s. While a talk lasts and nobody is speaking, the speech and text models get a tiny request every 5 s.
 - **The fast speech model** is used whenever the host has one.
 

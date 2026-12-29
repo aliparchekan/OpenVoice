@@ -394,6 +394,43 @@ fn nothing_is_done_for_half_a_request() {
     done(&mut ws);
 }
 
+#[test]
+fn the_model_reads_along_while_the_user_speaks_and_does_nothing_yet() {
+    let t = Talk::launch(true, true);
+    let mut ws = t.open();
+    // Speech without a pause, for longer than the words so far wait.
+    for part in signal(12).repeat(4).chunks(3200) {
+        ws.send(Message::binary(part.to_vec())).unwrap();
+    }
+    event(&mut ws, "speech_start");
+    t.hears("Tell me the time");
+    assert_eq!(event(&mut ws, "partial")["text"], "Tell me the time");
+    let (chat, early) = t.agent.chat();
+    assert_eq!(early["messages"][1]["content"], "Tell me the time");
+    reply(
+        chat,
+        200,
+        &streamed(&[], Some(("clock", "{}")), "tool_calls"),
+    );
+    for part in vec![0; 20 * 1024].chunks(3200) {
+        ws.send(Message::binary(part.to_vec())).unwrap();
+    }
+    t.hears("Tell me the time you like best.");
+    let (chat, payload) = t.agent.chat();
+    // The same conversation up to the last words, so those are what is left
+    // to read; the half request and its call are no part of it.
+    assert_eq!(payload["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(payload["messages"][0], early["messages"][0]);
+    assert_eq!(payload["tools"], early["tools"]);
+    reply(chat, 200, &streamed(&["Noon."], None, "stop"));
+    t.speaks("Noon.", 100);
+    let seen = sent(&mut ws, |seen| has(seen, "final") && voice(seen) == 100);
+    assert!(!has(&seen, "tool") && !has(&seen, "confirm"));
+    assert_eq!(t.agent.called(), "");
+    stop(&mut ws);
+    done(&mut ws);
+}
+
 /// "Ring Sam." is asked for, the model calls `ring`, and the voice asks.
 /// `played`: the client has played the whole question.
 fn asked_to_ring(t: &Talk, ws: &mut Socket, played: bool) {

@@ -2,13 +2,15 @@
 import json
 import threading
 import time
+from types import SimpleNamespace
 
 import httpx
+import numpy as np
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
 
-from host.workers.mlx_agent import AHEAD, CUT, HEAR, JOBS, SPEAK, WRITE, Busy, Gpu, Kept, ToolCalls, create_app, readable, voice
+from host.workers.mlx_agent import AHEAD, CUT, HEAR, JOBS, SPEAK, WRITE, Busy, Ears, Gpu, Kept, ToolCalls, create_app, readable, voice
 
 NAMES = ["ears", "text", "voice"]
 
@@ -107,6 +109,25 @@ def test_a_job_that_fails_as_it_is_ended_does_not_stop_the_worker(capsys):
     after.join(5)
     said = capsys.readouterr().err
     assert heard == ["heard"] and "RuntimeError" in said and "private" not in said
+
+
+def test_the_words_so_far_are_the_draft_for_the_same_recording_when_it_is_longer():
+    drafts = []
+
+    def write(model, audio, draft, language, prompt):
+        drafts.append(list(draft))
+        return f"{len(audio)} samples", [len(audio)]
+    ears, sound = Ears(Gpu(), None, write), np.arange(9, dtype=np.float32)
+    assert ears.generate(sound[:3], "en").text == "3 samples"
+    ears.generate(sound[:6], "en")
+    ears.generate(sound, "en")
+    ears.generate(sound, "zh")  # asked otherwise
+    ears.generate(sound + 1, "zh")  # another recording
+    ears.generate(sound[:4] + 1, "zh")  # shorter
+    assert drafts == [[], [3], [6], [], [], []]
+    # Longer than a turn of a talk: as the recognizer does it by itself.
+    ears.model = SimpleNamespace(generate=lambda audio, language, system_prompt: SimpleNamespace(text="long"))
+    assert ears.generate(np.zeros(61 * 16000, np.float32), "en").text == "long" and len(drafts) == 6
 
 
 @pytest.fixture
