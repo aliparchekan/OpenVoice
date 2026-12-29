@@ -1,7 +1,26 @@
+import Carbon.HIToolbox
 import Testing
 @testable import OpenVoice
 
 struct HotkeyMonitorTests {
+    /// Esc posted by a program (the computer-use agent's own key presses) never stops anything; a held Esc counts once.
+    @Test func onlyAPressedEscCounts() {
+        let esc = UInt16(kVK_Escape)
+        #expect(EscapeKeyMonitor.counts(keyCode: esc, isARepeat: false, sourcePID: 0))
+        #expect(!EscapeKeyMonitor.counts(keyCode: esc, isARepeat: false, sourcePID: 4242))
+        #expect(!EscapeKeyMonitor.counts(keyCode: esc, isARepeat: true, sourcePID: 0))
+        #expect(!EscapeKeyMonitor.counts(keyCode: UInt16(kVK_Return), isARepeat: false, sourcePID: 0))
+    }
+
+    /// Esc stops a typed task only while the Agent window is key; a listen session stops on Esc wherever focus is.
+    @Test func escStopsATaskOnlyFromTheAgentWindowOrASession() {
+        typealias C = DictationController
+        #expect(C.escapeAction(draftPending: true, listening: true, agentWindowKey: false) == .discardDraft)
+        #expect(C.escapeAction(draftPending: false, listening: true, agentWindowKey: false) == .stopListening)
+        #expect(C.escapeAction(draftPending: false, listening: false, agentWindowKey: true) == .stopTask)
+        #expect(C.escapeAction(draftPending: false, listening: false, agentWindowKey: false) == .nothing)
+    }
+
     @Test func onlyAShortPressWithNothingElseIsATap() {
         // Pressed for 0.2 s; the last other key went down 5 s ago: a tap.
         #expect(HotkeyMonitor.isTap(heldFor: 0.2, sinceOtherInput: 5))

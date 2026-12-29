@@ -17,6 +17,10 @@ import Testing
         defer { try? FileManager.default.removeItem(at: file) }
         try KeptModels(version: "0.1.190", servers: ["asr": 10, "llm": 40]).save(to: file)
         #expect(KeptModels.load(from: file, version: "0.1.190")?.servers == ["asr": 10, "llm": 40])
+        // How the kept text model was started survives the quit; a file from before says nothing (#384 review).
+        #expect(KeptModels.load(from: file, version: "0.1.190")?.computerUse == nil)
+        try KeptModels(version: "0.1.190", servers: ["llm": 40], computerUse: true).save(to: file)
+        #expect(KeptModels.load(from: file, version: "0.1.190")?.computerUse == true)
         // A newer app may run its models differently: it starts its own.
         #expect(KeptModels.load(from: file, version: "0.1.191") == nil)
         #expect(KeptModels.load(from: file.appendingPathExtension("missing"), version: "0.1.190") == nil)
