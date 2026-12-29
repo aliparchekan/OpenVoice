@@ -115,7 +115,7 @@ struct AgentChatView: View {
     /// there is neither, and "Not listening" once the session has ended.
     @ViewBuilder
     private var draft: some View {
-        if !chat.liveQuestion.isEmpty || chat.isThinking {
+        if !chat.liveQuestion.isEmpty || chat.isThinking || chat.taskText != nil {
             VStack(alignment: .leading, spacing: 6) {
                 if !chat.liveQuestion.isEmpty {
                     line("person.fill", chat.liveQuestion, iconStyle: .secondary, textStyle: .secondary)
@@ -129,8 +129,39 @@ struct AgentChatView: View {
                             Button(tr("Allow", "允许")) { chat.answer(approve: true) }
                             Button(tr("Decline", "拒绝")) { chat.answer(approve: false) }
                         }
+                        .disabled(chat.isSending)
                         .padding(.leading, 24)
                     }
+                }
+                if let choice = chat.pendingChoice {
+                    VStack(alignment: .leading, spacing: 6) {
+                        line("hand.raised.fill", choice.label, iconStyle: Color.orange)
+                        HStack {
+                            ForEach(AgentChat.choiceButtons(kind: choice.kind, choices: choice.choices), id: \.choice) { button in
+                                Button(button.label) { chat.choose(button.choice) }
+                            }
+                        }
+                        .disabled(chat.isSending)
+                        .padding(.leading, 24)
+                    }
+                }
+                if let task = chat.taskText {
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            line("desktopcomputer", task, iconStyle: Color.accentColor)
+                            if !chat.taskStep.isEmpty {
+                                Text(chat.taskStep).font(.caption).foregroundStyle(.secondary).padding(.leading, 24)
+                            }
+                        }
+                        Button(action: chat.stopTask) {
+                            Label(chat.isStopping ? tr("Stopping…", "正在停止…") : tr("Stop", "停止"), systemImage: "stop.fill")
+                        }
+                        .controlSize(.small)
+                        .help(tr("Stop the task (or tap the Agent hotkey, or press Esc)", "停止任务（也可按 Agent 热键或 Esc）"))
+                    }
+                }
+                if let undelivered = chat.undelivered {
+                    line("exclamationmark.triangle.fill", undelivered, iconStyle: Color.orange)
                 }
                 if !chat.liveAnswer.isEmpty {
                     line("sparkles", chat.liveAnswer, iconStyle: Color.accentColor, textStyle: .secondary)

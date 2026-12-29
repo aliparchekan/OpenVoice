@@ -417,6 +417,7 @@ class Ears:
 
 
 def main():
+    global CONTEXT
     import mlx.core as mx
     import mlx.nn as nn
     import numpy as np
@@ -431,11 +432,13 @@ def main():
     ap.add_argument("--asr-name", default="Qwen3-ASR-1.7B-4bit")
     ap.add_argument("--llm", required=True)
     ap.add_argument("--llm-name", default="mlx-community/Qwen3-4B-Instruct-2507-4bit")
+    ap.add_argument("--context", type=int, default=CONTEXT, help="tokens of prompt and answer of the text model")
     ap.add_argument("--tts", required=True)
     ap.add_argument("--tts-name", default="Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")
     ap.add_argument("--voice", default="aiden", help="used when a request names none")
     ap.add_argument("--port", type=int, default=8107)
     args = ap.parse_args()
+    CONTEXT = args.context
     gpu = Gpu(idle=lambda: mx.eval(mx.ones(8) + 1))
 
     def setup():

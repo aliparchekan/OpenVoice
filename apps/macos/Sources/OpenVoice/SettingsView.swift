@@ -6,10 +6,12 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var supervisor = HostSupervisor.shared
+    @ObservedObject private var hostStatus = HostStatus.shared
     @Environment(\.openWindow) private var openWindow
     /// macOS keeps this (System Settings → General → Login Items); read again on appear.
     @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginProblem: String?
+    @FocusState private var editingEngine: Bool
 
     var body: some View {
         Form {
@@ -182,6 +184,57 @@ struct SettingsView: View {
                 "添加「对话」标签页和菜单栏中的「对话窗口」。Agent 会用语音回答，你可以随时打断。需要 Rust host 和一个额外的模型（2.5 GB，见「模型」标签页）。"))
             .font(.caption)
             .foregroundStyle(.secondary)
+        computerUse
+    }
+
+    /// Computer use: Agent operating Mac apps. Its permissions belong to the computer-use helper app; the buttons only open the panes, they don't read the state.
+    @ViewBuilder private var computerUse: some View {
+        Toggle(tr("Let the agent use apps on this Mac", "允许 agent 使用这台 Mac 上的应用"), isOn: $settings.computerUse.enabled)
+        if settings.computerUse.enabled {
+            if !hostStatus.offersComputerUse {
+                Text(tr("The host running now does not offer this, so Agent only answers.",
+                        "当前运行的 host 不提供此功能，Agent 只会回答。"))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            } else if let wait = supervisor.computerUseWait {
+                Text(tr("Agent only answers for now. ", "Agent 目前只会回答。") + DictationController.describe(wait))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            Picker(tr("Input", "输入方式"), selection: $settings.computerUse.input) {
+                Text(tr("Background — you keep working", "后台——你可以继续工作")).tag(CUAInput.background)
+                Text(tr("Foreground — hands off, faster", "前台——请勿触碰，更快")).tag(CUAInput.foreground)
+            }
+            ForEach(settings.computerUse.alwaysApps, id: \.self) { app in
+                LabeledContent(app) {
+                    Button(tr("Remove", "移除")) { AgentChat.shared.revoke(app) }
+                }
+            }
+            if !settings.computerUse.alwaysApps.isEmpty {
+                Text(tr("Agent doesn't ask about these apps. Removing one ends a running Agent session and restarts the host, so that Agent asks again.",
+                        "Agent 使用这些应用时不再询问。移除后会结束正在进行的 Agent 会话并重启 host，之后 Agent 会重新询问。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            TextField(tr("Engine Python", "引擎 Python"), text: $settings.computerUse.enginePython,
+                      prompt: Text("/path/to/computer-use/.venv/bin/python"))
+                .focused($editingEngine)
+                .onSubmit { supervisor.applyNotesAndTools() }
+                .onChange(of: editingEngine) { _, now in if !now { supervisor.applyNotesAndTools() } }
+            LabeledContent(tr("The computer-use helper app needs", "电脑操作辅助应用需要")) {
+                HStack {
+                    Button(tr("Accessibility", "辅助功能")) { Self.openPrivacy("Privacy_Accessibility") }
+                    Button(tr("Screen Recording", "屏幕录制")) { Self.openPrivacy("Privacy_ScreenCapture") }
+                }
+            }
+            Text(tr("The model it uses is chosen in the Model tab.", "它使用的模型在「模型」标签页中选择。"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        Text(tr("Experimental. Needs OpenVoice's host to start with the engine installed at the path above.",
+                "实验功能。需要 OpenVoice 的 host 以上述路径中已安装的引擎启动。"))
+            .font(.caption)
+            .foregroundStyle(.secondary)
     }
 
     private func setOpensAtLogin(_ on: Bool) {
@@ -206,6 +259,10 @@ struct SettingsView: View {
         return Text(same + advice)
             .font(.caption)
             .foregroundStyle(.secondary)
+    }
+
+    private static func openPrivacy(_ pane: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(url) }
     }
 
     @ViewBuilder private var host: some View {

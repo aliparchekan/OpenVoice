@@ -69,6 +69,13 @@ struct ModelsView: View {
                     Text(tr("Qwen3 4B Instruct (built in)", "Qwen3 4B Instruct（内置）")).tag(Choice.builtIn)
                     localOptions(.mt)
                 }
+                if settings.computerUse.enabled {
+                    // With the text model elsewhere, the local one runs only for this (and translation): its state and Download.
+                    stageRow(.cua, service: StageEndpoints.waitsForTheLocalTextModel(.cua, endpoints.endpoints) ? .llm : nil) {
+                        Text(tr("The text model, kept on this Mac", "文本模型，留在本机")).tag(Choice.builtIn)
+                        localOptions(.cua)
+                    }
+                }
                 if notesAndTools.notesActive {
                     HStack {
                         LabeledContent(tr("Notes", "笔记"), value: "Qwen3 Embedding 0.6B (1.2 GB)")
@@ -138,8 +145,12 @@ struct ModelsView: View {
                         tr(" Translation still uses this model. To keep translating, send it to \(server) too: it gets \(Stage.mt.sends).",
                            "翻译仍在使用这个模型。要继续翻译，也把翻译发送到 \(server)：它会收到\(Stage.mt.sends)。")
                     } ?? ""
+                    let computerUse = model.service == .llm && settings.computerUse.enabled
+                        && StageEndpoints.waitsForTheLocalTextModel(.cua, endpoints.endpoints)
+                        ? tr(" Computer use in Agent also uses this model and stops without it.",
+                             "Agent 的电脑操作也使用这个模型，删除后将停止工作。") : ""
                     Text(stops + tr("\(size) in \(model.folder.path) is deleted. You can download it again later. Other programs that use this model folder lose it too.",
-                                    "\(model.folder.path) 中的 \(size) 会被删除。之后可以重新下载。使用这个模型文件夹的其他程序也将无法使用它。") + translation)
+                                    "\(model.folder.path) 中的 \(size) 会被删除。之后可以重新下载。使用这个模型文件夹的其他程序也将无法使用它。") + translation + computerUse)
                 }
             }
 

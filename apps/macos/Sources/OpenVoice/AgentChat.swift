@@ -44,8 +44,30 @@ final class AgentChat: ObservableObject {
     @Published private(set) var draftFilled = 0
     /// An action waiting for the user's OK: its id and what it does.
     @Published private(set) var pendingAction: (id: String, label: String)?
+    /// Labs: the computer-use task running (its text), until it ends; nil when none runs.
+    @Published private(set) var taskText: String?
+    /// The task's latest step, as the host words it.
+    @Published private(set) var taskStep = ""
+    /// A task question waiting for a choice.
+    @Published private(set) var pendingChoice: (id: String, kind: String, label: String, choices: [String])?
+    /// An answer is on its way to the host: its buttons wait.
+    @Published private(set) var isSending = false
+    /// An answer or a Stop that did not reach the host, for the user to try again.
+    @Published private(set) var undelivered: String?
+    /// The host was told to stop the task, which ends once the action under way is done.
+    @Published private(set) var isStopping = false
+    /// Told whether what was sent reached the host.
+    typealias Done = @MainActor @Sendable (HostRespond.Delivery) -> Void
+    /// Stops the task of a listening session; set by DictationController.
+    var onStopTask: ((@escaping Done) -> Void)?
     /// Sends the user's answer to `pendingAction`; set by DictationController.
-    var onConfirm: ((String, Bool) -> Void)?
+    var onConfirm: ((String, Bool, @escaping Done) -> Void)?
+    /// Sends the choice for `pendingChoice`; set by DictationController.
+    var onChoose: ((String, String, @escaping Done) -> Void)?
+    /// Ends a running Agent session, as the Agent hotkey does; set by DictationController.
+    var onEndSession: (() -> Void)?
+    /// Apps whose "Always" was taken back since the last task began: that task's answers don't bring them back.
+    private var revoked: Set<String> = []
     /// Tells a running Agent session to forget; set by DictationController.
     var onClear: (() -> Void)?
     /// Puts the answer in place of the selection; set by DictationController.
@@ -57,6 +79,8 @@ final class AgentChat: ObservableObject {
 
     private var window: NSWindow?
     private var asking: Task<Void, Never>?
+    /// The Agent window has the keyboard (Esc stops a typed task only then).
+    var windowIsKey: Bool { window?.isKeyWindow ?? false }
 
     /// The Agent window, if it's open — for OnboardingView's focus-guarding.
     var visibleWindow: NSWindow? { window?.isVisible == true ? window : nil }
@@ -106,18 +130,29 @@ final class AgentChat: ObservableObject {
             return
         }
         let history = self.history
+        let computerOptions = AppSettings.shared.computerUse.sent(hostOffers: HostStatus.shared.offersComputerUse,
+                                                                     modelReady: supervisor.computerUseWait == nil)
         resetDraft()
         liveQuestion = question
         isThinking = true
         isAsking = true
+        supervisor.askStarted()
         asking = Task { [weak self] in
-            for await event in HostRespond.ask(question, history: history, hostBaseURL: AppSettings.hostURL) {
+            for await event in HostRespond.ask(question, history: history, computer: computerOptions, hostBaseURL: AppSettings.hostURL) {
                 guard let self, !Task.isCancelled else { return }
                 switch event {
                 case .delta(let text):
                     answerDelta(text)
                 case .confirm(let id, let label):
                     askForOK(id: id, label: label)
+                case .taskStarted(let text):
+                    taskStarted(text)
+                case .step(let text):
+                    taskStepped(text)
+                case .taskEnded(_, _, let apps):
+                    taskEnded(alwaysApps: apps)
+                case .choice(let id, let kind, let label, let choices):
+                    askForChoice(id: id, kind: kind, label: label, choices: choices)
                 case .final(let text, let notes):
                     let answer = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     let shown = answer.isEmpty ? tr("(No answer.)", "（没有回答。）") : answer
@@ -128,9 +163,26 @@ final class AgentChat: ObservableObject {
                 }
             }
             guard let self, !Task.isCancelled else { return }
-            isAsking = false
-            asking = nil
+            askEnded()
         }
+    }
+
+    /// A typed ask is over. Its stream can end (failed, host gone) without a task ended event: the task line and
+    /// its Stop button go with it.
+    func askEnded() {
+        isAsking = false
+        asking = nil
+        clearTask()
+        HostSupervisor.shared.askEnded()
+    }
+
+    private func clearTask() {
+        taskText = nil
+        taskStep = ""
+        pendingChoice = nil
+        isSending = false
+        isStopping = false
+        undelivered = nil
     }
 
     /// Adds a spoken question to the box, after anything already there, and
@@ -147,13 +199,13 @@ final class AgentChat: ObservableObject {
     private func stopAsking() {
         guard let asking else { return }
         asking.cancel()
-        self.asking = nil
-        isAsking = false
+        askEnded()
         resetDraft()
     }
 
     func sessionDidEnd() {
         isListening = false
+        clearTask()
         resetDraft()
     }
 
@@ -163,17 +215,104 @@ final class AgentChat: ObservableObject {
     func dropDraft() { resetDraft() }
     func askForOK(id: String, label: String) {
         pendingAction = (id, label)
-        isThinking = true
+        newQuestion()
     }
-    func actionSettled() { pendingAction = nil }
-    func answer(approve: Bool) {
-        guard let id = pendingAction?.id else { return }
-        pendingAction = nil
-        if isAsking {
-            Task { await HostRespond.confirm(id: id, approve: approve, hostBaseURL: AppSettings.hostURL) }
-        } else {
-            onConfirm?(id, approve)
+    func actionSettled() { pendingAction = nil; pendingChoice = nil }
+    func taskStepped(_ text: String) { taskStep = text }
+    func taskStarted(_ text: String) {
+        clearTask()
+        taskText = text
+        revoked = []
+    }
+    /// Keeps the apps approved "Always" for the next tasks; they travel in the options, not the environment.
+    func taskEnded(alwaysApps: [String]) {
+        clearTask()
+        guard !alwaysApps.isEmpty else { return }
+        var computer = AppSettings.shared.computerUse
+        computer.merge(alwaysApps: alwaysApps.filter { !revoked.contains($0) })
+        if computer != AppSettings.shared.computerUse { AppSettings.shared.computerUse = computer }
+    }
+    func askForChoice(id: String, kind: String, label: String, choices: [String]) {
+        pendingChoice = (id, kind, label, choices)
+        newQuestion()
+    }
+    /// What is still under way for the question before it does not hold this one up.
+    private func newQuestion() {
+        isThinking = true
+        isSending = false
+        undelivered = nil
+    }
+    /// Takes back an app's "Always". A running session, and the host until it quits, keep the approvals they have: the
+    /// session ends, and the host starts again once nothing uses it.
+    func revoke(_ app: String) {
+        revoked.insert(app)
+        AppSettings.shared.computerUse.alwaysApps.removeAll { $0 == app }
+        if isListening { onEndSession?() }
+        HostSupervisor.shared.approvalRemoved()
+    }
+
+    func choose(_ choice: String) {
+        guard let id = pendingChoice?.id, !isSending else { return }
+        isSending = true
+        undelivered = nil
+        send({ await HostRespond.confirm(id: id, choice: choice, hostBaseURL: AppSettings.hostURL) },
+             onChoose.map { choose in { choose(id, choice, $0) } }) { [weak self] in self?.answered(id, $0) }
+    }
+    /// Stops the running task: over the socket in a listening session, over HTTP for a typed question.
+    func stopTask() {
+        guard taskText != nil else { return }
+        isStopping = true
+        undelivered = nil
+        send({ await HostRespond.stopTask(hostBaseURL: AppSettings.hostURL) }, onStopTask) { [weak self] delivery in
+            guard let self, delivery == .failed, taskText != nil else { return }
+            isStopping = false
+            undelivered = tr("Stop did not reach the host, so the task may still be running. Try again.",
+                             "停止指令未能送达 host，任务可能仍在运行。请重试。")
         }
+    }
+
+    /// Over HTTP for a typed question; in a listening session over its socket, at once and in order.
+    private func send(_ typed: @escaping @MainActor () async -> HostRespond.Delivery, _ spoken: ((@escaping Done) -> Void)?,
+                      done: @escaping Done) {
+        if isAsking {
+            Task { done(await typed()) }
+        } else if let spoken {
+            spoken(done)
+        } else {
+            done(.failed)
+        }
+    }
+
+    /// The question goes once the host has its answer; one that did not get there can be answered again.
+    private func answered(_ id: String, _ delivery: HostRespond.Delivery) {
+        guard pendingChoice?.id == id || pendingAction?.id == id else { return }
+        isSending = false
+        guard delivery != .failed else {
+            undelivered = tr("Your answer did not reach the host. Try again.", "你的回答未能送达 host。请重试。")
+            return
+        }
+        if pendingChoice?.id == id { pendingChoice = nil }
+        if pendingAction?.id == id { pendingAction = nil }
+    }
+
+    /// The buttons of a task question: the host's `choices`, labelled for `kind`.
+    static func choiceButtons(kind: String, choices: [String]) -> [(choice: String, label: String)] {
+        choices.map { choice in
+            switch choice {
+            case "session": (choice, tr("This session", "本次会话"))
+            case "always": (choice, tr("Always", "始终允许"))
+            case "yes": (choice, tr("Do it", "执行"))
+            case "no": (choice, kind == "app" ? tr("No", "不允许") : tr("Don't", "不要"))
+            default: (choice, choice)
+            }
+        }
+    }
+    func answer(approve: Bool) {
+        guard let id = pendingAction?.id, !isSending else { return }
+        isSending = true
+        undelivered = nil
+        send({ await HostRespond.confirm(id: id, approve: approve, hostBaseURL: AppSettings.hostURL) },
+             onConfirm.map { confirm in { confirm(id, approve, $0) } }) { [weak self] in self?.answered(id, $0) }
     }
     func thinking() { isThinking = true }
     func answerDelta(_ text: String) { liveAnswer += text }
@@ -206,6 +345,8 @@ final class AgentChat: ObservableObject {
         liveAnswer = ""
         isThinking = false
         pendingAction = nil
+        pendingChoice = nil
+        isSending = false
     }
 
     /// A floating window at the right of the screen. Closing it only hides

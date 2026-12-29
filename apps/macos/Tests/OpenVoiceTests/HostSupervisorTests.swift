@@ -3,6 +3,22 @@ import Testing
 @testable import OpenVoice
 
 struct HostSupervisorTests {
+    /// A computer-use task keeps its whole history (for the prefix cache), so with computer use on the text model
+    /// gets four times the context and a cache to match; everyone else keeps today's 4096 tokens and 1 GiB.
+    @Test func theTextModelHasRoomForATaskOnlyWithComputerUseOn() {
+        func value(_ args: [String], _ flag: String) -> String? { args.firstIndex(of: flag).map { args[$0 + 1] } }
+        let off = HostSupervisor.textModelArguments(computerUse: false)
+        let on = HostSupervisor.textModelArguments(computerUse: true)
+        #expect(value(off, "--max-model-len") == "4096" && value(off, "--kv-cache-memory-bytes") == "1073741824")
+        #expect(value(on, "--max-model-len") == "16384" && value(on, "--kv-cache-memory-bytes") == "4294967296")
+        #expect(off.contains("--enable-auto-tool-choice") && on.contains("--enable-auto-tool-choice"))
+        // With the talk window on, one worker runs the text model: it gets the same room.
+        func talk(_ on: Bool) -> [String] {
+            HostSupervisor.talkArguments(speech: "s", text: "t", voice: "v", host: "h", computerUse: on)
+        }
+        #expect(value(talk(false), "--context") == "4096" && value(talk(true), "--context") == "16384")
+    }
+
     /// Transcribe waits only for speech; Translate and Agent for the text
     /// model too, since without it nothing is pasted.
     @Test func eachModeWaitsForTheModelsItNeeds() {
@@ -160,5 +176,21 @@ struct HostSupervisorTests {
         #expect(try String(contentsOf: url, encoding: .utf8) == "0123456789")
         HostSupervisor.trim(url, to: 4)
         #expect(try String(contentsOf: url, encoding: .utf8) == "6789")
+    }
+
+    /// Restarts wait for a typed question as they do for a session, and the end of one does not end the other.
+    @MainActor @Test func aTypedQuestionHoldsBackRestarts() {
+        let supervisor = HostSupervisor.shared
+        #expect(!supervisor.inUse)
+        supervisor.askStarted()
+        #expect(supervisor.inUse && !supervisor.sessionRunning)
+        supervisor.sessionStarted()
+        supervisor.askEnded()
+        #expect(supervisor.inUse)
+        supervisor.askStarted()
+        supervisor.sessionEnded()
+        #expect(supervisor.inUse)
+        supervisor.askEnded()
+        #expect(!supervisor.inUse)
     }
 }

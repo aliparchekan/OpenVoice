@@ -109,8 +109,11 @@ final class TalkChat: NSObject, ObservableObject, NSWindowDelegate {
     /// The button the user clicked for the waiting question.
     func answer(approve: Bool) {
         guard let question = transcript.question else { return }
-        session?.confirm(id: question.id, approve: approve)
-        transcript.settled()
+        // It stays for another try when the answer did not go out.
+        session?.confirm(id: question.id, approve: approve) { [weak self] delivery in
+            guard let self, delivery != .failed, transcript.question?.id == question.id else { return }
+            transcript.settled()
+        }
     }
 
     private func handle(_ event: HostListenSession.Event) {

@@ -47,6 +47,15 @@ final class HostStatus: ObservableObject {
         return (object?["listen"] as? [String: Any])?["talk"] as? Bool == true
     }
 
+    /// Labs: whether the host offers computer use (`capabilities.computer.enabled`). Only then is `computer`
+    /// sent: a host that doesn't know the option rejects the whole request.
+    @Published private(set) var offersComputerUse = false
+
+    nonisolated static func offersComputerUse(_ capabilities: Data) -> Bool {
+        let object = try? JSONSerialization.jsonObject(with: capabilities) as? [String: Any]
+        return (object?["computer"] as? [String: Any])?["enabled"] as? Bool == true
+    }
+
     func refresh() async {
         generation += 1
         let id = generation
@@ -57,17 +66,18 @@ final class HostStatus: ObservableObject {
                 throw URLError(.badServerResponse)
             }
             let health = try JSONDecoder().decode(Health.self, from: data)
-            guard id == generation else { return }
-            self.health = health
             let capabilities = try? await URLSession.shared.data(
                 from: HostAddress.httpURL(AppSettings.hostURL).appending(path: "v1/capabilities")).0
             guard id == generation else { return }
+            self.health = health
             offersTalk = capabilities.map(Self.offersTalk) ?? false
+            offersComputerUse = capabilities.map(Self.offersComputerUse) ?? false
             error = nil
         } catch {
             guard id == generation else { return }
             health = nil
             offersTalk = false
+            offersComputerUse = false
             self.error = error.localizedDescription
         }
     }

@@ -9,6 +9,8 @@ struct KeptModels: Codable, Equatable {
     var version: String
     /// Each kept service (`HostSupervisor.Service` raw value) and its server's process.
     var servers: [String: pid_t]
+    /// The kept text model runs with computer use's larger context (HostSupervisor.textModelArguments).
+    var computerUse: Bool?
 
     static let file = FileManager.default.homeDirectoryForCurrentUser
         .appending(path: "Library/Application Support/OpenVoice/kept-models.json")

@@ -28,4 +28,10 @@ struct HostRespondTests {
         #expect(HostRespond.errorMessage(in: body) == "Invalid request or options.")
         #expect(HostRespond.errorMessage(in: Data("oops".utf8)) == nil)
     }
+
+    @Test func anAnswerIsDeliveredOnlyWhenTheHostTookIt() {
+        #expect(HostRespond.delivery(status: 200) == .delivered)
+        #expect(HostRespond.delivery(status: 404) == .gone)
+        for status in [nil, 401, 429, 500, 503] { #expect(HostRespond.delivery(status: status) == .failed) }
+    }
 }

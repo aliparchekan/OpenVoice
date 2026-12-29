@@ -143,6 +143,17 @@ final class HostSupervisor: ObservableObject {
         Self.wait(for: services.map(server(of:)), in: states, switching: switchingSpeed)
     }
 
+    /// Why a task can't run in the Mac's apps now: with the text model off this Mac, computer use stays on the
+    /// local one (StageEndpoints.environment), which may be missing or loading. Agent then only answers.
+    var computerUseWait: Wait? {
+        Self.computerUseWait(StageEndpoints.shared.endpoints, in: states, text: server(of: .llm))
+    }
+
+    nonisolated static func computerUseWait(_ endpoints: [Stage: StageEndpoint], in states: [Service: State],
+                                            text: Service = .llm) -> Wait? {
+        StageEndpoints.waitsForTheLocalTextModel(.cua, endpoints) ? wait(for: [text], in: states) : nil
+    }
+
     /// Whether any model server is loading its model, for the menu bar.
     var loadingModels: Bool { states.contains { $0.key != .host && $0.value == .starting } }
 
@@ -188,9 +199,9 @@ final class HostSupervisor: ObservableObject {
     /// environment, and the MCP servers file it read.
     private var hostSettings: NotesAndTools.HostFiles?
     /// A dictation or Agent session is running: a restart would cut it off,
-    /// so a settings change waits for it to end (`sessionEnded()`).
+    /// so a settings change waits for it to end (`inUse`).
     @Published private(set) var sessionRunning = false
-    /// A Notes & tools change waits for the session to end.
+    /// A Notes & tools or computer-use change waits for the session to end.
     @Published private(set) var restartPending = false
     /// Which host runs now, when the app started it.
     @Published private(set) var runningHost: HostImplementation?
@@ -232,11 +243,39 @@ final class HostSupervisor: ObservableObject {
     private let switches = SerialTasks()
     /// One speech server is stopping and the other starting: no session starts (`wait`).
     var switchingSpeed: Bool { switches.busy }
+    /// Whether the text model the app runs, or the last quit kept, was started for computer use (textModelArguments).
+    private var textModelForComputerUse = false
+
+    /// A typed question is being answered. As with a session, a restart would cut it off, and with it a computer-use
+    /// task that has already changed something.
+    private(set) var isAnswering = false
+    /// Restarts wait while a session runs or a typed question is answered; the end of one does not end the other.
+    var inUse: Bool { sessionRunning || isAnswering }
+    /// The running host still holds an app approval that was taken back: it starts again.
+    private var holdsRemovedApproval = false
 
     func sessionStarted() { sessionRunning = true }
 
     func sessionEnded() {
         sessionRunning = false
+        applyPending()
+    }
+
+    func askStarted() { isAnswering = true }
+
+    func askEnded() {
+        isAnswering = false
+        applyPending()
+    }
+
+    func approvalRemoved() {
+        guard processes[.host] != nil else { return }
+        holdsRemovedApproval = true
+        applyNotesAndTools()
+    }
+
+    private func applyPending() {
+        guard !inUse else { return }
         if talkPending { applyTalk() }
         if speedPending { applySpeed() } else if restartPending { applyNotesAndTools() }
     }
@@ -256,6 +295,7 @@ final class HostSupervisor: ObservableObject {
         kept = Self.stillOurs(Dictionary(uniqueKeysWithValues: (last?.servers ?? [:]).compactMap { name, pid in
             Service(rawValue: name).map { ($0, pid) }
         }), ours: Set(Self.ourPythons()))
+        textModelForComputerUse = last?.computerUse ?? false
         Self.stopLeftovers(sparing: Set(kept.values))
         exits = [:]
         carrying = Self.canCarry
@@ -290,7 +330,7 @@ final class HostSupervisor: ObservableObject {
                 if let pid = processes[service]?.processIdentifier ?? adopted[service] { keep[service] = pid }
             }
             let servers = Dictionary(uniqueKeysWithValues: keep.map { ($0.key.rawValue, $0.value) })
-            try? KeptModels(version: KeptModels.appVersion, servers: servers).save()
+            try? KeptModels(version: KeptModels.appVersion, servers: servers, computerUse: textModelForComputerUse).save()
         }
         processes = [:]
         downloaders = [:]
@@ -368,7 +408,8 @@ final class HostSupervisor: ObservableObject {
                   let text = Self.snapshot(Self.textModel)
             else { return AppSettings.shared.agentTalk && !Self.isDownloaded(Self.voiceModel) ? .notDownloaded : .notNeeded }
             environment["PYTHONPATH"] = paths.joined(separator: ":")
-            return .run(executable: python, arguments: Self.talkArguments(speech: speech.path, text: text.path, voice: voice.path, host: host.path),
+            return .run(executable: python, arguments: Self.talkArguments(speech: speech.path, text: text.path, voice: voice.path, host: host.path,
+                                                                          computerUse: AppSettings.shared.computerUse.enabled),
                         environment: environment)
         case .asr, .asrFast:
             // Halves the speech servers' memory (start_local.sh).
@@ -401,8 +442,7 @@ final class HostSupervisor: ObservableObject {
             guard server(of: .llm) == .llm else { return .notNeeded }
             model = Self.textModel
             guard Self.isDownloaded(model) else { return .notDownloaded }
-            extra = ["--max-model-len", "4096", "--max-num-seqs", "1", "--kv-cache-memory-bytes", "1073741824",
-                     "--enable-auto-tool-choice", "--tool-call-parser", "hermes"]
+            extra = Self.textModelArguments(computerUse: AppSettings.shared.computerUse.enabled)
         }
         environment["PYTHONPATH"] = paths.joined(separator: ":")
         return .run(executable: python, arguments: ["-s", "-m", "vllm.entrypoints.cli.main", "serve", model,
@@ -410,11 +450,26 @@ final class HostSupervisor: ObservableObject {
                     environment: environment)
     }
 
+    /// The local text model's settings, as start_local.sh's. A computer-use task never prunes its history (so the
+    /// server's prefix cache keeps working), so with computer use on it gets 16,384 tokens and its KV cache grows
+    /// with them (vLLM sizes the cache by bytes); the default stays 4,096 tokens and 1 GiB.
+    nonisolated static func textModelArguments(computerUse: Bool) -> [String] {
+        let tokens = textModelTokens(computerUse: computerUse)
+        return ["--max-model-len", String(tokens), "--max-num-seqs", "1",
+                "--kv-cache-memory-bytes", String(tokens / 4096 * 1_073_741_824),
+                "--enable-auto-tool-choice", "--tool-call-parser", "hermes"]
+    }
+
+    nonisolated static func textModelTokens(computerUse: Bool) -> Int { computerUse ? 16384 : 4096 }
+
     private func start(_ service: Service) async {
         guard processes[service] == nil else { return }
         states[service] = .starting
         // Kept by the last quit for the other speed (or by a version that ran both): stopped, not adopted.
         if service != .host, launch(service) == .notNeeded, let pid = kept.removeValue(forKey: service) { await Self.end(pid) }
+        // Kept with the context of the other computer-use setting: stopped, and started anew.
+        if service == server(of: .llm), textModelForComputerUse != AppSettings.shared.computerUse.enabled,
+           let pid = kept.removeValue(forKey: service) { await Self.end(pid) }
         let found = await Self.probe(service)
         // Kept by the last quit but not answering: stopped, and started anew.
         if found != .ours, let pid = kept.removeValue(forKey: service) { await Self.end(pid) }
@@ -459,7 +514,11 @@ final class HostSupervisor: ObservableObject {
             return
         }
         processes[service] = process
-        if service == .host { runningHost = executable == Self.bundledRustHost ? .rust : .python }
+        if service == server(of: .llm) { textModelForComputerUse = AppSettings.shared.computerUse.enabled }
+        if service == .host {
+            runningHost = executable == Self.bundledRustHost ? .rust : .python
+            holdsRemovedApproval = false
+        }
         let deadline = ContinuousClock.now + service.readyTimeout
         while processes[service] === process && ContinuousClock.now < deadline {
             if await Self.probe(service) == .ours {
@@ -534,7 +593,8 @@ final class HostSupervisor: ObservableObject {
             python: host?.appending(path: "python/bin/python3").path,
             pythonPath: host.map { $0.appending(path: "site-packages").path + ":" + $0.appending(path: "src").path } ?? "")
         files.environment.merge(Self.hostEnvironment(speech: .chosen, fastOnly: Self.fastOnly(), talking: carrying,
-                                                     endpoints: StageEndpoints.shared.environment())) { $1 }
+                                                     endpoints: StageEndpoints.shared.environment(),
+                                                     computer: AppSettings.shared.computerUse)) { $1 }
         return files
     }
 
@@ -543,7 +603,8 @@ final class HostSupervisor: ObservableObject {
     /// Only one speech server runs: with Accurate the host is told there is no fast one; with Fast both its speech
     /// routes go to the fast one. While `talking`, the one worker has the fast speech model, the text model and the voice.
     nonisolated static func hostEnvironment(speech: SpeechModel, fastOnly: Bool = false, talking: Bool = false,
-                                            endpoints: [String: String]) -> [String: String] {
+                                            endpoints: [String: String],
+                                            computer: ComputerUseSettings = ComputerUseSettings()) -> [String: String] {
         let speed: [String: String] = speech.isCohere ? [:]
             : fastOnly ? ["OPENVOICE_ASR_URL": "http://127.0.0.1:\(Service.asrFast.port)", "OPENVOICE_ASR_MODEL": fastName]
             : ["OPENVOICE_ASR_FAST_URL": "none"]
@@ -552,6 +613,7 @@ final class HostSupervisor: ObservableObject {
                               "OPENVOICE_TTS_URL": worker, "OPENVOICE_TTS_MODEL": voiceModel] : [:]
         if talking, fastOnly { talk["OPENVOICE_ASR_URL"] = worker }
         return speech.hostEnvironment.merging(speed) { $1 }.merging(talk) { $1 }.merging(endpoints) { $1 }
+            .merging(computer.hostEnvironment) { $1 }
     }
 
     nonisolated static let fastName = "Qwen3-ASR-1.7B-4bit"
@@ -568,15 +630,16 @@ final class HostSupervisor: ObservableObject {
     }
 
     /// The talk window's one worker, from the downloaded files of its three models.
-    nonisolated static func talkArguments(speech: String, text: String, voice: String, host: String) -> [String] {
+    nonisolated static func talkArguments(speech: String, text: String, voice: String, host: String,
+                                          computerUse: Bool = false) -> [String] {
         ["-s", host + "/src/host/workers/mlx_agent.py", "--asr", speech, "--asr-bits", "4", "--llm", text, "--tts", voice,
-         "--port", String(Service.voice.port)]
+         "--port", String(Service.voice.port), "--context", String(textModelTokens(computerUse: computerUse))]
     }
 
     /// The talk window was turned on or off, or one of its models came or went: what the one worker takes over stops
     /// before it loads the same models, and starts again after it. Waits for a running session to end.
     func applyTalk() {
-        guard !sessionRunning else { talkPending = true; return }
+        guard !inUse else { talkPending = true; return }
         talkPending = false
         switches.run { [self] in
             carrying = Self.canCarry
@@ -618,7 +681,7 @@ final class HostSupervisor: ObservableObject {
     /// other stops, so one speech model is in memory, and the host restarts to use it. Waits for a running
     /// session to end, and no session starts until the switch is done.
     func applySpeed() {
-        guard !sessionRunning else { speedPending = true; return }
+        guard !inUse else { speedPending = true; return }
         speedPending = false
         switches.run { [self] in
             let speech: [Service] = [.asr, .asrFast]
@@ -684,11 +747,17 @@ final class HostSupervisor: ObservableObject {
         guard Self.hasBundledHost else { return }
         let settings = notesAndToolsSettings()
         restartPending = false
+        // The text model runs with more context while computer use is on: restart it when that changed.
+        let text = server(of: .llm)
+        if processes[text] != nil || adopted[text] != nil,
+           textModelForComputerUse != AppSettings.shared.computerUse.enabled {
+            if inUse { restartPending = true } else { Task { await restart(text) } }
+        }
         guard processes[.host] != nil, let running = hostSettings else { return applyNotesModel() }
         // The host rereads the notes file by itself; the rest it reads only when it starts.
         if !Self.sameEnvironment(running.environment, settings.environment) || running.servers != settings.servers
-            || (runningHost != nil && runningHost != wantedHost) {
-            if sessionRunning {
+            || (runningHost != nil && runningHost != wantedHost) || holdsRemovedApproval {
+            if inUse {
                 restartPending = true
             } else {
                 Task { await restart(.host) }  // writes the files as it starts the host

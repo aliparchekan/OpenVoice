@@ -201,6 +201,29 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
     runs as well.
   - **Not yet:** typing in this window, a hotkey, and going on when the
     microphone or speaker changes (the talk ends and says so).
+- **Computer use (Labs)**, in Settings → Labs, off by default: **Let the
+  agent use apps on this Mac** lets Agent do a task in your apps ("open
+  Calculator and work out 23 times 47"). It needs a computer-use engine
+  you build yourself: put its Python's path in **Engine Python** (applied
+  on Return or when you leave the field). Its helper app needs the
+  Accessibility and Screen Recording permissions; the buttons there open
+  the panes. Only the Rust host offers it; with a host that doesn't,
+  Settings says so and Agent only answers. **Input**: Background leaves
+  the keyboard and mouse to you, Foreground takes them and is faster.
+  Every task asks, in the Agent window: for its plan, for each app the
+  first time (**Always** adds it to the list in Settings, where Remove
+  takes it off, ends a running Agent session and restarts the host, which
+  both hold the approval), and before anything that sends, buys or deletes; no
+  setting turns that off. The window shows the running task and its
+  latest step; **Stop**, the Agent hotkey or Esc stops it (for a typed
+  task, Esc only while the Agent window has the keyboard). The model it
+  uses has its own row in the Model tab and stays on this Mac unless you
+  choose another there: with the text model on another server, computer
+  use runs on the built-in one, and Agent only answers while that isn't
+  downloaded or still loads. The built-in text model runs with 16,384
+  tokens of context while this is on (4,096 otherwise), about 3 GB more
+  memory, so turning it on or off restarts that model, also where the
+  talk window's one process runs it. No task runs inside a talk.
 - **Model**: a dropdown for each stage, with Download and its state
   beside it. Speech: Qwen3-ASR 1.7B Accurate (the default) or Fast (the
   host's smaller model, sent as `options.speed`, installed here),
