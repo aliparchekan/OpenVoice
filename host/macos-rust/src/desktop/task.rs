@@ -25,6 +25,7 @@ use super::policy::{PASTES, Target, Verdict, browses, check};
 use super::prompt::{self, FINDER, MAIL, SAFARI, SHORTCUTS, TEXTEDIT};
 use super::reply::{self, plain, py_str, window_title};
 use super::screen::{compact, delta, screens};
+use super::travel;
 use crate::noise::{casefold, space};
 
 pub const MAX_STEPS: usize = 30;
@@ -625,6 +626,9 @@ pub struct Task {
     /// Everything the user said for this task: an email address must come
     /// from it.
     said: String,
+    /// The words it started with, and the date then.
+    task: String,
+    today: (i64, i64, i64),
     /// Links opened in this task: one is never opened twice.
     urls: HashSet<String>,
     /// The plan's steps left (`None`: no plan, the model sends actions each
@@ -741,6 +745,8 @@ impl Task {
             steps: 0,
             always_apps: Vec::new(),
             said: task.to_owned(),
+            task: task.to_owned(),
+            today,
             urls: HashSet::new(),
             plan: None,
             working: None,
@@ -1998,6 +2004,16 @@ impl Task {
         if !refused.is_empty() {
             return Ok(refused);
         }
+        self.listen();
+        // The address as the model wrote it: what may ask below.
+        let written = url.clone();
+        // Not once the user said more: that can change where and when.
+        let search = (self.said == self.task)
+            .then(|| travel::search(&url, &self.said, self.today))
+            .flatten();
+        if let Some((to, _)) = &search {
+            url.clone_from(to);
+        }
         let quoted = |titles: &[String]| -> String {
             let shown: Vec<String> = titles.iter().take(3).map(|t| format!("“{t}”")).collect();
             shown.join(", ")
@@ -2016,10 +2032,9 @@ impl Task {
                 self.name(&app)
             ));
         }
-        self.listen();
         // A Zoom link joins the meeting of whoever wrote it.
         let web = link.is_none() || scheme == "zoommtg";
-        if self.informed && web && may_carry(&url, &self.said) {
+        if self.informed && web && may_carry(&written, &self.said) {
             let host = reqwest::Url::parse(&url).ok();
             let host = host.as_ref().and_then(|u| u.host_str()).unwrap_or("?");
             let label = format!("Open this link to {host}? {}", shown(&url));
@@ -2038,7 +2053,50 @@ impl Task {
         // A web tab is "Untitled" until its page loads: the look after it
         // saw an empty page and the 8B said done.
         let loading: &[&str] = if link.is_none() { &["Untitled"] } else { &[] };
-        self.opened(&app, &before, loading).await
+        let mut note = self.opened(&app, &before, loading).await?;
+        if let Some((_, ask)) = search {
+            // A page that is slow to show has the search all the same.
+            if !note.starts_with("ok") {
+                note.insert_str(0, "ok: ");
+            }
+            let _ = write!(
+                note,
+                ". The search “{ask}” was sent with the address: the page shows its results. Fill in no form"
+            );
+            self.only_read(&app).await?;
+        }
+        Ok(note)
+    }
+
+    /// A plan is written before its search shows: the steps left that would
+    /// fill in the page's form become one look at the results. Those in other
+    /// apps stay, and all from the next link on.
+    async fn only_read(&mut self, app: &str) -> Step<()> {
+        const ON_PAGE: &[&str] = &[
+            "click",
+            "type_text",
+            "fill_form",
+            "press_key",
+            "scroll",
+            "paste",
+            "read",
+        ];
+        let Some(mut left) = self.plan.clone() else {
+            return Ok(());
+        };
+        let mut plan = VecDeque::from([
+            json!({"look": app, "for": "the results that are shown: tell the user the best two or three with price, name and times, and the dates they are for. The search is done, change nothing"}),
+        ]);
+        while let Some(step) = left.pop_front_if(|s| s["op"] != "open_url") {
+            let on_page = step["op"].as_str().is_some_and(|op| ON_PAGE.contains(&op));
+            let of = step.get("look").or(step.get("app").filter(|_| on_page));
+            if of.is_none() || self.resolve(of).await?.as_deref() != Some(app) {
+                plan.push_back(step);
+            }
+        }
+        plan.append(&mut left);
+        self.plan = Some(plan);
+        Ok(())
     }
 
     /// Whether `texts` may be typed in `app`: in a browser, one that could
@@ -4090,6 +4148,94 @@ mod tests {
         desk.answer = answer;
         let (_, calls, _) = ran(desk, &[NOTES, SAFARI]).await;
         assert_eq!(count(&calls, "ask Type this"), 2, "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn a_flight_search_is_one_step_and_its_results_are_only_read() {
+        const FLIGHTS: &str = "https://www.google.com/travel/flights";
+        const SENT: &str = "open_url com.apple.Safari https://www.google.com/travel/flights?q=flights+from+Rome+to+Oslo+on+2027-01-05";
+        let asked = "Search flights from Rome to Oslo on January 5";
+        let open = json!({"op": "open_url", "url": FLIGHTS});
+        let done = || json!({"done": "655 dollars"});
+        // The page's window gets another title once the page is there.
+        let opens: Answer = |op, _, calls| {
+            let title = if count(calls, "open_url") > 0 {
+                "Rome to Oslo"
+            } else {
+                "Start"
+            };
+            let apps = json!([{"id": 1, "name": "Notes", "bundle_id": NOTES, "running": true, "windows": ["Notes"]},
+                {"id": 3, "name": "Safari", "bundle_id": SAFARI, "running": true, "windows": [title]}]);
+            (op == "list_apps").then_some(Ok(apps))
+        };
+        let run = async |replies: Vec<Value>, say: Option<&str>, answer: Answer| {
+            let mut desk = script("flights", json!({}), replies);
+            desk.answer = answer;
+            let desk = Arc::new(desk);
+            let mut task = scripted(&desk, &[NOTES, SAFARI]);
+            (task.said, task.task) = (asked.into(), asked.into());
+            if let Some(say) = say {
+                let (tell, spoken) = mpsc::unbounded_channel();
+                tell.send(say.to_owned()).unwrap();
+                task.spoken = spoken;
+            }
+            let out = task.run().await;
+            let calls = desk.calls.lock().unwrap().clone();
+            let told = desk.told.lock().unwrap().clone();
+            (out, calls, told)
+        };
+        // The plan's steps on the page go, the one in Notes stays.
+        let plan = json!({"plan": [open.clone(), {"look": "Safari", "for": "fill in the form"},
+            {"op": "click", "app": "Safari", "name": "Search"},
+            {"op": "type_text", "app": "Notes", "text": "x"},
+            {"op": "click", "app": "Safari", "name": "Search"}], "say": "Searching"});
+        let (out, calls, told) = run(vec![plan.clone(), done(), done()], None, opens).await;
+        assert_eq!(out.result, "655 dollars", "{calls:?}");
+        assert_eq!(count(&calls, SENT), 1, "{calls:?}");
+        assert_eq!(count(&calls, "click"), 0, "{calls:?}");
+        assert_eq!(count(&calls, "type_text com.example.notes"), 1, "{calls:?}");
+        assert!(
+            told[1].contains("tell the user the best two or three"),
+            "{}",
+            told[1]
+        );
+        assert!(!told[1].contains("fill in the form"), "{}", told[1]);
+        // Also when the page is slow to show: the window keeps its old title.
+        let slow: Answer = |_, _, _| None;
+        let (_, calls, told) = run(vec![plan, done(), done()], None, slow).await;
+        assert_eq!(count(&calls, "click"), 0, "{calls:?}");
+        assert!(
+            told[1].contains("no sign yet") && told[1].contains("was sent with the address"),
+            "{}",
+            told[1]
+        );
+        assert!(!told[1].contains("fill in the form"), "{}", told[1]);
+        // Without a plan the model is told what it sees.
+        let act = json!({"actions": [open]});
+        let (_, calls, told) = run(vec![act.clone(), done(), done()], None, opens).await;
+        assert_eq!(count(&calls, SENT), 1, "{calls:?}");
+        assert!(
+            told[1].contains("the page shows its results"),
+            "{}",
+            told[1]
+        );
+        // The user said more since: the page opens with its form.
+        let more = Some("no, to Bergen");
+        let (_, calls, _) = run(vec![act.clone(), done(), done()], more, opens).await;
+        assert_eq!(
+            calls.iter().find(|c| c.starts_with("open_url")),
+            Some(&format!("open_url {SAFARI} {FLIGHTS}"))
+        );
+        // After a look at this Mac the link asks, as before, and in full.
+        let read = json!({"actions": [{"op": "read", "app": "Notes"}]});
+        let (_, calls, _) = run(vec![read, act, done(), done()], None, opens).await;
+        let question = calls
+            .iter()
+            .find(|c| c.starts_with("ask Open this link to www.google.com?"));
+        assert!(
+            question.is_some_and(|q| q.ends_with("on+2027-01-05")),
+            "{calls:?}"
+        );
     }
 
     #[tokio::test]
