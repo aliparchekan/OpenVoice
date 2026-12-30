@@ -291,6 +291,24 @@ struct TalkTests {
         #expect(talking["OPENVOICE_ASR_URL"] != worker)
     }
 
+    /// The host tells the live models apart by the address, and with one it can't use it would not start.
+    @Test func aLiveModelIsReachedOnThisMacOnly() {
+        for model in TalkModel.allCases where model != .builtIn {
+            #expect(model.checked(model.address) == model.address)
+            #expect(model.hostEnvironment(model.address) == ["OPENVOICE_LABS": "1", "OPENVOICE_LIVE_URL": model.address])
+            for other in TalkModel.allCases where other != model { #expect(model.checked(other.address) == nil) }
+        }
+        for bad in ["", "ws://example.com:19080/backend", "wss://127.0.0.1:19095/backend", "ws://127.0.0.1/backend",
+                    "ws://127.0.0.1:19095/backend?x=1", "ws://me@127.0.0.1:19095/backend"] {
+            #expect(TalkModel.miniCPM.checked(bad) == nil, "\(bad)")
+        }
+        #expect(TalkModel.llada.checked(" http://127.0.0.1:9000/ ") == "http://127.0.0.1:9000/")
+        #expect(TalkModel.builtIn.hostEnvironment("ws://127.0.0.1:19095/backend").isEmpty)
+        let live = TalkModel.llada.hostEnvironment(TalkModel.llada.address)
+        let host = HostSupervisor.hostEnvironment(speech: .qwen, live: live, endpoints: [:])
+        #expect(host["OPENVOICE_LIVE_URL"] == TalkModel.llada.address && host["OPENVOICE_TTS_URL"] == nil)
+    }
+
     @Test func whatTheWorkerTakesOverIsAsReadyAsTheWorker() {
         func server(_ service: HostSupervisor.Service) -> HostSupervisor.Service { HostSupervisor.server(of: service, carrying: true) }
         #expect(server(.asrFast) == .voice && server(.llm) == .voice && server(.asr) == .asr && server(.embed) == .embed)

@@ -69,12 +69,14 @@ final class HostSupervisor: ObservableObject {
     @Published private(set) var carrying = false
 
     private static var canCarry: Bool {
-        AppSettings.shared.agentTalk && bundledRuntime != nil && missingForTalk == nil
+        AppSettings.shared.agentTalk && AppSettings.shared.talkModel == .builtIn && bundledRuntime != nil && missingForTalk == nil
     }
 
     /// The first of the talk window's models that isn't on this Mac, by name. The chosen speech model can be another
     /// one (Cohere), and then nothing else says that Qwen3-ASR is missing.
-    static var missingForTalk: String? { bundledRuntime == nil ? nil : missingForTalk(isDownloaded) }
+    static var missingForTalk: String? {
+        bundledRuntime == nil || AppSettings.shared.talkModel != .builtIn ? nil : missingForTalk(isDownloaded)
+    }
 
     nonisolated static func missingForTalk(_ isDownloaded: (String) -> Bool) -> String? {
         [(SpeechModel.qwen.repo, SpeechModel.qwen.name), (textModel, "Qwen3 4B Instruct"), (voiceModel, "Qwen3 TTS 0.6B")]
@@ -416,7 +418,10 @@ final class HostSupervisor: ObservableObject {
         case .voice:
             guard carrying, let voice = Self.snapshot(Self.voiceModel), let speech = Self.snapshot(SpeechModel.qwen.repo),
                   let text = Self.snapshot(Self.textModel)
-            else { return AppSettings.shared.agentTalk && !Self.isDownloaded(Self.voiceModel) ? .notDownloaded : .notNeeded }
+            else {
+                let wanted = AppSettings.shared.agentTalk && AppSettings.shared.talkModel == .builtIn
+                return wanted && !Self.isDownloaded(Self.voiceModel) ? .notDownloaded : .notNeeded
+            }
             environment["PYTHONPATH"] = paths.joined(separator: ":")
             return .run(executable: python, arguments: Self.talkArguments(speech: speech.path, text: text.path, voice: voice.path, host: host.path,
                                                                           computerUse: AppSettings.shared.computerUse.enabled),
@@ -604,7 +609,9 @@ final class HostSupervisor: ObservableObject {
         var files = NotesAndTools.shared.hostFiles(
             python: host?.appending(path: "python/bin/python3").path,
             pythonPath: host.map { $0.appending(path: "site-packages").path + ":" + $0.appending(path: "src").path } ?? "")
+        let settings = AppSettings.shared
         files.environment.merge(Self.hostEnvironment(speech: .chosen, fastOnly: Self.fastOnly(), talking: carrying,
+                                                     live: settings.agentTalk ? settings.talkModel.hostEnvironment(settings.talkAddress) : [:],
                                                      endpoints: StageEndpoints.shared.environment(),
                                                      computer: AppSettings.shared.computerUse)) { $1 }
         return files
@@ -615,6 +622,7 @@ final class HostSupervisor: ObservableObject {
     /// Only one speech server runs: with Accurate the host is told there is no fast one; with Fast both its speech
     /// routes go to the fast one. While `talking`, the one worker has the fast speech model, the text model and the voice.
     nonisolated static func hostEnvironment(speech: SpeechModel, fastOnly: Bool = false, talking: Bool = false,
+                                            live: [String: String] = [:],
                                             endpoints: [String: String],
                                             computer: ComputerUseSettings = ComputerUseSettings()) -> [String: String] {
         let speed: [String: String] = speech.isCohere ? [:]
@@ -624,7 +632,7 @@ final class HostSupervisor: ObservableObject {
         var talk = talking ? ["OPENVOICE_LABS": "1", "OPENVOICE_ASR_FAST_URL": worker, "OPENVOICE_LLM_URL": worker,
                               "OPENVOICE_TTS_URL": worker, "OPENVOICE_TTS_MODEL": voiceModel] : [:]
         if talking, fastOnly { talk["OPENVOICE_ASR_URL"] = worker }
-        return speech.hostEnvironment.merging(speed) { $1 }.merging(talk) { $1 }.merging(endpoints) { $1 }
+        return speech.hostEnvironment.merging(speed) { $1 }.merging(talk) { $1 }.merging(live) { $1 }.merging(endpoints) { $1 }
             .merging(computer.hostEnvironment) { $1 }
     }
 

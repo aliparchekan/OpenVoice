@@ -41,7 +41,9 @@ final class TalkChat: NSObject, ObservableObject, NSWindowDelegate {
                 return tr("Talking needs \(missing), which isn't on this Mac yet. Choose it in the Model tab to download it; you can switch back afterwards.",
                           "对话需要 \(missing)，本机还没有。请在「模型」标签页选择并下载它，之后可以换回原来的模型。")
             }
-            if let wait = supervisor.wait(for: [.asr, .llm, .voice].filter { $0 != .asr || !supervisor.carrying }) {
+            // A live model only needs the speech model, which writes down what you say.
+            let live = AppSettings.shared.talkModel != .builtIn
+            if let wait = supervisor.wait(for: live ? [.asr] : [.asr, .llm, .voice].filter { $0 != .asr || !supervisor.carrying }) {
                 return DictationController.describe(wait)
             }
         }

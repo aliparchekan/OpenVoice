@@ -17,6 +17,7 @@ futures-core = "0.3"
 # The live model's WebSocket (Labs); the versions axum already brings.
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tokio-tungstenite = { version = "=0.29.0", default-features = false, features = ["connect"] }
+base64 = "0.22"
 regex = "1.13.2"
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
 zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
