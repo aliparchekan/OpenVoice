@@ -650,3 +650,51 @@ def test_what_was_made_is_not_failed_by_a_window_that_stays_behind(desktop_worke
         # The task loop ends a task at this detail (task.rs, `Task::call`).
         assert call(op, **args)["error"] == {"code": "error", "detail": "TimeoutExpired"}, op
     assert not (tmp_path / "a.zip").exists()
+
+
+def test_keys_and_reads_go_to_the_window_named_and_a_direct_write_is_told(desktop_worker, monkeypatch):
+    got = []
+    made = lambda *routes: types.SimpleNamespace(impact=types.SimpleNamespace(attempts=[{"route": r} for r in routes]))
+    el = types.SimpleNamespace(type_text=lambda text, replace=False: made(*text.split()), focus=lambda: got.append("focus"))
+    app = types.SimpleNamespace(element=lambda ref: el, type_text=lambda text, **k: got.append((text, k)), read=lambda view, **k: got.append(
+        (view, k)) or types.SimpleNamespace(text='Window 3, App: "Safari"; more\n1 button Go', screenshot=None))
+    monkeypatch.setattr(desktop_worker, "_app", lambda sel: app)
+    monkeypatch.setattr(desktop_worker, "_bundle", lambda sel: "com.apple.Safari")
+    do = lambda op, **a: asyncio.run(desktop_worker.handle({"id": 1, "op": op, "args": {"app": "a", **a}}))["result"]
+    assert do("read")["window"] == 3 and do("read", window=3)["window"] == 3 and do("type_text", text="hi", window=3) == {}
+    assert got == [("tree", {}), ("tree", {"window": 3}), ("hi", {"window": 3})]
+    several = ('App: "Safari".\nWindow 0: "Other" (not expanded); window=0\nWindow 2: (current, reports input); window=2\n'
+               "Reported AX focus in window 0 at capture: element 40.\n90 standard window Form")
+    app.read = lambda view, **k: types.SimpleNamespace(text=several, screenshot=None)
+    assert (do("read")["window"], do("read")["active"]) == (2, 0)
+    assert do("type_text", ref="5", text="key_sequence native_text_edit") == {"direct": True}
+    assert do("type_text", ref="5", text="native_text_edit key_sequence") == {"direct": False}  # prepared, then keys
+    assert do("focus", ref="5") == {} and got[-1] == "focus"
+
+
+def test_after_a_window_was_named_a_read_without_one_is_of_the_front_window(desktop_worker, monkeypatch):
+    """A form is filled in its own window, by number. The engine's next read with no window was still of that one: a
+    second form, open in front of it, was not found (real Safari)."""
+    got, front = [], [5]
+    info = types.SimpleNamespace(id=9, display_name="Safari", identifier="com.apple.Safari", is_running=True)
+    app = types.SimpleNamespace(read=lambda view, **k: got.append(k.get("window")) or types.SimpleNamespace(
+        text=f"Window {k.get('window', 0)}, App: \"Safari\"; more", screenshot=None), type_text=lambda text, **k: None)
+    choice = lambda ref, app_id=9: types.SimpleNamespace(app_id=app_id, window_ref=ref)
+    comp = types.SimpleNamespace(list_apps=lambda: [info], app=lambda sel: app, list_windows=lambda app_name: types.SimpleNamespace(
+        windows=(choice(1, 4), *map(choice, front))))
+    monkeypatch.setattr(desktop_worker, "_comp", lambda: comp)
+    do = lambda op, **a: asyncio.run(desktop_worker.handle({"id": 1, "op": op, "args": {"app": "com.apple.Safari", **a}}))
+    do("read")
+    assert got == [None]  # nothing was named: the engine finds the front one itself
+    do("read", window=3)
+    assert do("read")["result"]["window"] == 5 and got == [None, 3, 5]  # not 1: that is another app's
+    front[:] = [7, 5]
+    do("read")
+    assert got[-1] == 7
+    front.clear()  # none on this desktop
+    do("read")
+    assert got[-1] is None
+    do("start", input="background")  # a new engine
+    front[:] = [7]
+    do("read")
+    assert got[-1] is None

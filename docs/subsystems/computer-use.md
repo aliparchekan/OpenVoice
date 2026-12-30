@@ -21,6 +21,12 @@ All of these, or the `do_on_mac` tool isn't offered:
 - the request has no selected text, and no passages from the user's notes (nor a `history` answer written from them);
 - the text model, asked first, says the request asks for something to be done on the Mac now. A question about an app is answered, not done.
 
+## Forms
+
+Safari can accept the engine's direct write into a box and ignore it. Such a box is given the focus and typed into by keys at once, without a click: the engine refuses a click while another app's window lies over the page. The keys are sent only while the box reports the focus and is still empty.
+
+The engine's keys go to the app's active window. So a form is read and typed into in its own window, by the engine's number for it. The engine then stays with that window, so later reads that name none ask for the front one. Before each field, and once more before the form is sent, no other window of the same app may be the active one: if one is, nothing more is typed, the form is not sent and the model is told. A switch in the very moment a box is typed into is not caught: that text can land in the other window.
+
 ## Limits
 
 | Limit | Value |

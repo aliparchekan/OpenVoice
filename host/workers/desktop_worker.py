@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 _S = {"computer": None, "input": "background", "apps": {}, "last": {}, "shot": {},
-      "preview": None, "stream": None, "base": None}
+      "preview": None, "stream": None, "base": None, "named": set()}
 # One ref segment: `<ref> <role> [(states)] [name][, Field: v]`. The engine joins refs on a line with " | "
 # and path steps with " > ", may prefix "Toolbar: ", and prints AXIdentifier as "ID: value".
 _ROLES = ("menu bar item", "menu item", "menu button", "secure text field", "text field", "text area", "search field",
@@ -34,6 +34,10 @@ _TEXT_FOCUS = re.compile(r"(\d+) (?:secure text field|text field|text area|searc
 _STATES = re.compile(r'^\s*(?:[a-z_-]+\s+)?\([^)]*\)')
 _IDENT = re.compile(r'(?:^|[,\s])ID: ("(?:[^"\\]|\\.)*"|[^,]+)')
 _FIELD = re.compile(r', [A-Z][\w ]*: ')
+# The engine's number for the window read, the same for as long as it runs: "Window 0, App: ..." when it is the only one
+# or was named, "Window 2: (current, reports input)" among several; and for the one that keys would go to.
+_WINDOW = re.compile(r"(?m)^\s*Window (\d+)(?:, App: |: \(current\b)")
+_ACTIVE = re.compile(r"(?m)^\s*Reported (?:AX )?focus in window (\d+) at capture")
 _UNKNOWN = {"role": "unknown", "name": "", "identifier": ""}
 
 
@@ -131,6 +135,28 @@ def _png_size(b):
     return struct.unpack(">II", bytes(b[16:24]))
 
 
+def _named(a):
+    """The window an op names; with none, the engine takes the one it dealt with last."""
+    if a.get("window") is None:
+        return {}
+    _S["named"].add(a["app"])
+    return {"window": int(a["window"])}
+
+
+def _front(a):
+    """For a read that names no window. Once one was named, the engine stays with it, also when another has come to the
+    front, so the front one is named then. The engine lists the windows on this desktop, front to back."""
+    if a["app"] not in _S["named"]:
+        return {}
+    try:
+        bundle = _bundle(a["app"])
+        info = next(x for x in _comp().list_apps() if x.identifier == bundle)
+        windows = _comp().list_windows(app_name=info.display_name).windows
+        return {"window": next(w.window_ref for w in windows if w.app_id == info.id)}
+    except Exception:  # none on this desktop, or no list: the read itself tells what is wrong
+        return {}
+
+
 def _read(a):
     app = _app(a["app"])
     view = a.get("view", "tree")
@@ -142,8 +168,9 @@ def _read(a):
             raise Err("bad_args", "menu_path")
         text = app.read(view="tree", menu_path=menu).text or ""
         return {"bundle_id": _bundle(a["app"]), "text": text, "diff": "", "image_b64": None, "targets": _targets(text)}
-    obs = app.read(view=view)
+    obs = app.read(view=view, **(_named(a) or _front(a)))
     text = obs.text or ""
+    window, active = _WINDOW.search(text), _ACTIVE.search(text)
     old = _S["last"].get(a["app"], "")
     _S["last"][a["app"]] = text
     # shortcut: line diff against the last text we sent, not the engine's MCP baseline diff; switch if diffs turn out noisy.
@@ -154,6 +181,7 @@ def _read(a):
     # The focus summary line names the container (a list), not the rename field inside it that takes the text.
     focus = _TEXT_FOCUS.findall(text)
     return {"bundle_id": _bundle(a["app"]), "text": text, "diff": diff,
+            "window": int(window[1]) if window else None, "active": int(active[1]) if active else None,
             "image_b64": base64.b64encode(bytes(shot)).decode() if shot else None,
             "targets": _targets(text), "focus": focus[-1] if focus else None}
 
@@ -201,7 +229,7 @@ def _start(a):
 
     if _S["computer"] is not None:
         _S["computer"].close()
-    _S.update(apps={}, last={}, shot={})
+    _S.update(apps={}, last={}, shot={}, named=set())
     _S["input"] = a.get("input", "background")
     _S["computer"] = Computer(allow_global_input=_S["input"] == "foreground")
     return {}
@@ -243,6 +271,16 @@ async def _feed_wait(a):
         if time.monotonic() >= end:
             return {"sequence": snap["sequence"], "changed": False}
         await asyncio.sleep(0.1)
+
+
+def _type_text(a):
+    """`direct`: the engine wrote the box's text itself instead of sending keys, which Safari can accept and ignore."""
+    if "ref" not in a:  # into the app's own input (Calculator takes "23*47=" as keys)
+        _app(a["app"]).type_text(a["text"], **_named(a))
+        return {}
+    r = _app(a["app"]).element(int(a["ref"])).type_text(a["text"], replace=a.get("replace") is True)
+    tried = r.impact.attempts if getattr(r, "impact", None) else ()
+    return {"direct": bool(tried) and "native_text_edit" in repr(tried[-1])}
 
 
 def _click(a):
@@ -649,10 +687,8 @@ _SYNC = {
     "hide_app": _app_do("hide"),
     "copy_text": _copy_text,
     "copied": _copied,
-    # no ref: into the app's own input (Calculator takes "23*47=" as keys)
-    "type_text": lambda a: (_app(a["app"]).element(int(a["ref"])).type_text(a["text"], replace=a.get("replace") is True)
-                            if "ref" in a else _app(a["app"]).type_text(a["text"]),
-                            {})[1],
+    "type_text": _type_text,
+    "focus": lambda a: (_app(a["app"]).element(int(a["ref"])).focus(), {})[1],
     "press_key": lambda a: (_app(a["app"]).press_key(a["key"]), {})[1],
     "scroll": _scroll,
     "click_point": lambda a: (_app(a["app"]).click(at=_app(a["app"]).point((a["x"], a["y"])), force_pointer=False), {})[1],
@@ -660,7 +696,7 @@ _SYNC = {
 }
 _ASYNC = {"feed_open": _feed_open, "feed_wait": _feed_wait, "feed_close": _feed_close}
 _ACTIONS = ("open_app", "open_folder", "new_folder", "move_files", "save_text", "new_document", "open_url", "run_shortcut", "open_file", "rename_file", "copy_file", "trash_files", "zip_files",
-            "mail_draft", "quit_app", "hide_app", "click", "type_text", "press_key", "scroll", "click_point", "paste")
+            "mail_draft", "quit_app", "hide_app", "click", "type_text", "focus", "press_key", "scroll", "click_point", "paste")
 
 
 async def handle(request):
