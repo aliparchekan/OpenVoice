@@ -48,6 +48,16 @@ More than half of a task's time was engine calls and waits, not the model. So th
 - **No read that nobody uses.** A plan step is not read back when the look right after it reads the app itself, or when the plan ends with it. `fill_form` reads the page once per field.
 - **The model reads while a slow screen settles.** Where a read of the app takes a second or more (a web page), a look sends the first screen it read to a model server on this Mac with one token asked back, and the real request follows when that is done: the screen is in the prompt cache by then. A model server off this Mac is sent nothing early.
 
+## Flights and hotels
+
+Google's flight and hotel pages take a request in plain words in their address. When the model opens one of them, the host (`travel.rs`) puts the places and days the user named there: `?q=flights from Toronto to Paris on 2027-01-08`. The results show at once, and the plan's steps that would fill in the page's form become one look at them. Steps in other apps stay.
+
+- **Only places, dates and "one way" are sent.** Nothing else the user said goes to Google: not who the trip is for or what to do next, and not the class, the number of people, the price or the time of day either. A place is told by its capital letter and by where it stands, so a person's name where the city belongs ("from Dana to New York") is sent as one.
+- **Days are sent as dates**, one or two of them, wherever in the request they were said: Google takes no spoken ordinals ("January fifteenth") and no two weekdays. "Next Friday" is the Friday of next week. A day without its month ("the fifteenth") counts only right after the cities, a word of travel or another day: "take the first" is a flight. With no time named at all, only the cities are sent, and Google picks a day.
+- **A follow-up that names only another day** ("And next Friday?") keeps the cities of the request before it. "And in London?" opens the page with its form.
+- **The page opens as the model wrote it, with its form,** when the places or days are not clear ("to see my family in Paris", "Friday or Saturday", "in May", only the way back), when the request names no place, when the address holds a search already, or when the user said more since the task began. Hotels with a day open the form too. English only.
+- **It asks as any other link does:** the question shows the address with the search in it.
+
 ## Never done
 
 Whatever the user approved, these checks (`policy.rs`, which holds the lists) refuse:

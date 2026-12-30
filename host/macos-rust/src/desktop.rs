@@ -3,7 +3,8 @@
 // `computer` option, the stop words, and the one-task-at-a-time switch.
 // `policy` holds the checks made before every action, `client` the link to
 // the engine worker, `reply` and `screen` what the model sends and reads,
-// `prompt` the text it is told, `task` the loop itself and `agent` what
+// `prompt` the text it is told, `task` the loop itself, `travel` the search
+// for a flight or a hotel in the user's words and `agent` what
 // Agent mode needs around a task: the engine and the `do_on_mac` tool.
 // A listen session sends what is said during its task to the task
 // (`say`), and a stop word stops it.
@@ -27,6 +28,7 @@ pub mod prompt;
 pub mod reply;
 pub mod screen;
 pub mod task;
+mod travel;
 
 /// Python's `ComputerOptions`: let Agent mode operate Mac apps. Off unless
 /// the user turns it on.
