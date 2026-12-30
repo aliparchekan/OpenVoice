@@ -226,6 +226,24 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// What holds the talks (Model tab), and where its server is if it is a live model.
+    @Published var talkModel: TalkModel {
+        didSet {
+            guard talkModel != oldValue else { return }
+            defaults.set(talkModel.rawValue, forKey: Keys.talkModel)
+            talkAddress = talkModel.address  // every model has its own, so this applies both
+        }
+    }
+    @Published var talkAddress: String {
+        didSet {
+            guard talkAddress != oldValue else { return }
+            defaults.set(talkAddress, forKey: Keys.talkAddress)
+            guard agentTalk else { return }
+            TalkChat.shared.end()  // the host restarts with the other model
+            HostSupervisor.shared.applyTalk()
+        }
+    }
+
     /// Labs: Agent operating Mac apps (Settings → Labs). Off by default.
     @Published var computerUse: ComputerUseSettings {
         didSet {
@@ -260,6 +278,8 @@ final class AppSettings: ObservableObject {
         static let insertMode = "insertMode"
         static let agentDraft = "agentDraft"
         static let agentTalk = "agentTalk"
+        static let talkModel = "talkModel"
+        static let talkAddress = "talkAddress"
         static let computerUse = "computerUse"
     }
 
@@ -291,6 +311,9 @@ final class AppSettings: ObservableObject {
         insertMode = InsertMode(rawValue: defaults.string(forKey: Keys.insertMode) ?? "") ?? .asYouSpeak
         agentDraft = defaults.bool(forKey: Keys.agentDraft)
         agentTalk = defaults.bool(forKey: Keys.agentTalk)
+        let talks = TalkModel(rawValue: defaults.string(forKey: Keys.talkModel) ?? "") ?? .builtIn
+        talkModel = talks
+        talkAddress = defaults.string(forKey: Keys.talkAddress).flatMap(talks.checked) ?? talks.address
         speechSpeed = SpeechSpeed(rawValue: defaults.string(forKey: Keys.speechSpeed) ?? "") ?? .accurate
         speechModel = SpeechModel.choice(in: defaults)
         speechRuntime = SpeechRuntime.choice(in: defaults)

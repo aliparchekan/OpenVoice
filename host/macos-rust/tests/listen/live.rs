@@ -15,9 +15,13 @@ fn talk() -> Value {
 
 impl Live {
     fn launch(labs: bool) -> Self {
+        Self::serving(labs, |addr| format!("ws://{addr}/ws/amphionlive"))
+    }
+
+    fn serving(labs: bool, url: impl Fn(std::net::SocketAddr) -> String) -> Self {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         server.set_nonblocking(true).unwrap();
-        let url = format!("ws://{}/ws/amphionlive", server.local_addr().unwrap());
+        let url = url(server.local_addr().unwrap());
         let agent = Agent::launch_configured(false, None, |cmd| {
             cmd.env("OPENVOICE_LIVE_URL", url);
             if labs {
@@ -29,6 +33,16 @@ impl Live {
 
     /// The model's side of a talk that opens: it was asked to start.
     fn model(&self) -> Socket {
+        let mut model = self.socket();
+        assert_eq!(
+            told(&mut model),
+            json!({"type":"session.start","mode":"qa","prompt_language":"en",
+                   "playback_feedback":true})
+        );
+        model
+    }
+
+    fn socket(&self) -> Socket {
         let end = Instant::now() + WAIT;
         let stream = loop {
             match self.server.accept() {
@@ -41,13 +55,7 @@ impl Live {
         };
         stream.set_nonblocking(false).unwrap();
         stream.set_read_timeout(Some(WAIT)).unwrap();
-        let mut model = accept(stream).unwrap();
-        assert_eq!(
-            told(&mut model),
-            json!({"type":"session.start","mode":"qa","prompt_language":"en",
-                   "playback_feedback":true})
-        );
-        model
+        accept(stream).unwrap()
     }
 
     fn open(&self) -> (Socket, Socket) {
@@ -320,7 +328,13 @@ fn a_live_model_is_a_labs_feature_on_this_machine() {
             .output()
             .unwrap()
     };
-    for url in ["ws://example.com/ws", "https://127.0.0.1/", "nonsense"] {
+    for url in [
+        "ws://example.com/ws",
+        "https://127.0.0.1/",
+        "http://example.com/",
+        "http://127.0.0.1:1/elsewhere",
+        "nonsense",
+    ] {
         let out = run(url);
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stderr).contains("Invalid OPENVOICE_LIVE_URL"));
@@ -568,4 +582,221 @@ fn a_reset_can_be_stopped_and_loses_nothing_said_meanwhile() {
     stop(&mut ws);
     done(&mut ws);
     assert!(asked.elapsed() < Duration::from_secs(5));
+}
+
+/// Speech the host has heard to its end, so that an answer answers it.
+fn asks(ws: &mut Socket) {
+    speech(ws);
+    event(ws, "speech_start");
+    event(ws, "speech_end");
+}
+
+const READY: &str = r#"{"type":"ready","request_id":"case",
+    "voice":{"encoding":"pcm_s16le","sample_rate":24000,"channels":1}}"#;
+
+fn connect(t: &Live) -> Socket {
+    let mut ws = t.agent.host.connect("", &[]);
+    ws.send(Message::text(talk().to_string())).unwrap();
+    ws
+}
+
+fn ready_as_any(ws: &mut Socket) {
+    let ready: Value = serde_json::from_str(READY).unwrap();
+    assert_eq!(event(ws, "ready"), ready);
+}
+
+/// The events until one of `kind`, and that one; `voice` for its pieces.
+fn seen(ws: &mut Socket, kind: &str) -> Vec<Value> {
+    let mut seen: Vec<Value> = Vec::new();
+    while seen.last().is_none_or(|e| e["type"] != kind) {
+        seen.push(match ws.read().unwrap() {
+            Message::Text(text) => serde_json::from_str(&text).unwrap(),
+            Message::Binary(pcm) => json!({"type":"voice","bytes":pcm.len()}),
+            other => panic!("{other:?} after {}", json!(seen)),
+        });
+    }
+    seen
+}
+
+fn kinds(seen: &[Value]) -> Vec<&str> {
+    seen.iter().map(|e| e["type"].as_str().unwrap()).collect()
+}
+
+fn of<'a>(seen: &'a [Value], kind: &str) -> &'a Value {
+    let found = seen.iter().find(|e| e["type"] == kind);
+    found.unwrap_or_else(|| panic!("no {kind} in {}", json!(seen)))
+}
+
+mod minicpm {
+    use super::*;
+
+    /// What MiniCPM-o 5.5 says in a second of its own: words, their voice.
+    fn unit(model: &mut Socket, text: &str, ms: usize) {
+        // 0.5 as 32-bit floats, base64: "AAAAPw==", three of them without
+        // a rest.
+        let audio = "AAAAPwAAAD8AAAA/".repeat(8 * ms);
+        for message in [
+            json!({"type":"response.output.delta","kind":"text","text":text}),
+            json!({"type":"response.done","reason":"turn_end"}),
+            json!({"type":"response.output.delta","kind":"audio","audio":audio}),
+        ] {
+            says(model, message);
+        }
+    }
+
+    fn listens(model: &mut Socket) {
+        says(
+            model,
+            json!({"type":"response.output.delta","kind":"listen"}),
+        );
+    }
+
+    fn open() -> (Live, Socket, Socket) {
+        let t = Live::serving(true, |addr| format!("ws://{addr}/backend"));
+        let mut ws = connect(&t);
+        let mut model = t.socket();
+        assert_eq!(
+            told(&mut model),
+            json!({"type":"session.init","payload":{"mode":"full_duplex"}})
+        );
+        says(&mut model, json!({"type":"session.created"}));
+        ready_as_any(&mut ws);
+        (t, ws, model)
+    }
+
+    #[test]
+    fn it_hears_a_second_at_a_time_and_its_answer_is_told_as_any() {
+        let (t, mut ws, mut model) = open();
+        asks(&mut ws); // 0.9 s
+        ws.send(Message::binary(vec![0; 6400])).unwrap();
+        let heard = told(&mut model);
+        assert_eq!(heard["type"], "input.append");
+        // 16,000 samples of four bytes.
+        let audio = heard["input"]["audio_base64"].as_str().unwrap();
+        assert_eq!(audio.len(), 64_000_usize.div_ceil(3) * 4);
+
+        listens(&mut model);
+        unit(&mut model, " It is Paris.", 1000);
+        t.hears("What is the capital of France?");
+        unit(&mut model, " A city.", 500);
+        listens(&mut model);
+        let seen = seen(&mut ws, "final");
+        assert_eq!(of(&seen, "transcript")["utterance"], 1);
+        assert_eq!(of(&seen, "say")["text"], "It is Paris.");
+        assert_eq!(of(&seen, "voice")["bytes"], 48_000);
+        let result = &seen.last().unwrap()["result"];
+        assert_eq!(result["text"], "It is Paris. A city.");
+        stop(&mut ws);
+        done(&mut ws);
+    }
+
+    // It does not say why it falls silent.
+    #[test]
+    fn it_stopped_for_the_user_only_in_the_middle_of_a_sentence() {
+        for (last, interrupted) in [(" and then", true), (" The end.", false)] {
+            let (t, mut ws, mut model) = open();
+            asks(&mut ws);
+            unit(&mut model, " Once upon a time", 1000);
+            t.hears("Tell me a story.");
+            unit(&mut model, last, 1000);
+            // Both were sent, so what comes over the voice is over it.
+            let before = seen(&mut ws, "transcript");
+            let mut voices = kinds(&before).iter().filter(|k| **k == "voice").count();
+            while voices < 2 {
+                let next = seen(&mut ws, "voice");
+                voices += kinds(&next).iter().filter(|k| **k == "voice").count();
+            }
+            speech(&mut ws);
+            // The microphone was read: 1.8 s of it.
+            told(&mut model);
+            sleep(Duration::from_millis(300));
+            listens(&mut model);
+            if interrupted {
+                let seen = seen(&mut ws, "interrupted");
+                assert_eq!(
+                    kinds(&seen[seen.len() - 2..]),
+                    ["voice_stop", "interrupted"]
+                );
+                assert_eq!(seen.last().unwrap()["utterance"], 2);
+            } else {
+                let seen = seen(&mut ws, "final");
+                assert!(!kinds(&seen).contains(&"voice_stop"));
+            }
+        }
+    }
+}
+
+mod llada {
+    use super::*;
+
+    /// Answers the next request to LLaDA3.0-Live's server.
+    fn answers(t: &Live, path: &str, answer: Value) -> Vec<u8> {
+        let (stream, body) = request(&t.server, path, 1 << 16);
+        reply(stream, 200, &answer.to_string());
+        body
+    }
+
+    fn step(t: &Live, state: &str, text: &str, ms: usize, end: bool) {
+        // 24 kHz 16-bit silence, base64.
+        let pcm = "AAAA".repeat(16 * ms);
+        let answer = json!({"state":state,"text":text,"end":end,"pcm":pcm});
+        assert_eq!(answers(t, "/step", answer).len(), 12_800);
+    }
+
+    #[test]
+    fn it_is_asked_every_400_ms_and_stops_when_it_listens() {
+        let t = Live::serving(true, |addr| format!("http://{addr}"));
+        let mut ws = connect(&t);
+        let start = answers(&t, "/start", json!({"session":"s"}));
+        let start: Value = serde_json::from_slice(&start).unwrap();
+        assert_eq!(start, json!({"language":"en","expressive":false}));
+        ready_as_any(&mut ws);
+
+        asks(&mut ws); // two ticks of it, and a bit
+        step(&t, "listen", "", 0, false);
+        step(&t, "response", "It is Paris.", 400, true);
+        let quiet = |ws: &mut Socket| ws.send(Message::binary(vec![0; 12_800])).unwrap();
+        // Its words are complete; the rest of the voice still comes.
+        quiet(&mut ws);
+        step(&t, "silence", "", 400, false);
+        quiet(&mut ws);
+        step(&t, "silence", "", 0, false);
+        t.hears("What is the capital of France?");
+        let first = seen(&mut ws, "final");
+        assert_eq!(first.last().unwrap()["result"]["text"], "It is Paris.");
+        let voice = kinds(&first).iter().filter(|k| **k == "voice").count();
+        assert_eq!(voice, 2);
+
+        // It listens while its voice still plays: the user talks over it.
+        quiet(&mut ws);
+        step(&t, "listen", "", 0, false);
+        let seen = seen(&mut ws, "interrupted");
+        assert_eq!(kinds(&seen), ["voice_stop", "interrupted"]);
+        assert_eq!(seen[1]["utterance"], 2);
+        stop(&mut ws);
+        // `speech_end` of the turn it opened, then the end.
+        event(&mut ws, "speech_end");
+        done(&mut ws);
+    }
+
+    // The microphone goes to this address and nowhere it points to.
+    #[test]
+    fn its_server_cannot_send_the_microphone_elsewhere() {
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let t = Live::serving(true, |addr| format!("http://{addr}"));
+        let mut ws = connect(&t);
+        answers(&t, "/start", json!({"session":"s"}));
+        ready_as_any(&mut ws);
+        ws.send(Message::binary(vec![0; 12_800])).unwrap();
+        let (mut stream, _) = request(&t.server, "/step", 1 << 16);
+        write!(
+            stream,
+            "HTTP/1.1 307 Stub\r\nLocation: http://{}/step\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            elsewhere.local_addr().unwrap()
+        )
+        .unwrap();
+        assert_eq!(event(&mut ws, "error")["error"]["code"], "internal");
+        assert!(elsewhere.accept().is_err());
+    }
 }

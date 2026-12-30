@@ -1,6 +1,6 @@
 // A talk with a live model: one model that hears and speaks by itself, on a
-// server of its own (OPENVOICE_LIVE_URL). The first is AmphionLive-1.0, whose
-// `/ws/amphionlive` protocol this speaks.
+// server of its own (OPENVOICE_LIVE_URL). live/model.rs speaks their
+// protocols; here is what is the same for all.
 //
 // It is a session of its own, not a second `Engine`: the pipeline is asked
 // three questions per turn, and converse.rs decides the turns. This model
@@ -35,81 +35,26 @@ use crate::{
     worker::Worker,
 };
 use axum::extract::ws::{Message, WebSocket};
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 use tokio::{
-    net::TcpStream,
     task::JoinSet,
     time::{Instant, sleep, timeout, timeout_at},
 };
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite};
 
-type Model = WebSocketStream<MaybeTlsStream<TcpStream>>;
+mod model;
+use model::{Model, Said, open};
+
 /// The model's server is running another talk.
 const TAKEN: &str = "rate_limited";
 /// The model reads its instructions before it is ready.
 const READY: Duration = Duration::from_secs(30);
-/// It reads the microphone all the time: one that does not take a message
-/// for this long hangs.
-const TAKES: Duration = Duration::from_secs(2);
 /// Milliseconds of quiet after which a turn gets no answer any more. The
 /// model's own server makes it answer after 1.6 s.
 const NO_ANSWER: usize = 5000;
 /// The longest answer, in bytes: about an hour of speech. More is a model
 /// that does not end.
 const MAX_ANSWER: usize = 1 << 16;
-
-/// A new conversation with the model, and how many of its samples make one
-/// of the client's.
-async fn open(url: &str, language: &str) -> Result<(Model, usize)> {
-    let opening = async {
-        let (mut model, _) = connect_async(url).await.map_err(|_| INTERNAL)?;
-        let start = json!({"type":"session.start","mode":"qa","prompt_language":language,
-                           "playback_feedback":true});
-        tell(&mut model, start).await?;
-        loop {
-            let ready = match model.next().await {
-                Some(Ok(tungstenite::Message::Text(text))) => parse(&text)?,
-                Some(Ok(_)) => continue,
-                _ => return Err(INTERNAL),
-            };
-            if ready["type"] == "session.ready" {
-                let rate = ready["output_sample_rate"].as_u64().unwrap_or(0) as usize;
-                let step = rate / RATE as usize;
-                return if step > 0 && rate.is_multiple_of(RATE as usize) {
-                    Ok((model, step))
-                } else {
-                    Err(INTERNAL)
-                };
-            }
-        }
-    };
-    timeout(READY, opening).await.map_err(|_| INTERNAL)?
-}
-
-/// A message of the model's; its errors end the session.
-fn parse(text: &str) -> Result<Value> {
-    let message: Value = serde_json::from_str(text).map_err(|_| INTERNAL)?;
-    if message["type"] != "error" {
-        return Ok(message);
-    }
-    let taken = message["message"]
-        .as_str()
-        .is_some_and(|m| m.contains("another session"));
-    Err(if taken { TAKEN } else { INTERNAL })
-}
-
-async fn tell(model: &mut Model, message: Value) -> Result<()> {
-    pass(model, tungstenite::Message::text(message.to_string())).await
-}
-
-async fn pass(model: &mut Model, message: tungstenite::Message) -> Result<()> {
-    timeout(TAKES, model.send(message))
-        .await
-        .map_err(|_| INTERNAL)?
-        .map_err(|_| INTERNAL)
-}
 
 /// A new conversation in place of the last, within `READY` in all. The
 /// client is heard meanwhile: what it sends waits in `waiting`, and its
@@ -119,7 +64,7 @@ async fn reopen(
     url: &str,
     language: &str,
     waiting: &mut VecDeque<Message>,
-) -> Result<Option<(Model, usize)>> {
+) -> Result<Option<Model>> {
     let opening = timeout(READY, async {
         let mut tries = 0;
         loop {
@@ -369,13 +314,7 @@ impl Turns {
         Ok(())
     }
 
-    /// The model's voice, one sample in `step` kept: it is made at 24 kHz
-    /// and only then stretched to 48 kHz, so nothing is lost.
-    fn voice(&mut self, pcm: &[u8], step: usize) {
-        let pcm: Vec<u8> = pcm
-            .chunks_exact(2 * step)
-            .flat_map(|samples| [samples[0], samples[1]])
-            .collect();
+    fn voice(&mut self, pcm: Vec<u8>) {
         self.voiced = true;
         self.say(false);
         self.sent += (pcm.len() / 2) as u64;
@@ -419,6 +358,28 @@ impl Turns {
         self.finish();
     }
 
+    /// The model has said all of its answer.
+    fn spoken(&mut self) {
+        self.finished = true;
+        self.say(true);
+        self.finish();
+    }
+
+    /// The model falls silent without saying why. Words over its voice
+    /// stopped it if it was in the middle of a sentence; else it had
+    /// finished, and its last words are played.
+    fn rests(&mut self) {
+        let whole = self
+            .answer
+            .trim_end()
+            .ends_with(['.', '!', '?', '。', '！', '？']);
+        if self.over && self.audible() && !whole {
+            self.interrupted();
+        } else {
+            self.spoken();
+        }
+    }
+
     /// The answer is over once it was spoken and what was asked is known.
     fn finish(&mut self) {
         if let (true, Some(raw)) = (self.finished, self.raw.clone()) {
@@ -439,10 +400,9 @@ impl Turns {
     }
 
     /// The voice the model waits for, once the client has played it.
-    fn drained(&mut self) -> Option<Value> {
+    fn drained(&mut self) -> Option<String> {
         let audible = self.audible();
-        let id = self.ending.take_if(|_| !audible)?;
-        Some(json!({"type":"playback.drained","id":id}))
+        self.ending.take_if(|_| !audible)
     }
 }
 
@@ -464,7 +424,7 @@ pub(crate) async fn converse(
         ..Turns::default()
     };
     let engine = Arc::new(Engine::new(worker, options));
-    let (mut model, mut step) = open(url, language).await?;
+    let mut model = open(url, language).await?;
     event(
         ws,
         json!({"type":"ready","request_id":turns.id,
@@ -480,7 +440,7 @@ pub(crate) async fn converse(
             send(ws, message).await?;
         }
         if let Some(played) = turns.drained() {
-            tell(&mut model, played).await?;
+            model.played(played).await?;
         }
         if let Some(pcm) = turns.ignored() {
             let engine = engine.clone();
@@ -494,35 +454,25 @@ pub(crate) async fn converse(
                 continue;
             }
             frame = async { waiting.pop_front() }, if !waiting.is_empty() => frame.map(Ok),
-            message = model.next() => {
-                let message = match message {
-                    Some(Ok(tungstenite::Message::Binary(pcm))) => {
-                        turns.voice(&pcm, step);
-                        continue;
-                    }
-                    Some(Ok(tungstenite::Message::Text(text))) => parse(&text)?,
-                    Some(Ok(tungstenite::Message::Ping(_) | tungstenite::Message::Pong(_))) => continue,
-                    _ => return Err(INTERNAL),
-                };
-                match message["type"].as_str() {
-                    Some("reply.started") => {
+            said = model.next() => {
+                match said? {
+                    Said::Started => {
                         if let Some(pcm) = turns.answering() {
                             let engine = engine.clone();
                             turns.reading.spawn(async move { engine.recognize(pcm).await });
                         }
                     }
-                    Some("reply.text") => turns.wrote(message["delta"].as_str().unwrap_or_default())?,
-                    Some("yield") => turns.interrupted(),
-                    Some("reply.done") if message["reason"] != "yield" => {
-                        turns.finished = true;
+                    Said::Text(delta) => turns.wrote(&delta)?,
+                    Said::Voice(pcm) => turns.voice(pcm),
+                    Said::Yields => turns.interrupted(),
+                    Said::Listens { .. } if turns.audible() => turns.interrupted(),
+                    Said::Listens { answering: false } => {}
+                    Said::Listens { answering: true } | Said::Done => turns.spoken(),
+                    Said::Rests => turns.rests(),
+                    Said::Sent(id) => {
+                        turns.ending = id;
                         turns.say(true);
-                        turns.finish();
                     }
-                    Some("audio.end") => {
-                        turns.ending = message["id"].as_str().map(str::to_owned);
-                        turns.say(true);
-                    }
-                    _ => {}
                 }
                 continue;
             }
@@ -538,7 +488,7 @@ pub(crate) async fn converse(
                     return Err(BAD);
                 }
                 heard.extend_from_slice(&bytes);
-                pass(&mut model, tungstenite::Message::Binary(bytes)).await?;
+                model.hear(bytes).await?;
                 while heard.len() >= CHUNK {
                     let rest = heard.split_off(CHUNK);
                     let probability = detector.probability(&heard);
@@ -581,7 +531,7 @@ pub(crate) async fn converse(
                 let Some(opened) = reopen(ws, url, language, &mut waiting).await? else {
                     return Ok(());
                 };
-                (model, step) = opened;
+                model = opened;
                 until = Instant::now() + IDLE;
                 turns.event(json!({"type":"reset"}));
             }

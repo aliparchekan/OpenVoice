@@ -84,11 +84,14 @@ struct ModelsView: View {
                     progress(of: .embed)
                 }
                 if settings.agentTalk {
-                    HStack {
-                        LabeledContent(tr("Talk window's voice", "对话窗口的声音"), value: "Qwen3 TTS 0.6B (2.5 GB)")
-                        state(of: .voice)
+                    TalkModelRow()
+                    if settings.talkModel == .builtIn {
+                        HStack {
+                            LabeledContent(tr("Talk window's voice", "对话窗口的声音"), value: "Qwen3 TTS 0.6B (2.5 GB)")
+                            state(of: .voice)
+                        }
+                        progress(of: .voice)
                     }
-                    progress(of: .voice)
                 }
                 notes
             }
@@ -613,5 +616,51 @@ struct ModelDiscoveryState {
     static func matching(_ ids: [String], search: String) -> [Data] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return ids.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }.map { Data($0.utf8) }
+    }
+}
+
+/// What holds the talks, and for a live model where its server is and whether it answers.
+private struct TalkModelRow: View {
+    @ObservedObject private var settings = AppSettings.shared
+    @State private var address = AppSettings.shared.talkAddress
+    /// Whether the server answers; nil until asked.
+    @State private var answers: Bool?
+
+    var body: some View {
+        HStack {
+            Picker(tr("Talk window", "对话窗口"), selection: $settings.talkModel) {
+                ForEach(TalkModel.allCases) { Text($0.name).tag($0) }
+            }
+            .pickerStyle(.menu)
+            if settings.talkModel != .builtIn, let answers {
+                Label(answers ? tr("Answers", "有响应") : tr("Not running", "未运行"),
+                      systemImage: answers ? "checkmark.circle.fill" : "exclamationmark.circle")
+                    .font(.caption)
+                    .foregroundStyle(answers ? .green : .orange)
+            }
+        }
+        .onChange(of: settings.talkAddress) { address = settings.talkAddress }
+        if settings.talkModel != .builtIn {
+            TextField(tr("Its server's address", "服务器地址"), text: $address)
+                .onSubmit { if let checked = settings.talkModel.checked(address) { settings.talkAddress = checked } }
+            if settings.talkModel.checked(address) == nil {
+                Text(tr("Use an address on this Mac like \(settings.talkModel.address).", "请使用本机地址，例如 \(settings.talkModel.address)。"))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            } else if address != settings.talkAddress {
+                Text(tr("Press Return to use this address.", "按回车键使用此地址。")).font(.caption).foregroundStyle(.secondary)
+            }
+            Text(tr("This one model hears and speaks by itself. OpenVoice doesn't install it: start \(settings.talkModel.server) on this Mac first. It only talks, so there are no tools, notes or web lookups in a talk.",
+                    "该模型自己听、自己说。OpenVoice 不会安装它：请先在本机启动 \(settings.talkModel.server)。它只会对话，因此对话中没有工具、笔记或网页查询。"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .task(id: settings.talkAddress) {
+                    answers = nil
+                    while !Task.isCancelled {
+                        answers = await TalkModel.answers(settings.talkAddress)
+                        try? await Task.sleep(for: .seconds(3))
+                    }
+                }
+        }
     }
 }

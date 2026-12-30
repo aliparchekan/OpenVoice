@@ -25,6 +25,20 @@ struct AppSettingsTests {
         }
     }
 
+    @Test @MainActor func theTalkModelAndItsAddressStayInTheirStore() throws {
+        try withTestDefaults { defaults in
+            let settings = AppSettings(defaults: defaults)
+            #expect(settings.talkModel == .builtIn)
+            settings.talkModel = .llada
+            settings.talkAddress = "http://127.0.0.1:9000"
+            let reopened = AppSettings(defaults: defaults)
+            #expect(reopened.talkModel == .llada && reopened.talkAddress == "http://127.0.0.1:9000")
+            // Another model's address is not kept for this one.
+            reopened.talkModel = .miniCPM
+            #expect(AppSettings(defaults: defaults).talkAddress == TalkModel.miniCPM.address)
+        }
+    }
+
     @Test @MainActor func savedPreferencesDoNotMaskFreshDefaults() throws {
         try withTestDefaults { saved in
             saved.set(true, forKey: "holdToTalk")

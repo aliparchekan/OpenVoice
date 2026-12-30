@@ -87,19 +87,29 @@ Five conversations: two with a "yeah" and an interruption, three with an action 
 
 ## A live model instead
 
-A live model hears and speaks by itself, all the time, and decides the turns. With `OPENVOICE_LIVE_URL` (Labs) a talk goes to one instead of the three models above; without it nothing changes. The first is AmphionLive-1.0, through its `/ws/amphionlive` WebSocket; the code is `src/listen/converse/live.rs`. The client's protocol is the same, so the app and a test client need no change.
+A live model hears and speaks by itself, all the time, and decides the turns. With `OPENVOICE_LIVE_URL` (Labs) a talk goes to one instead of the three models above; without it nothing changes. The code is `src/listen/converse/live.rs`, and `live/model.rs` speaks the models' protocols. The client's protocol is the same for all. In the macOS app it is **Talk window** in the Model tab.
+
+The address says which model it is. Each runs on a server of its own, on this machine, which OpenVoice neither installs nor starts:
+
+| Model | Server | `OPENVOICE_LIVE_URL` | It hears |
+|---|---|---|---|
+| AmphionLive-1.0 | its own | `ws://127.0.0.1:<port>/ws/amphionlive` | as it comes |
+| MiniCPM-o 5.5 | [llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni), after its `/v1/stream/omni_init` was called with `duplex_mode` | `ws://127.0.0.1:<port>/backend` | 1 s at a time |
+| LLaDA3.0-Live | [llada3-live-mlx](https://github.com/flyfishxu/llada3-live-mlx), `serve` | `http://127.0.0.1:<port>` | 400 ms at a time |
+
+MiniCPM-o 5.5 does not say why it falls silent. After words over its voice it was stopped if its answer ends in the middle of a sentence; else it had finished, and the rest of its voice is played. LLaDA3.0-Live's own "mm-hm" while the user speaks is not played.
 
 **Which rules step aside,** because the model decides them itself:
 
 | Rule above | With a live model |
 |---|---|
-| When a turn ends: 160, 400 and 1200 ms of quiet, words that sound unfinished | The model starts to answer when it judges the user is done. Its own server makes it answer after 1.6 s of quiet at the latest. |
+| When a turn ends: 160, 400 and 1200 ms of quiet, words that sound unfinished | The model starts to answer when it judges the user is done. AmphionLive's server makes it answer after 1.6 s of quiet at the latest. |
 | Thinking early and taking an unseen answer back | None: it answers once. |
 | Turning the voice down, reading the words, "yeah" and the voice's own echo | None: no `voice_pause` or `voice_resume`. The voice plays until the model stops for the user, then `voice_stop` and `interrupted`. |
 | Joining what comes after an answer that was too early | None: `joined` is always `false`. |
 | The voice clause by clause, figures in words, silence cut | The model's server does its own. |
 
-**Which stay,** as they are about the client and not about turns: `speech_start` and `speech_end` (from the same voice detector, only to show them), what was played and what is dropped, the numbers of the turns, `stop`, `reset` and the end of an idle session. The client's `played` also tells the model when the end of its voice was heard; until then it can still be interrupted.
+**Which stay,** as they are about the client and not about turns: `speech_start` and `speech_end` (from the same voice detector, only to show them), what was played and what is dropped, the numbers of the turns, `stop`, `reset` and the end of an idle session. The client's `played` also tells AmphionLive when the end of its voice was heard; until then it can still be interrupted.
 
 **What the user said** is written down by the speech model, as the live model does not say what it heard. That starts with the answer, so it does not hold the answer up; `say` waits for it, the voice does not.
 
