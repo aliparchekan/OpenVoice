@@ -88,6 +88,25 @@ const MESSAGING: &[&str] = &[
     "ru.keepcoder.telegram",
     "com.tencent.xinwechat",
 ];
+/// Browsers, their web apps too, by how the bundle id starts: a site gets what
+/// is typed there. shortcut: a named list, extend when another browser shows
+/// up.
+const BROWSERS: &[&str] = &[
+    "com.apple.safari",
+    "com.google.chrome",
+    "org.chromium.chromium",
+    "com.microsoft.edgemac",
+    "org.mozilla.firefox",
+    "org.mozilla.nightly",
+    "com.brave.browser",
+    "company.thebrowser.",
+    "com.operasoftware.",
+    "com.vivaldi.vivaldi",
+    "com.duckduckgo.macos.browser",
+    "com.kagi.kagimacos",
+    "ai.perplexity.comet",
+    "com.openai.atlas",
+];
 /// The shortcuts that only look, move about or copy, modifiers sorted. Every
 /// other ⌘ or ⌃ shortcut asks: what it does depends on the app, and it can be
 /// what a dedicated action asks for (⌘Q quits, ⌘⌫ moves to the Trash).
@@ -124,6 +143,7 @@ const HARMLESS: &[&str] = &[
 ];
 const SENDS: &str = "This looks like it sends, buys or deletes something. Go ahead?";
 const CHANGES: &str = "This key can change or delete something. Go ahead?";
+const PASTES: &str = "This pastes what is on the clipboard. Go ahead?";
 const MODIFIERS: &[(&str, &str)] = &[
     ("⌘", "cmd+"),
     ("⌃", "ctrl+"),
@@ -166,6 +186,12 @@ fn tokens(label: &str) -> String {
         .filter(|w| !w.is_empty())
         .collect();
     format!(" {} ", words.join(" "))
+}
+
+/// Whether a site gets what is typed in this app.
+pub fn browses(bundle_id: &str) -> bool {
+    let bundle = bundle_id.to_lowercase();
+    BROWSERS.iter().any(|b| bundle.starts_with(b))
 }
 
 fn never(target: &Target) -> &'static str {
@@ -214,7 +240,11 @@ fn risky(action: &str, target: &Target, text: &str) -> Option<&'static str> {
             RISKY_ENGLISH.iter().any(|w| words.contains(w))
                 || RISKY_CJK.iter().any(|w| label.contains(w))
         });
-        return named.then_some(SENDS);
+        let pastes = tokens(target.name).contains(" paste ") || target.name.contains("粘贴");
+        return match named {
+            true => Some(SENDS),
+            false => pastes.then_some(PASTES),
+        };
     }
     if action == "press_key" {
         // text carries the key, e.g. "return", "cmd+return" or "⇧⌘D"
@@ -233,6 +263,9 @@ fn risky(action: &str, target: &Target, text: &str) -> Option<&'static str> {
             || COMPOSE.is_match(target.window_title);
         if messages && (shortcut || key == "return" || key == "enter") {
             return Some(SENDS);
+        }
+        if mods.contains(&"cmd") && key == "v" {
+            return Some(PASTES);
         }
         mods.push(&key);
         let changes = shortcut && !HARMLESS.contains(&mods.join("+").as_str());
@@ -509,6 +542,38 @@ mod tests {
             verdict("press_key", app("com.apple.mail"), "super+c"),
             Verdict::AskAction
         );
+    }
+
+    #[test]
+    fn a_browser_and_its_web_apps_are_known_by_their_id() {
+        for id in [
+            "com.apple.Safari",
+            "com.apple.Safari.WebApp.1",
+            "com.google.Chrome.app.x",
+            "company.thebrowser.Browser",
+        ] {
+            assert!(browses(id), "{id}");
+        }
+        assert!(!browses("com.apple.TextEdit"));
+    }
+
+    #[test]
+    fn pasting_asks_by_key_and_from_a_menu() {
+        let ask = |action, name, key| {
+            let target = Target {
+                name,
+                ..app("com.apple.Safari")
+            };
+            check(action, &target, &only("com.apple.Safari"), key)
+        };
+        let asks = (Verdict::AskAction, PASTES);
+        for name in ["Paste", "Paste and Go", "Paste and Match Style", "粘贴"] {
+            assert_eq!(ask("click", name, ""), asks, "{name}");
+        }
+        for key in ["cmd+v", "⌘V", "alt+shift+cmd+v"] {
+            assert_eq!(ask("press_key", "", key), asks, "{key}");
+        }
+        assert_eq!(ask("click", "Copy", "").0, Verdict::Allow);
     }
 
     #[test]

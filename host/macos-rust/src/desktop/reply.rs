@@ -286,6 +286,21 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
+pub const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
 /// Python's `today_note`: today and the next two weeks by weekday. Small
 /// models got "this Friday" wrong by a day or two.
 pub fn today_note(year: i64, month: i64, day: i64) -> String {
@@ -297,20 +312,6 @@ pub fn today_note(year: i64, month: i64, day: i64) -> String {
         "Monday",
         "Tuesday",
         "Wednesday",
-    ];
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
     ];
     let today = days_from_civil(year, month, day);
     // 1970-01-01 was a Thursday.
