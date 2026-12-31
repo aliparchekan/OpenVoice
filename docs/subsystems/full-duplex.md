@@ -31,7 +31,7 @@ The host finds turns with the same voice detector as dictation, with its own tim
 |---|---|
 | 160 ms | The host starts on the answer: recognition, then the text model. Nothing is shown, spoken or done yet. |
 | 400 ms | The answer is shown and spoken. |
-| 1200 ms | The same, when the words sound unfinished ("Can you tell me about", "and"). |
+| 1200 ms | The same, when the words sound unfinished ("Can you tell me about", "and") or only announce something ("By the way,", "Oh, before I forget,"). |
 
 If the user goes on before then, the answer is thrown away unseen, and both parts are heard again as one request. The same holds when the user talks over the first second of an answer: it came too early.
 
@@ -40,9 +40,19 @@ If the user goes on before then, the answer is thrown away unseen, and both part
 ## Talking over the voice
 
 - The voice is turned down as soon as speech is detected, about 0.1 s after it starts (`voice_pause`). If the sound lasts another 0.3 s, the macOS app holds the voice in silence; a cough only dips it, without a hole in the sentence.
-- After 0.5 s, or when the user stops, the words decide. "Yeah", "okay", no words at all, or the voice's own words caught by the microphone: it goes on where it paused (`voice_resume`). Anything else stops it (`voice_stop`, `interrupted`) and is the next request.
+- After 0.5 s, or when the user stops, the words decide. "Yeah", "okay", no words at all, or the voice's own words caught by the microphone: it goes on where it paused (`voice_resume`). Other words stop it (`voice_stop`, `interrupted`) and are the next request, unless they were said to someone else (below).
 - While the user keeps talking, the words are read again every 0.3 s; after 3 s of nothing but such sounds, the voice goes on.
 - The conversation keeps an interrupted answer only as far as it was heard. The client reports what it played (`played`), so the model is never told it said something the user did not hear.
+
+## Said to someone else
+
+The microphone stays open, so it also hears the user talking to someone in the room, a phone call or the TV. The text model is asked one short question about each thing it hears: reply to it, or ignore it? It sees the last exchanges, as far as the user heard them. The first words of a talk are asked about too, since a TV may be on when it is opened.
+
+- **Over the voice:** asked once there are five words or the speech has ended. Two words ("Can you") could be said to anyone. If it was for someone else, the voice goes on (`voice_resume`).
+- **After the voice:** if it was for someone else, there is no answer (`speech_dropped`), and it is not kept in the conversation.
+- **Not before 0.6 s of quiet:** a remark of two sentences is judged whole. "Yeah" and "okay" let the voice go on at once.
+- **"Stop", "wait", "hang on"** and the like always stop the voice, without asking the model.
+- **When in doubt, it is for us,** unless it is the first words of a talk. Also when the model fails or takes over a second. It goes by the words alone, so a remark that could be a request ("What time are we leaving?") can still get an answer.
 
 ## The voice
 

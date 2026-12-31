@@ -79,6 +79,11 @@ impl Engine {
         heard.map(|(raw, ..)| options.replacements.apply(&noise::without_noise(&raw)))
     }
 
+    /// Whether what was heard during `talk` was said to the assistant.
+    pub(super) async fn for_us(&self, talk: &[Value], heard: &str) -> bool {
+        respond::for_us(&self.worker, talk, heard).await
+    }
+
     /// Recognises a turn and writes its answer, as any respond-mode
     /// request. `answering` is told what was heard and each event of the
     /// answer as it comes, and may end it (`Err`) when there is nothing to
@@ -128,6 +133,8 @@ impl Engine {
             carried: false,
         });
         respond::respond(&self.worker, &hello, &[], None).await;
+        // And the question the first words are asked about.
+        self.for_us(&[], "Hello").await;
     }
 
     /// The text model reads the conversation and what the user has said of

@@ -422,7 +422,7 @@ In respond mode the session keeps the conversation (20 turns) for the life of th
 |---|---|---|
 | `say` | `utterance`, `text`, `aside`? | the voice starts on this piece of the answer: show it, as it is said. `aside: true`: words that are no part of the answer ("One moment.") |
 | `voice_pause` | | turns the voice down now, or falls silent, and keeps what is queued |
-| `voice_resume` | `heard` | plays on: "yeah" or "okay" was no interruption |
+| `voice_resume` | `heard` | plays on: it was no interruption ("yeah", "okay"), or was said to someone else |
 | `voice_stop` | | drops what is queued, which can be nothing, and ends the pause: what comes next plays at full volume |
 | `interrupted` | `utterance`, `joined` | the user talked over the answer; `utterance` is the new turn. `joined: true`: the answer came too early, and what the user says is the rest of the same request, with the same `utterance` |
 | `tool_done` | `utterance`, `name`, `ok` | a lookup or action has ended; `ok: false` when it failed |
@@ -430,7 +430,7 @@ In respond mode the session keeps the conversation (20 turns) for the life of th
 What differs from a session without `talk`:
 - `final` ends an answer's text, not its voice. The answer's `say` events and audio, and an `error` with `tts_failed`, can come after it, so do not let go of the utterance at `final`.
 - `transcript`, `delta` and `final` can come again for the same `utterance`, with more words, when the user went on after a pause: they replace the first.
-- `speech_dropped` has only `utterance`, and can follow `speech_end`: nothing was said (a cough), or "go ahead" repeated a yes.
+- `speech_dropped` has only `utterance`, and can follow `speech_end`: nothing was said (a cough), it was said to someone else, or "go ahead" repeated a yes.
 - A `confirm` is also asked aloud. While the question plays, words that are its own (the microphone catching the voice) do not answer it. A spoken reply to it gets `speech_start` and `transcript` with `answer`, and no `speech_end`. Words that are neither yes nor no decline it and are the next utterance: after the `speech_start` the reply began with, they get `speech_start` and `speech_end` again with the new number.
 - A failed answer is an `error` with `utterance`; `tts_failed` when it could not be spoken, which can come after the answer's `final`. The session goes on.
 

@@ -67,6 +67,50 @@ const BACKCHANNEL: &[&str] = &[
     "呃",
     "啊",
 ];
+const STOP: &[&str] = &[
+    "stop",
+    "wait",
+    "pause",
+    "hang on",
+    "hold on",
+    "never mind",
+    "nevermind",
+    "be quiet",
+    "shut up",
+    "enough",
+    "停",
+    "停下",
+    "停一下",
+    "等等",
+    "等一下",
+    "别说了",
+];
+/// What announces a question and is none itself.
+const OPENERS: &[&str] = &[
+    "actually",
+    "also",
+    "another question",
+    "another thing",
+    "anyway",
+    "before i forget",
+    "by the way",
+    "come to think of it",
+    "first of all",
+    "on another note",
+    "one more question",
+    "one more thing",
+    "quick question",
+    "speaking of which",
+    "that reminds me",
+    "you know what",
+    "对了",
+    "还有",
+    "顺便问一下",
+];
+/// What may stand before an opener.
+const FILLERS: &[&str] = &[
+    "oh", "so", "and", "okay", "ok", "well", "hey", "um", "uh", "yeah", "just",
+];
 const NEVER_LAST: &[&str] = &[
     "and", "but", "so", "or", "because", "um", "uh", "the", "a", "an", "my", "your", "if", "i",
     "i'm", "is", "are", "can", "should", "would", "could",
@@ -127,6 +171,38 @@ pub fn is_backchannel(text: &str) -> bool {
             .all(|word| known(&word))
 }
 
+/// "Stop.", "Hang on, ...": the first clause is a word or two that must
+/// always reach us, so no model is asked whether it was meant for us.
+pub fn is_stop(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    let clause = lower
+        .split(|c: char| ",.!?;:，。！？；：".contains(c))
+        .next()
+        .unwrap_or_default();
+    let words: Vec<&str> = clause.split_whitespace().collect();
+    words.len() <= 3
+        && (1..=words.len().min(2)).any(|n| STOP.contains(&words[..n].join(" ").as_str()))
+}
+
+/// "By the way." or "Oh, before I forget," alone: the user has more to say.
+pub fn is_opener(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !(word_char(c) || c == '\'' || c == '’'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let from = words.iter().take_while(|w| FILLERS.contains(w)).count();
+    OPENERS.contains(&words[from..].join(" ").as_str())
+}
+
+/// About how many words `text` has; Chinese has about two characters to
+/// a word.
+pub fn length(text: &str) -> usize {
+    let han = text.chars().filter(|&c| dense(c)).count();
+    let words = text.split_whitespace();
+    han.div_ceil(2) + words.filter(|w| !w.chars().any(dense)).count()
+}
+
 /// The user stopped on a word that promises more ("and", "to the"). The
 /// recognizer writes "?" and "." after half sentences too, so only the last
 /// word counts. English only.
@@ -140,7 +216,8 @@ pub fn sounds_unfinished(text: &str) -> bool {
         return false;
     };
     let end = text.trim_end();
-    NEVER_LAST.contains(last)
+    is_opener(text)
+        || NEVER_LAST.contains(last)
         || end.ends_with("...")
         || end.ends_with(',')
         || end.ends_with('…')
@@ -703,6 +780,57 @@ mod tests {
 
     fn text(case: &Value) -> &str {
         case["text"].as_str().unwrap()
+    }
+
+    #[test]
+    fn a_stop_word_needs_no_model() {
+        for stop in [
+            "Stop.",
+            "wait",
+            "Hang on, stop there.",
+            "Pause a second, I'm getting a pen.",
+            "停",
+            "等一下，",
+        ] {
+            assert!(is_stop(stop), "{stop}");
+        }
+        for other in [
+            "",
+            "Stop by the shop on your way home",
+            "The bus stop is there",
+            "Can you wait?",
+        ] {
+            assert!(!is_stop(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn an_opener_alone_is_unfinished() {
+        for opener in [
+            "By the way.",
+            "Oh, before I forget,",
+            "Actually",
+            "Okay, one more thing.",
+            "对了，",
+        ] {
+            assert!(is_opener(opener) && sounds_unfinished(opener), "{opener}");
+        }
+        for whole in [
+            "",
+            "Oh.",
+            "By the way, who won?",
+            "One more time.",
+            "Actually no.",
+        ] {
+            assert!(!is_opener(whole), "{whole}");
+        }
+    }
+
+    #[test]
+    fn length_counts_words_in_either_script() {
+        assert_eq!(length("Can you grab"), 3);
+        assert_eq!(length("你能帮我开门吗"), 4);
+        assert_eq!(length("打开 Safari"), 2);
     }
 
     #[test]
