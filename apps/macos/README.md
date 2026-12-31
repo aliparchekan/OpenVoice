@@ -209,10 +209,12 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
 - **Computer use (Labs)**, in Settings → Labs, off by default: **Let the
   agent use apps on this Mac** lets Agent do a task in your apps ("open
   Calculator and work out 23 times 47"). It needs a computer-use engine
-  you build yourself: put its Python's path in **Engine Python** (applied
-  on Return or when you leave the field). Its helper app needs the
-  Accessibility and Screen Recording permissions; the buttons there open
-  the panes. Only the Rust host offers it; with a host that doesn't,
+  you build yourself, step by step in
+  [Setup](../../docs/subsystems/computer-use.md#setup): put its Python's
+  path in **Engine Python** (applied on Return or when you leave the
+  field). Its helper app, Jiuwen CUA, needs the Accessibility and Screen
+  Recording permissions; the buttons there open the panes. Only the Rust
+  host offers it; with a host that doesn't,
   Settings says so and Agent only answers. **Input**: Background leaves
   the keyboard and mouse to you, Foreground takes them and is faster.
   Every task asks, in the Agent window: for its plan, for each app the

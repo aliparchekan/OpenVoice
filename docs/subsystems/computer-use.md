@@ -6,10 +6,83 @@ Status: See milestone, behind Labs, on the Rust host only. Code: `host/macos-rus
 
 ## The engine
 
-- **openJiuwen Computer Use, branch `develop`, pinned at `3c059e2`.** It is not bundled. A Labs user builds it from source at that commit, and the host runs it with that build's Python (`OPENVOICE_CUA_PYTHON`).
+- **[openJiuwen Computer Use](https://github.com/openJiuwen-ai/computer-use), branch `develop`, pinned at [`3c059e2`](https://github.com/openJiuwen-ai/computer-use/tree/3c059e2).** It is not bundled. A Labs user builds it from source at that commit ([Setup](#setup)), and the host runs it with that build's Python (`OPENVOICE_CUA_PYTHON`).
 - **Its own process, in Python.** The host is Rust; the worker stays Python, because the engine is. The host carries `desktop_worker.py` inside its binary and hands it to the engine's Python on the command line, so there is no script to ship or to find. The worker talks JSON lines over stdin and stdout, with none of the host's `PYTHON*` or `OPENVOICE_*` settings (the host token and API keys) in its environment. A stuck or crashed engine call can't block the host: the call times out, the worker is killed, and the next call starts a fresh one.
 - **A fixed action list.** Model output maps only to the actions the system prompt lists (`src/desktop/prompt.rs`): reading an app, clicks, keys and text, menus, forms, links, and file, mail-draft and shortcut actions that stay in the home folder and never send, overwrite or delete. A file it opens is a document, picture, sound or video, never a script or program: a double-click would run those. No code from a model is ever run.
 - **Checked, not assumed.** A form is sent only when every field, looked up again by its label, shows what was asked. An action that was carried out, or may have been, but could not be read back is told to the model as unclear, never as failed, and the app is read again. File actions never write over a file or through a link.
+
+## Setup
+
+For an Apple silicon Mac with macOS 15 or later. You build two things: the engine, and an OpenVoice app from `dev`, until a release has computer use (`macos-v0.1.369`, of 24 December 2026, does not).
+
+### 1. Build the engine
+
+You need Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), [Rustup](https://rustup.rs/), and Xcode (the app needs it; the Command Line Tools alone are not enough). In the folder where the engine should stay:
+
+```bash
+git clone https://github.com/openJiuwen-ai/computer-use.git
+cd computer-use
+git checkout 3c059e2
+uv sync --python 3.12 --no-dev
+uv run --python 3.12 --no-sync computer-use-build
+```
+
+The first build downloads Python and Rust packages. Don't move the folder afterwards: the app runs the engine from it. The engine's own guide has more on [building it on macOS](https://github.com/openJiuwen-ai/computer-use/blob/3c059e2/docs/build-from-source/macos.en.md).
+
+### 2. Give the helper app its permissions
+
+The build makes a helper app, **Jiuwen CUA**, in `os_adapter/macos/.build/` of that folder. It, not OpenVoice, reads and operates your apps, so macOS asks for its permissions. There is nothing to install: the engine starts it. This opens System Settings and a guide:
+
+```bash
+uv run --python 3.12 --no-sync computer-use-permissions --request
+```
+
+In Privacy & Security, turn on **Jiuwen CUA** under **Accessibility** and under **Screen Recording**. If it is not in a list, drag it there from the guide. Then check:
+
+```bash
+uv run --python 3.12 --no-sync computer-use-permissions
+```
+
+`accessibility` and `screenCapture` should both be `true`. A rebuilt helper app counts as a new one for macOS, unless it is signed with your own certificate: give it the permissions again.
+
+### 3. Build and set up OpenVoice
+
+In `apps/macos` of this repository ([Build and run](../../apps/macos/README.md#build-and-run)):
+
+```bash
+OPENVOICE_WITH_RUNTIME=1 ./scripts/build-app.sh release
+```
+
+This puts the hosts and the model servers in the app. Start it, then:
+
+1. In the **Model** tab, download the speech and text models if they are not there yet.
+2. In Settings, **Run the host with** has to be **Rust** (the default). The Python host has no computer use.
+3. In Settings → Labs, turn on **Let the agent use apps on this Mac**.
+4. In **Engine Python**, put the full path of the engine's Python and press Return, for example `/Users/you/computer-use/.venv/bin/python`. The host then restarts.
+
+### 4. The model
+
+**Computer use model (Labs)** in the Model tab is the built-in text model (Qwen3 4B) unless you choose another. It does short tasks; it loses its way in long ones more often than a larger model does. Another server can be named in that row. What the screen shows then goes to that server.
+
+Only for a host you start by hand: `OPENVOICE_LABS=1` and `OPENVOICE_CUA_PYTHON` turn computer use on, `OPENVOICE_CUA_URL`, `OPENVOICE_CUA_MODEL` and `OPENVOICE_CUA_KEY` name another model, and `OPENVOICE_CUA_IMAGES=1` sends it screenshots as well as text. The app has no setting for screenshots.
+
+### 5. A first task
+
+Open the Agent window and ask: "Open Calculator and work out 23 times 47."
+
+- It first asks about its plan, then whether it may use Calculator. **This session** is enough.
+- The window shows the task and its latest step, and **Stop**.
+- Calculator shows 1,081, and Agent says so.
+
+### If it doesn't work
+
+| What you see | What to do |
+|---|---|
+| Settings: "The host running now does not offer this, so Agent only answers." | **Engine Python** is empty or names no file, or the Python host runs. Check the path with `ls`, then **Run the host with**. A host you started yourself needs the variables under [The model](#4-the-model). |
+| Settings: "Agent only answers for now." | The text model is still loading or not downloaded. Its state is in the Model tab. |
+| Agent answers, but does nothing on the Mac | The request has to ask for something to be done now: "What is 23 times 47?" is only answered. Selected text and passages from your notes also keep a request from becoming a task. No task runs inside a talk. |
+| Every task fails at its first look at an app | Run the permission check of step 2. After a rebuild, turn both permissions off and on again. |
+| Text typed in the background does not arrive | Set **Input** to **Foreground** and leave the keyboard and mouse alone meanwhile. Some apps, Notes for one, take no new item in the background. |
 
 ## When it is on
 
