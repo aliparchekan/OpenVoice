@@ -34,6 +34,13 @@ lipo -archs "$APP/Contents/MacOS/OpenVoice" | grep -qw arm64 || fail "not built 
 HOST="$APP/Contents/Resources/host"
 PYTHONPATH="$HOST/site-packages:$HOST/src" "$HOST/python/bin/python3" -s -c "import host.sessions.app" 2>/dev/null \
     || fail "the bundled host doesn't start"
+"$HOST/python/bin/python3" -I -c "import computer_use, computer_use_mcp.preview" 2>/dev/null \
+    || fail "the bundled computer-use engine doesn't load"
+# Its helper app still has its maker's signature: macOS ties the user's permissions to it, team included.
+HELPER="$(find "$HOST/python" -name 'Jiuwen CUA.app' -print -quit)"
+[ -n "$HELPER" ] || fail "no computer-use helper app"
+codesign --verify --strict -R '=identifier "com.openjiuwen.cua" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "66U7289465"' "$HELPER" 2>/dev/null \
+    || fail "the computer-use helper app isn't signed with its maker's Developer ID"
 PYTHONPATH="$APP/Contents/Resources/runtime/site-packages" "$HOST/python/bin/python3" -s -c \
     "from vllm.platforms import current_platform as p; assert 'metal' in type(p).__name__.lower()" 2>/dev/null \
     || fail "the bundled vllm-metal doesn't load"

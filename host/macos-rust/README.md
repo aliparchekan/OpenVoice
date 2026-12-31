@@ -1054,8 +1054,8 @@ Agent mode does a task in the apps on this Mac, as the task loop of a
 Python prototype did (it was never in the Python host):
 what it does, its limits and what it never does are in
 [computer-use](../../docs/subsystems/computer-use.md). With
-`OPENVOICE_LABS=1` and `OPENVOICE_CUA_PYTHON` naming the Python of the
-user's engine build, capabilities show `computer: {"enabled": true}` and a
+`OPENVOICE_LABS=1` and `OPENVOICE_CUA_PYTHON` naming the Python that
+has the engine (the macOS app's own, by default), capabilities show `computer: {"enabled": true}` and a
 respond request that sends `computer.enabled: true` is offered `do_on_mac`.
 The computer-use model is the text model unless `OPENVOICE_CUA_URL`,
 `OPENVOICE_CUA_MODEL` and `OPENVOICE_CUA_KEY` name another; off this

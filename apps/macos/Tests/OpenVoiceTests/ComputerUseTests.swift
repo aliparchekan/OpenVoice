@@ -63,6 +63,76 @@ struct ComputerUseTests {
         #expect(env(settings)["OPENVOICE_CUA_PYTHON"] == file.path)
     }
 
+    /// A release has the engine inside: no path is needed. A path that is given wins, and one that is wrong
+    /// turns computer use off rather than running another engine than the one named.
+    @Test func theBundledEngineIsUsedUnlessAPathIsGiven() throws {
+        var settings = ComputerUseSettings()
+        #expect(settings.hostEnvironment(bundled: "/app/python3").isEmpty)  // off
+        settings.enabled = true
+        #expect(settings.hostEnvironment(bundled: "/app/python3") == ["OPENVOICE_LABS": "1", "OPENVOICE_CUA_PYTHON": "/app/python3"])
+        #expect(settings.hostEnvironment(bundled: nil).isEmpty)
+        settings.enginePython = "/bin/sh"
+        #expect(settings.hostEnvironment(bundled: "/app/python3")["OPENVOICE_CUA_PYTHON"] == "/bin/sh")
+        settings.enginePython = "/nonexistent/python"
+        #expect(settings.hostEnvironment(bundled: "/app/python3").isEmpty)
+    }
+
+    /// Builds without the engine (Rust host only, or from before it was bundled) don't claim to have it.
+    @Test func theBundledEngineIsFoundInTheHostsPython() throws {
+        let host = FileManager.default.temporaryDirectory.appending(path: "host-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: host) }
+        let packages = host.appending(path: "python/lib/python3.12/site-packages")
+        try FileManager.default.createDirectory(at: packages, withIntermediateDirectories: true)
+        #expect(HostSupervisor.engine(in: host) == nil)
+        try FileManager.default.createDirectory(at: packages.appending(path: "computer_use"), withIntermediateDirectories: true)
+        #expect(HostSupervisor.engine(in: host) == host.appending(path: "python/bin/python3").path)
+        #expect(HostSupervisor.engine(in: nil) == nil)
+    }
+
+    /// The engine's command ends the same way, with 1, when it failed and when a permission is still missing; only
+    /// then has it printed what it found. Given both, it opens no guide, so the app has to say so.
+    @Test func setUpTellsWhatCameOfIt() async throws {
+        func ends(_ script: String) async throws -> ComputerUseSettings.Permissions {
+            let python = FileManager.default.temporaryDirectory.appending(path: "python-\(UUID().uuidString)")
+            try Data("#!/bin/sh\n\(script)\n".utf8).write(to: python)
+            defer { try? FileManager.default.removeItem(at: python) }
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.path)
+            return await ComputerUseSettings.askForPermissions(python: python.path)
+        }
+        #expect(try await ends(#"echo '{"accessibility":true,"screenCapture":true}'"#) == .given)
+        #expect(try await ends(#"echo '{"accessibility":false,"screenCapture":true}'; echo missing >&2; exit 1"#) == .missing(helper: nil))
+        // Newer macOS takes no app dragged into its lists: with the helper's path, the app can say how to add it with +.
+        #expect(try await ends(#"echo '{"accessibility":false,"executable":"/a b/Jiuwen CUA.app/Contents/MacOS/driver"}'; exit 1"#)
+                == .missing(helper: "/a b/Jiuwen CUA.app"))
+        #expect(try await ends(#"echo '{"accessibility":false,"executable":"/usr/bin/driver"}'; exit 1"#) == .missing(helper: nil))
+        #expect(try await ends("echo 'No module named computer_use' >&2; exit 1") == .failed)
+        #expect(await ComputerUseSettings.askForPermissions(python: "/nonexistent/python") == .failed)
+        // The command itself, on a stand-in for the engine's function: it returns its result, and doesn't exit with it.
+        func command(returning result: Int) -> String {
+            """
+            exec /usr/bin/python3 -c 'import sys, types
+            m = types.ModuleType("computer_use_native_tools.native")
+            m.permissions_cli = lambda: print("{}", flush=True) or \(result)
+            sys.modules["computer_use_native_tools"] = types.ModuleType("computer_use_native_tools")
+            sys.modules["computer_use_native_tools.native"] = m
+            exec(sys.argv[1])' "$3"
+            """
+        }
+        #expect(try await ends(command(returning: 0)) == .given)
+        #expect(try await ends(command(returning: 1)) == .missing(helper: nil))
+        // The host's token and keys are not the engine's business.
+        setenv("OPENVOICE_SETUP_TEST", "secret", 1)
+        defer { unsetenv("OPENVOICE_SETUP_TEST") }
+        #expect(try await ends(#"[ -z "$OPENVOICE_SETUP_TEST" ] && [ -n "$HOME" ] && echo '{}'"#) == .given)
+    }
+
+    @MainActor @Test func thePermissionStepsFollowTheMacsLists() {
+        #expect(!ComputerUseSettings.permissionSteps(choosesApps: true).contains("drag it"))
+        #expect(ComputerUseSettings.permissionSteps(choosesApps: true).contains("Choose Apps"))
+        #expect(ComputerUseSettings.permissionSteps(choosesApps: false).contains("drag it"))
+        #expect(!ComputerUseSettings.permissionSteps(choosesApps: false).contains("Choose Apps"))
+    }
+
     @MainActor @Test func listenStartOptionsIncludeComputer() throws {
         var settings = ComputerUseSettings()
         settings.enabled = true

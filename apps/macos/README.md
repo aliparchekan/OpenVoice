@@ -215,12 +215,13 @@ The OpenVoice window (menu bar → Settings…) has a tab for each area:
     microphone or speaker changes (the talk ends and says so).
 - **Computer use (Labs)**, in Settings → Labs, off by default: **Let the
   agent use apps on this Mac** lets Agent do a task in your apps ("open
-  Calculator and work out 23 times 47"). It needs a computer-use engine
-  you build yourself: put its Python's path in **Engine Python** (applied
-  on Return or when you leave the field). Its helper app needs the
-  Accessibility and Screen Recording permissions; the buttons there open
-  the panes. Only the Rust host offers it; with a host that doesn't,
-  Settings says so and Agent only answers. **Input**: Background leaves
+  Calculator and work out 23 times 47"). The computer-use engine is in
+  the app; **Engine Python** names another build of it (applied on Return
+  or when you leave the field). Its helper app, Jiuwen CUA, needs the
+  Accessibility and Screen Recording permissions: **Set up…** opens its
+  guide, the buttons beside it the panes
+  ([Setup](../../docs/subsystems/computer-use.md#setup), step by step).
+  Only the Rust host offers it; with a host that doesn't, Settings says so and Agent only answers. **Input**: Background leaves
   the keyboard and mouse to you, Foreground takes them and is faster.
   Every task asks, in the Agent window: for its plan, for each app the
   first time (**Always** adds it to the list in Settings, where Remove
@@ -391,16 +392,18 @@ and a runtime that finds vllm-metal.
 A release carries the host (`scripts/bundle-host.sh`, needs
 [uv](https://docs.astral.sh/uv/)): a standalone Python with
 `host/requirements.txt` and the host's sources, in
-`Contents/Resources/host`, about 210 MB once `scripts/trim-bundle.sh` has
-taken out pip, tests and debug symbols. Python and the packages are
-downloaded once into `.build/host-cache`.
+`Contents/Resources/host`, about 280 MB once `scripts/trim-bundle.sh` has
+taken out pip, tests and debug symbols. The computer-use engine's release
+wheel, pinned in the script, is in that Python too: 58 MB of it, 12 MB of the
+download. Python and the packages
+are downloaded once into `.build/host-cache`.
 
 It also carries the model runtime (`scripts/bundle-runtime.sh`): vLLM's
 macOS wheel and vllm-metal's release wheel, pinned in the script, with what
 they need as released before a fixed date, in
 `Contents/Resources/runtime` on the host's Python, about 1.4 GB once
 `scripts/trim-bundle.sh` has taken out the packages, tests, headers and
-debug symbols the servers never use. The disk image is then about 350 MB. Compressing it takes most of a release build,
+debug symbols the servers never use. The disk image is then about 380 MB. Compressing it takes most of a release build,
 about 7 minutes (lzma, for the smallest download); signing the runtime's
 binaries takes under a minute. Downloaded once into
 `.build/runtime-cache`.
