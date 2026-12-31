@@ -203,6 +203,24 @@ pub fn length(text: &str) -> usize {
     han.div_ceil(2) + words.filter(|w| !w.chars().any(dense)).count()
 }
 
+/// What was said after `before` in `text`, which begins with it: the
+/// recognizer may write those words differently now, so they are counted.
+/// All of it when nothing is left.
+/// shortcut: all of it for text without spaces, count characters when
+/// Chinese talks need this.
+pub fn rest<'a>(text: &'a str, before: Option<&str>) -> &'a str {
+    let said = before.map_or(0, |before| before.split_whitespace().count());
+    let Some(last) = said.checked_sub(1) else {
+        return text;
+    };
+    text.split_whitespace()
+        .nth(last)
+        .map(|word| word.as_ptr() as usize - text.as_ptr() as usize + word.len())
+        .map(|end| text[end..].trim_start())
+        .filter(|part| !part.is_empty() && !text.chars().any(dense))
+        .unwrap_or(text)
+}
+
 /// The user stopped on a word that promises more ("and", "to the"). The
 /// recognizer writes "?" and "." after half sentences too, so only the last
 /// word counts. English only.
@@ -824,6 +842,25 @@ mod tests {
         ] {
             assert!(!is_opener(whole), "{whole}");
         }
+    }
+
+    #[test]
+    fn what_was_said_before_is_left_out() {
+        let text = "I ordered something last week.  Where is it?";
+        assert_eq!(
+            rest(text, Some("I ordered something last weekend.")),
+            "Where is it?"
+        );
+        assert_eq!(rest(text, None), text);
+        assert_eq!(
+            rest("And of Spain?", Some("Two sugars, please.")),
+            "And of Spain?"
+        );
+        assert_eq!(rest("Oh.", Some("Oh, I see.")), "Oh.");
+        assert_eq!(
+            rest("我买了东西。在哪里？", Some("我买了东西。")),
+            "我买了东西。在哪里？"
+        );
     }
 
     #[test]
