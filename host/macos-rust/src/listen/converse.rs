@@ -78,6 +78,11 @@ const GATE_MAX: usize = 3000;
 const ENOUGH: usize = 5;
 /// Chunks (15 s) of long speech that are read again when it ends.
 const LONGEST: usize = 15_000 / CHUNK_MS;
+/// What was taken for speech to someone else is heard again with what comes
+/// within this many chunks (2 s), as long as both are no longer than
+/// `LONGEST`: "I ordered something last week" may be the first half of a
+/// request.
+const GOES_ON: usize = 2000 / CHUNK_MS;
 /// Chunks of new speech the speaker labeller is asked about: 0.35 s. Its
 /// answer comes 0.9 s after the speech began, at most 1.5 s, the longest it
 /// is waited for; asked about 0.7 s, it came up to 1.8 s after.
@@ -149,6 +154,12 @@ struct State {
     turn: usize,
     /// The turn that stopped the voice: its words were found to be for us.
     ours: usize,
+    /// Where speech began that was taken to be for someone else; where the
+    /// new part of what is heard now begins, when it goes on from there;
+    /// and where speech ended.
+    ignored: Option<usize>,
+    new_part: Option<usize>,
+    ended: usize,
     /// Who has talked to us, by the labeller's names, and how loud the last
     /// of them was. Who began the speech being heard, once that is known.
     people: Vec<String>,
@@ -245,6 +256,12 @@ fn loudness(pcm: &[u8]) -> f64 {
         .log10()
 }
 
+/// What every mode works on: a cough or a hesitation alone is nothing said.
+fn spoken(raw: &str) -> bool {
+    let words = bare(&noise::without_noise(raw));
+    !words.is_empty() && !["um", "uh", "er", "呃", "嗯"].contains(&words.as_str())
+}
+
 /// Whether a label names one of `people`, perhaps with others behind them.
 fn named(label: &Value, people: &[String]) -> bool {
     let also = label["also"].as_array().into_iter().flatten();
@@ -281,6 +298,9 @@ impl State {
             last_loud: Instant::now(),
             turn: 0,
             ours: 0,
+            ignored: None,
+            new_part: None,
+            ended: 0,
             people: Vec::new(),
             earlier: Vec::new(),
             loudness: None,
@@ -643,6 +663,7 @@ impl Talk {
                 let look = self.clone().was_it_one_of_us(at, end);
                 self.spawn(s, look);
             } else {
+                s.ended = s.n;
                 self.speech_end(s);
             }
         }
@@ -702,8 +723,17 @@ impl Talk {
         if let Some(judging) = s.judging.take() {
             judging.abort();
         }
+        let alone = start;
+        let goes_on =
+            |from: &usize| alone.saturating_sub(s.ended) <= GOES_ON && at - from <= LONGEST;
+        let (start, new_part) = match s.ignored.filter(goes_on) {
+            Some(from) => (s.base.max(from), Some(alone)),
+            None => (alone, None),
+        };
+        s.ignored = None;
         if s.confirming().is_some() {
             // The answer to "Shall I go ahead?", not an interruption.
+            let start = alone;
             if s.utt.is_none() {
                 s.over_question = s.audible();
             }
@@ -713,6 +743,7 @@ impl Talk {
             // Over the voice: silent at once, then the words decide.
             if s.overlap.is_none() {
                 self.flowing.send_replace(false);
+                s.new_part = new_part;
                 s.overlaps += 1;
                 s.overlap = Some(Overlap {
                     id: s.overlaps,
@@ -739,7 +770,7 @@ impl Talk {
                 s.unclosed = s.tool.as_ref().map(|t| t.1.clone());
             }
             if s.utt.is_none() {
-                s.utt = Some(start);
+                (s.utt, s.new_part) = (Some(start), new_part);
                 s.turn += 1;
             }
         } else if let Some(utt) = s.utt {
@@ -750,7 +781,7 @@ impl Talk {
             // A new turn, perhaps in a gap of the voice.
             s.cancel();
             s.close_turn();
-            s.utt = Some(start);
+            (s.utt, s.new_part) = (Some(start), new_part);
             s.turn += 1;
         }
         s.partial_at = s.n;
@@ -908,8 +939,10 @@ impl Talk {
         }
         s.noisy = true;
         s.who = None; // not who is answered next
-        // The user may have spoken until just before it.
+        // The user may have spoken until just before it. Not so when this
+        // only goes on from something that was ignored.
         let onset = at.saturating_sub(ONSET);
+        let spoke = s.utt.is_some_and(|utt| utt < start) && s.new_part != Some(start);
         if let Some(o) = s.overlap.take() {
             if !o.resumed {
                 self.flowing.send_replace(true);
@@ -922,7 +955,7 @@ impl Talk {
             }
             match s.utt.take() {
                 None => return,
-                Some(utt) if utt < start => {
+                Some(utt) if spoke => {
                     let pcm = s.between(utt, onset);
                     let job = self.clone().judge(id, pcm, s.last_loud, (utt, onset));
                     s.judging = Some(self.spawn(s, job).abort_handle());
@@ -931,7 +964,7 @@ impl Talk {
             }
         } else if let Some(utt) = s.utt {
             s.cancel();
-            if utt < start {
+            if spoke {
                 // The user had just spoken: that is answered, without this.
                 self.send(json!({"type":"speech_end","utterance":s.turn,
                                  "start_ms":utt * CHUNK_MS,"end_ms":onset * CHUNK_MS}));
@@ -1093,27 +1126,43 @@ impl Talk {
         o.asked = true;
         let (id, talk) = (o.id, self.clone());
         let start = o.start.max(n.saturating_sub(LONGEST));
-        let pcm = s.cut(start);
+        // The new part by itself first: it may be "stop".
+        let part = s.new_part.map_or(start, |at| at.max(start));
+        let whole = (part > start).then(|| s.cut(start));
+        let pcm = s.cut(part);
         self.spawn(s, async move {
-            let text = talk.engine.hear(pcm).await;
-            talk.know_who(start, &text).await;
+            let mut text = talk.engine.hear(pcm).await;
+            talk.know_who(part, &text).await;
             let new = talk.lock().new;
             let talking = talking || new && !talk.stopped(HOLD_MS).await;
             let mut over = !talking;
+            let mut asked = false;
             let stop = match talk.words_over(id, &text) {
                 None => false,
                 Some(_) if is_stop(&text) || is_opener(&text) && !new => true,
                 Some(_) if talking && age < GATE_MAX && (new || length(&text) < ENOUGH) => false,
                 // Half sentences do not leave this machine.
                 Some(_) if talking && !talk.engine.text_is_local() => false,
-                Some(so_far) => talk.engine.for_us(&so_far, &text, new).await,
+                Some(so_far) => {
+                    asked = true;
+                    let mut ours = false;
+                    let part = text.clone();
+                    if let Some(whole) = whole {
+                        text = talk.engine.hear(whole).await;
+                        ours = talk.engine.for_us(&so_far, &text, new).await;
+                        if ours {
+                            talk.lock().new_part = None; // one request, in two parts
+                        }
+                    }
+                    ours || talk.engine.for_us(&so_far, &part, new).await
+                }
             };
             if !stop && over && !is_backchannel(&text) {
                 // Not for us, or our own voice: the next sentence may
                 // belong to it.
                 over = talk.stopped(LET_GO_MS).await;
             }
-            talk.decide(id, &text, stop, age, over);
+            talk.decide(id, &text, (stop, asked), age, over);
         });
     }
 
@@ -1137,9 +1186,16 @@ impl Talk {
     }
 
     /// `text`: what was said over the voice, `age` ms after it started.
-    /// `stop`: it was words, and for us. `over`: they had stopped when it
-    /// was read.
-    fn decide(self: &Arc<Self>, id: u64, text: &str, stop: bool, age: usize, over: bool) {
+    /// `stop`: it was words, and for us; and whether the model was asked.
+    /// `over`: they had stopped when it was read.
+    fn decide(
+        self: &Arc<Self>,
+        id: u64,
+        text: &str,
+        (stop, asked): (bool, bool),
+        age: usize,
+        over: bool,
+    ) {
         let mut guard = self.lock();
         let s = &mut *guard;
         if s.overlap.as_ref().is_none_or(|o| o.id != id) {
@@ -1158,6 +1214,7 @@ impl Talk {
             }
             (o.asked, o.next) = (false, age + GATE_STEP);
             if done {
+                s.ignored = asked.then_some(o.start);
                 s.overlap = None;
             }
         }
@@ -1185,7 +1242,9 @@ impl Talk {
             self.send(json!({"type":"voice_stop"}));
         }
         self.flush(s);
-        s.utt = Some(s.base.max(early.unwrap_or(o.start)));
+        // Without what was said to someone else just before.
+        let start = s.new_part.take().unwrap_or(o.start);
+        s.utt = Some(s.base.max(early.unwrap_or(start)));
         s.partial_at = s.n;
         self.send(json!({"type":"interrupted","utterance":s.turn,"joined":early.is_some()}));
         if !s.talking {
@@ -1371,10 +1430,7 @@ impl Answering {
 
     /// What the recognizer heard. `Err` when there is nothing to answer.
     pub(super) async fn transcript(&mut self, raw: &str, language: &str) -> Result<()> {
-        // What every mode works on: a cough or a hesitation alone is
-        // nothing said.
-        let words = bare(&noise::without_noise(raw));
-        if words.is_empty() || ["um", "uh", "er", "呃", "嗯"].contains(&words.as_str()) {
+        if !spoken(raw) {
             return Err(NOTHING);
         }
         // "Yes." ... "Go ahead.": said twice, not a new request.
@@ -1393,11 +1449,35 @@ impl Answering {
             let s = self.talk.lock();
             (s.ours == self.turn, s.new)
         };
-        let ours = ours || is_stop(raw) || is_opener(raw);
-        if !ours && !self.talk.engine.for_us(&self.past, raw, new).await {
+        let engine = &self.talk.engine;
+        let part = self.talk.lock().new_part;
+        let quick = |text: &str| is_stop(text) || is_opener(text);
+        let mut ours = ours || part.is_none() && quick(raw);
+        if !ours {
+            ours = engine.for_us(&self.past, raw, new).await;
+        }
+        if let Some(part) = part.filter(|_| !ours) {
+            let pcm = self.talk.lock().cut(part);
+            let text = engine.hear(pcm).await;
+            if quick(&text) || spoken(&text) && engine.for_us(&self.past, &text, new).await {
+                // Answered without what was said to someone else before it.
+                let mut s = self.talk.lock();
+                if s.generation == self.generation {
+                    (s.utt, s.new_part, s.ours) = (Some(part), None, self.turn);
+                    let pcm = s.cut(part);
+                    self.talk.begin(&mut s, pcm);
+                }
+                return Err(NOTHING);
+            }
+        }
+        if !ours {
             // Until then this turn is open: if the user goes on, `speech_start`
             // drops this answer, and both parts are heard as one.
             self.talk.stopped(LET_GO_MS).await;
+            let mut s = self.talk.lock();
+            if s.generation == self.generation {
+                s.ignored = from;
+            }
             return Err(NOTHING);
         }
         if sounds_unfinished(raw) {
@@ -1683,6 +1763,7 @@ pub(super) async fn converse(ws: &mut WebSocket, worker: &Worker, options: Optio
                     s.utt = None;
                 }
                 s.unclosed = None;
+                (s.ignored, s.new_part) = (None, None);
                 s.history.clear();
                 s.user = None;
                 s.trace.clear();

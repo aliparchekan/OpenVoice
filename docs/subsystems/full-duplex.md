@@ -51,6 +51,7 @@ The microphone stays open, so it also hears the user talking to someone in the r
 - **Over the voice:** asked once there are five words or the speech has ended. Two words ("Can you") could be said to anyone. If it was for someone else, the voice goes on (`voice_resume`).
 - **After the voice:** if it was for someone else, there is no answer (`speech_dropped`), and it is not kept in the conversation.
 - **Asked twice before it is ignored:** what the model would ignore in the talk is asked about once more by itself, and kept if the model is sure. In a talk it took "Skip this song" for speech to someone else. This uses the text server's `logprobs`; a server without them answers by the word alone.
+- **Heard again with what follows:** a request can have a pause in it. When speech goes on within 2 s after something was ignored, both parts are asked about together, up to 15 s in all, and then the new part alone. If only the new part was for us, only that is answered.
 - **Not before 0.6 s of quiet:** a remark of two sentences is judged whole. "Yeah" and "okay" let the voice go on at once.
 - **"Stop", "wait", "hang on"** and the like always stop the voice, without asking the model.
 - **When in doubt, it is for us:** the first words of a talk are ignored only when the model is clear that they are not. Not so for a voice that has not talked to us (below). Also when the model fails or takes over a second. It goes by the words alone, so a remark that could be a request ("What time are we leaving?") can still get an answer.

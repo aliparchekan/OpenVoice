@@ -431,6 +431,172 @@ fn a_request_late_in_long_speech_is_heard() {
     sent(&mut ws, |seen| has(seen, "done"));
 }
 
+// Taken for speech to someone else, and then it goes on: both parts are
+// heard and judged as one. Not after a longer silence.
+#[test]
+fn what_was_ignored_is_heard_again_with_what_follows_it() {
+    let t = Talk::launch(false, true);
+    let mut ws = t.open();
+    speech(&mut ws);
+    event(&mut ws, "speech_start");
+    let first = event(&mut ws, "speech_end");
+    t.hears("I ordered something last week.");
+    t.agent.talks.take();
+    t.is_for_us("I ordered something last week.", "ignore");
+    event(&mut ws, "speech_dropped");
+    speech(&mut ws);
+    let start = event(&mut ws, "speech_start");
+    assert_eq!(start["start_ms"], first["start_ms"]);
+    event(&mut ws, "speech_end");
+    t.hears("I ordered something last week. Where is it?");
+    t.is_for_us("I ordered something last week. Where is it?", "reply");
+    t.writes(&["I can't look that up."]);
+    t.speaks("I can't look that up.", 3000);
+    sent(&mut ws, |seen| has(seen, "final") && voice(seen) == 3000);
+    ws.send(Message::text(r#"{"type":"played","ms":1500}"#))
+        .unwrap();
+    // The same over the voice.
+    speech(&mut ws);
+    event(&mut ws, "voice_pause");
+    t.hears("Can you grab the door?");
+    t.is_for_us("Can you grab the door?", "ignore");
+    t.is_for_us("Can you grab the door?", "ignore");
+    event(&mut ws, "voice_resume");
+    speech(&mut ws);
+    event(&mut ws, "voice_pause");
+    let both = "Can you grab the door? My hands are full.";
+    // The new part by itself first, since it may be "stop".
+    t.hears("My hands are full.");
+    t.hears(both);
+    for asked in [both, "My hands are full."] {
+        t.is_for_us(asked, "ignore");
+        t.is_for_us(asked, "ignore");
+    }
+    assert_eq!(event(&mut ws, "voice_resume")["heard"], both);
+    ws.send(Message::text(r#"{"type":"played","ms":3000}"#))
+        .unwrap();
+    // After 2 s of silence it is something new.
+    mic(&mut ws, &[hush(70)]);
+    speech(&mut ws);
+    let new = event(&mut ws, "speech_start");
+    assert!(new["start_ms"].as_u64() > start["start_ms"].as_u64().map(|ms| ms + 3000));
+    stop(&mut ws);
+    sent(&mut ws, |seen| has(seen, "done"));
+}
+
+// A word to someone in the room, and then a request: only that is answered.
+#[test]
+fn a_request_is_answered_without_the_remark_before_it() {
+    let t = Talk::launch(false, true);
+    let mut ws = t.open();
+    let (remark, request) = ("Dinner is ready, Tom.", "Who wrote Hamlet?");
+    let both = format!("The dinner is ready now, Tom. {request}");
+    speech(&mut ws);
+    event(&mut ws, "speech_start");
+    event(&mut ws, "speech_end");
+    t.hears(remark);
+    t.agent.talks.take();
+    t.is_for_us(remark, "ignore");
+    event(&mut ws, "speech_dropped");
+    speech(&mut ws);
+    event(&mut ws, "speech_start");
+    event(&mut ws, "speech_end");
+    t.hears(&both);
+    t.is_for_us(&both, "ignore");
+    // The new part, however the first one was written this time.
+    t.hears(request);
+    t.is_for_us(request, "reply");
+    // Answered by itself.
+    t.hears(request);
+    assert_eq!(t.writes(&["Shakespeare."])[1]["content"], request);
+    t.speaks("Shakespeare.", 3000);
+    let seen = sent(&mut ws, |seen| has(seen, "final") && voice(seen) == 3000);
+    assert!(!has(&seen, "speech_dropped"));
+    ws.send(Message::text(r#"{"type":"played","ms":1500}"#))
+        .unwrap();
+    // The same over the voice.
+    for (heard, answers) in [
+        (remark, ["ignore", "ignore"]),
+        (&both, ["ignore", "ignore"]),
+    ] {
+        speech(&mut ws);
+        event(&mut ws, "voice_pause");
+        if heard != remark {
+            t.hears(request);
+        }
+        t.hears(heard);
+        for word in answers {
+            t.is_for_us(heard, word);
+        }
+        if heard == remark {
+            event(&mut ws, "voice_resume");
+        }
+    }
+    t.is_for_us(request, "reply");
+    event(&mut ws, "voice_stop");
+    event(&mut ws, "interrupted");
+    event(&mut ws, "speech_end");
+    t.hears(request);
+    assert_eq!(
+        t.writes(&["As I said."])
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["content"],
+        request
+    );
+    stop(&mut ws);
+    sent(&mut ws, |seen| has(seen, "done"));
+}
+
+// Chinese has no spaces to tell the parts by.
+#[test]
+fn a_chinese_request_with_a_pause_is_heard_whole_or_in_part() {
+    let t = Talk::launch(false, true);
+    let mut ws = t.open();
+    speech(&mut ws);
+    t.hears("晚饭好了。");
+    t.agent.talks.take();
+    t.is_for_us("晚饭好了。", "ignore");
+    sent(&mut ws, |seen| has(seen, "speech_dropped"));
+    speech(&mut ws);
+    t.hears("晚饭好了。法国的首都是哪里？");
+    t.is_for_us("晚饭好了。法国的首都是哪里？", "ignore");
+    t.hears("法国的首都是哪里？");
+    t.is_for_us("法国的首都是哪里？", "reply");
+    t.hears("法国的首都是哪里？");
+    let asked = t.writes(&["巴黎。"]);
+    assert_eq!(asked[1]["content"], "法国的首都是哪里？");
+    stop(&mut ws);
+    sent(&mut ws, |seen| has(seen, "done"));
+}
+
+// "Stop" after a remark stops the voice as fast as ever.
+#[test]
+fn a_stop_right_after_a_remark_needs_no_model() {
+    let t = Talk::launch(false, true);
+    let mut ws = t.open();
+    speech(&mut ws);
+    t.hears("What is the capital of France?");
+    t.writes(&["The capital of France is Paris."]);
+    t.speaks("The capital of France is Paris.", 3000);
+    sent(&mut ws, |seen| has(seen, "final") && voice(seen) == 3000);
+    ws.send(Message::text(r#"{"type":"played","ms":1500}"#))
+        .unwrap();
+    speech(&mut ws);
+    event(&mut ws, "voice_pause");
+    t.hears("Put the kettle on, love.");
+    t.is_for_us("Put the kettle on, love.", "ignore");
+    t.is_for_us("Put the kettle on, love.", "ignore");
+    event(&mut ws, "voice_resume");
+    speech(&mut ws);
+    event(&mut ws, "voice_pause");
+    t.hears("Stop.");
+    event(&mut ws, "voice_stop");
+    stop(&mut ws);
+    sent(&mut ws, |seen| has(seen, "done"));
+}
+
 // Until it is let go, what was not for us is the first part of what comes.
 #[test]
 fn who_goes_on_at_once_is_heard_whole() {
@@ -611,6 +777,8 @@ fn what_is_said_to_someone_else_gets_no_answer() {
     );
     ws.send(Message::text(r#"{"type":"played","ms":3000}"#))
         .unwrap();
+    // Long enough after it to be something new.
+    mic(&mut ws, &[hush(70)]);
     speech(&mut ws);
     assert_eq!(event(&mut ws, "speech_start")["utterance"], 2);
     event(&mut ws, "speech_end");
@@ -622,6 +790,7 @@ fn what_is_said_to_someone_else_gets_no_answer() {
         json!({"type":"speech_dropped","utterance":2})
     );
     // Anything but a no, here a failure, is taken for a request.
+    mic(&mut ws, &[hush(70)]);
     speech(&mut ws);
     assert_eq!(event(&mut ws, "speech_start")["utterance"], 3);
     event(&mut ws, "speech_end");
@@ -1809,6 +1978,27 @@ fn a_reset_is_not_undone_by_an_answer_under_way() {
     assert!(seen.iter().all(|e| e["utterance"] != 1), "{}", json!(seen));
     stop(&mut ws);
     done(&mut ws);
+}
+
+// Nor do words come back that were ignored just before it.
+#[test]
+fn a_reset_forgets_what_was_ignored() {
+    let t = Talk::launch(false, true);
+    let mut ws = t.open();
+    speech(&mut ws);
+    event(&mut ws, "speech_start");
+    let first = event(&mut ws, "speech_end");
+    t.hears("My name is Sam.");
+    t.agent.talks.take();
+    t.is_for_us("My name is Sam.", "ignore");
+    event(&mut ws, "speech_dropped");
+    ws.send(Message::text(r#"{"type":"reset"}"#)).unwrap();
+    event(&mut ws, "reset");
+    speech(&mut ws);
+    let start = event(&mut ws, "speech_start");
+    assert!(start["start_ms"].as_u64() > first["start_ms"].as_u64());
+    stop(&mut ws);
+    sent(&mut ws, |seen| has(seen, "done"));
 }
 
 // A speech server that answers 200 with no audio has not spoken: the
