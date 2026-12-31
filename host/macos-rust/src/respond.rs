@@ -371,13 +371,15 @@ nearby, a phone call, other people talking, TV or radio, or the user muttering t
 assistant is only a voice, with no body, family, office or day of its own: asking it to fetch, hold, open \
 or come, or what it did or will do, is meant for a person. So is speech that starts by calling someone by \
 name.\nIf it could be either, reply. Answer with one word: reply or ignore.";
+const DOUBT: &str = "If it could be either, reply.";
 
 /// Whether `heard`, picked up by a microphone that stays open during
 /// `talk` (user and assistant messages, the latest last), was said to the
 /// assistant, rather than to someone in the room, on the phone or on TV.
-/// True when the model does not say within a second: the user is never
-/// ignored because a model failed.
-pub async fn for_us(worker: &Worker, talk: &[Value], heard: &str) -> bool {
+/// `new`: by a voice that has not talked to us before, so in doubt it was
+/// not. True when the model does not say within a second: the user is
+/// never ignored because a model failed.
+pub async fn for_us(worker: &Worker, talk: &[Value], heard: &str, new: bool) -> bool {
     let said: Vec<String> = talk
         .iter()
         .filter_map(|m| {
@@ -397,10 +399,19 @@ pub async fn for_us(worker: &Worker, talk: &[Value], heard: &str) -> bool {
             "(The user has just turned the assistant on. Nothing was said to it yet.)\n\nHeard next: \"{heard}\"\n\
 If it could be either, ignore."
         )
+    } else if new {
+        format!(
+            "{recent}\n\nHeard next, in a voice that has not talked to the assistant before: \"{heard}\""
+        )
     } else {
         format!("{recent}\n\nHeard next: \"{heard}\"")
     };
-    let messages = json!([{"role": "system", "content": FOR_US},
+    let system = if new && !said.is_empty() {
+        FOR_US.replace(DOUBT, "If it could be either, ignore.")
+    } else {
+        FOR_US.to_owned()
+    };
+    let messages = json!([{"role": "system", "content": system},
                           {"role": "user", "content": question}]);
     let answer = tokio::time::timeout(Duration::from_secs(1), word(worker, messages));
     !matches!(answer.await, Ok(Some(said)) if said.starts_with("ignore"))
