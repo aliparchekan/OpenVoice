@@ -130,10 +130,16 @@ impl Agent {
 /// The text model is asked whether something was said to the assistant, and
 /// answers `word`: the question it got.
 pub(super) fn is_for_us(llm: &TcpListener, word: &str) -> String {
+    leans(llm, word, Value::Null)
+}
+
+/// As `is_for_us`, with how likely each word was.
+pub(super) fn leans(llm: &TcpListener, word: &str, top: Value) -> String {
     let (chat, body) = request(llm, "/v1/chat/completions", 1 << 20);
     let asked: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(asked["max_tokens"], 3);
-    let answer = json!({"choices":[{"message":{"content":word},"finish_reason":"stop"}]});
+    let answer = json!({"choices":[{"message":{"content":word},"finish_reason":"stop",
+                        "logprobs":{"content":[{"top_logprobs":top}]}}]});
     reply(chat, 200, &answer.to_string());
     asked["messages"][1]["content"].as_str().unwrap().to_owned()
 }

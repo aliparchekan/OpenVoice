@@ -372,6 +372,26 @@ assistant is only a voice, with no body, family, office or day of its own: askin
 or come, or what it did or will do, is meant for a person. So is speech that starts by calling someone by \
 name.\nIf it could be either, reply. Answer with one word: reply or ignore.";
 const DOUBT: &str = "If it could be either, reply.";
+// Without the conversation: for the first words of a talk, and once more
+// for what would be ignored in one. In a talk the 4B took "Skip this song"
+// or "Text Marcus that the parcel came" for speech to someone else.
+const ALONE: &str = "A voice assistant's microphone stays on during a conversation. You get the conversation and what was \
+heard next. Should the assistant reply to it, or ignore it?\nreply: anything the user could be saying to \
+a voice assistant, on any topic, also one that has nothing to do with the conversation so far.\n- An \
+order that a phone, a computer or a smart speaker could carry out: play, pause, skip, mute, turn on, set, \
+open, close, remind, add, move, text, call, email someone. Also when this assistant can't do it.\n- A \
+question, or a request for advice, facts or words.\n- Telling the voice what to do: stop, hang on, wait \
+while I do something, say that again, speak up.\n- An answer, a correction, or a remark about what it \
+said or about the user's own situation.\nignore: speech meant for someone else. The user talking to a \
+person or a pet nearby, a phone call, other people talking, a broadcast, or the user muttering to \
+themselves. The assistant is only a voice, with no body, family, office or day of its own: what needs \
+hands or legs, such as fetching, holding, passing or coming, and what it did or will do, is meant for a \
+person. So is speech that calls someone by name to talk to them; naming someone to text, call or ask \
+about is not.\nIf it could be either, reply. Answer with one word: reply or ignore.";
+/// How much rather "reply" than "ignore" it must be: for the first words,
+/// where a no leaves the user without any answer, and to take back a no.
+const FIRST: f64 = -4.0;
+const SURE: f64 = 9.0;
 
 /// Whether `heard`, picked up by a microphone that stays open during
 /// `talk` (user and assistant messages, the latest last), was said to the
@@ -394,27 +414,80 @@ pub async fn for_us(worker: &Worker, talk: &[Value], heard: &str, new: bool) -> 
         .collect();
     // The last three exchanges say what it is about.
     let recent = said[said.len().saturating_sub(6)..].join("\n");
-    let question = if said.is_empty() {
-        format!(
+    let alone = || {
+        let question = format!(
             "(The user has just turned the assistant on. Nothing was said to it yet.)\n\nHeard next: \"{heard}\"\n\
 If it could be either, ignore."
-        )
-    } else if new {
+        );
+        leaning(worker, ALONE, question)
+    };
+    let question = if new {
         format!(
             "{recent}\n\nHeard next, in a voice that has not talked to the assistant before: \"{heard}\""
         )
     } else {
         format!("{recent}\n\nHeard next: \"{heard}\"")
     };
-    let system = if new && !said.is_empty() {
+    let system = if new {
         FOR_US.replace(DOUBT, "If it could be either, ignore.")
     } else {
         FOR_US.to_owned()
     };
-    let messages = json!([{"role": "system", "content": system},
-                          {"role": "user", "content": question}]);
-    let answer = tokio::time::timeout(Duration::from_secs(1), word(worker, messages));
-    !matches!(answer.await, Ok(Some(said)) if said.starts_with("ignore"))
+    let ours = async {
+        if said.is_empty() {
+            return alone().await.is_none_or(|sure| sure > FIRST);
+        }
+        leaning(worker, &system, question)
+            .await
+            .is_none_or(|sure| sure > 0.0)
+            || !new && alone().await.is_none_or(|sure| sure > SURE)
+    };
+    tokio::time::timeout(Duration::from_secs(1), ours)
+        .await
+        .unwrap_or(true)
+}
+
+/// How much rather the text model says "reply" than "ignore", by its first
+/// token; all or nothing when the server gives only the word. `None` for
+/// anything else, or no answer.
+async fn leaning(worker: &Worker, system: &str, question: String) -> Option<f64> {
+    let body = json!({"model": worker.models().llm, "temperature": 0, "max_tokens": 3,
+                      "logprobs": true, "top_logprobs": 20,
+                      "messages": [{"role": "system", "content": system},
+                                   {"role": "user", "content": question}]});
+    let reply = worker.chat_once(body).await?;
+    let choice = &reply["choices"][0];
+    let top = choice["logprobs"]["content"][0]["top_logprobs"].as_array();
+    let sure = |word: &str| {
+        let tokens = top.into_iter().flatten();
+        let named = tokens.filter(|t| {
+            t["token"]
+                .as_str()
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case(word))
+        });
+        named.filter_map(|t| t["logprob"].as_f64()).reduce(f64::max)
+    };
+    // One that is not among the likeliest is less likely than all of them.
+    let least = || {
+        let tokens = top.into_iter().flatten();
+        tokens
+            .filter_map(|t| t["logprob"].as_f64())
+            .reduce(f64::min)
+    };
+    match (sure("reply"), sure("ignore")) {
+        (Some(reply), Some(ignore)) => return Some(reply - ignore),
+        (Some(reply), None) => return Some(reply - least()?),
+        (None, Some(ignore)) => return Some(least()? - ignore),
+        (None, None) => {}
+    }
+    let said = choice["message"]["content"].as_str()?.trim().to_lowercase();
+    if said.starts_with("reply") {
+        Some(f64::INFINITY)
+    } else if said.starts_with("ignore") {
+        Some(f64::NEG_INFINITY)
+    } else {
+        None
+    }
 }
 
 /// Python's `respond`: the answer to the request (or the rewrite of the
