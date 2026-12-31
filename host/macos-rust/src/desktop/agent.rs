@@ -70,7 +70,7 @@ static ENGINE: OnceLock<Engine> = OnceLock::new();
 
 /// At start-up, as Python: computer use is on when this host has a
 /// computer-use model (Labs) and OPENVOICE_CUA_PYTHON names a file, the
-/// Python of the user's engine build. Off, the remembered answers go.
+/// Python that has the engine. Off, the remembered answers go.
 pub fn install(worker: Option<&Worker>) {
     let python = std::env::var_os("OPENVOICE_CUA_PYTHON").map(PathBuf::from);
     let python = python.filter(|p| p.is_file() && worker.is_some_and(Worker::has_cua));

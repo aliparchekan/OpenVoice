@@ -28,7 +28,8 @@ fi
 echo "==> codesign --sign \"$IDENTITY\" --identifier $BUNDLE_ID"
 # Code in Resources (the host's Python and its libraries) first: a signature
 # covers the files inside it, and codesign --deep doesn't reach Resources.
-find "$APP/Contents/Resources" -type f \( -perm -u+x -o -name '*.so' -o -name '*.dylib' \) -print0 |
+# An app in there (the computer-use helper) keeps its maker's signature, which its permissions hang on.
+find "$APP/Contents/Resources" -name '*.app' -prune -o -type f \( -perm -u+x -o -name '*.so' -o -name '*.dylib' \) -print0 |
     while IFS= read -r -d '' f; do
         if file -b "$f" | grep -q Mach-O; then
             # Quiet on success ("replacing existing signature" for each file); the reason on failure.

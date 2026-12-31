@@ -194,6 +194,18 @@ final class HostSupervisor: ObservableObject {
         return dir
     }
 
+    /// The python of the computer-use engine in the app (scripts/bundle-host.sh), if this build has it.
+    nonisolated static let bundledEngine: String? = engine(in: bundledHost)
+
+    nonisolated static func engine(in host: URL?) -> String? {
+        guard let host else { return nil }
+        let lib = host.appending(path: "python/lib")
+        let found = (try? FileManager.default.contentsOfDirectory(atPath: lib.path))?.contains {
+            FileManager.default.fileExists(atPath: lib.appending(path: "\($0)/site-packages/computer_use").path)
+        }
+        return found == true ? host.appending(path: "python/bin/python3").path : nil
+    }
+
     private var processes: [Service: Process] = [:]
     private var installer: Process?
     private var downloaders: [Service: Process] = [:]
@@ -675,7 +687,7 @@ final class HostSupervisor: ObservableObject {
                               "OPENVOICE_TTS_URL": worker, "OPENVOICE_TTS_MODEL": voiceModel] : [:]
         if talking, fastOnly { talk["OPENVOICE_ASR_URL"] = worker }
         return speech.hostEnvironment.merging(speed) { $1 }.merging(talk) { $1 }.merging(live) { $1 }.merging(endpoints) { $1 }
-            .merging(computer.hostEnvironment) { $1 }
+            .merging(computer.hostEnvironment(bundled: bundledEngine)) { $1 }
     }
 
     nonisolated static let fastName = "Qwen3-ASR-1.7B-4bit"

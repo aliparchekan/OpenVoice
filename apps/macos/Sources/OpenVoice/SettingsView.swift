@@ -11,6 +11,7 @@ struct SettingsView: View {
     /// macOS keeps this (System Settings → General → Login Items); read again on appear.
     @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginProblem: String?
+    @State private var helperPermissions: ComputerUseSettings.Permissions?
     @FocusState private var editingEngine: Bool
 
     var body: some View {
@@ -183,7 +184,7 @@ struct SettingsView: View {
             .foregroundStyle(.secondary)
     }
 
-    /// Computer use: Agent operating Mac apps. Its permissions belong to the computer-use helper app; the buttons only open the panes, they don't read the state.
+    /// Computer use: Agent operating Mac apps. Its permissions belong to the computer-use helper app; Set up… asks for them and tells what it found, the other buttons open the panes.
     @ViewBuilder private var computerUse: some View {
         Toggle(tr("Let the agent use apps on this Mac", "允许 agent 使用这台 Mac 上的应用"), isOn: $settings.computerUse.enabled)
         if settings.computerUse.enabled {
@@ -213,22 +214,50 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             TextField(tr("Engine Python", "引擎 Python"), text: $settings.computerUse.enginePython,
-                      prompt: Text("/path/to/computer-use/.venv/bin/python"))
+                      prompt: HostSupervisor.bundledEngine == nil ? Text("/path/to/computer-use/.venv/bin/python")
+                          : Text(tr("The engine in this app", "本 app 内置的引擎")))
                 .focused($editingEngine)
                 .onSubmit { supervisor.applyNotesAndTools() }
                 .onChange(of: editingEngine) { _, now in if !now { supervisor.applyNotesAndTools() } }
             LabeledContent(tr("The computer-use helper app needs", "电脑操作辅助应用需要")) {
                 HStack {
+                    if let python = settings.computerUse.engine(bundled: HostSupervisor.bundledEngine) {
+                        Button(tr("Set up…", "设置…")) {
+                            helperPermissions = nil
+                            Task { helperPermissions = await ComputerUseSettings.askForPermissions(python: python) }
+                        }
+                    }
                     Button(tr("Accessibility", "辅助功能")) { Self.openPrivacy("Privacy_Accessibility") }
                     Button(tr("Screen Recording", "屏幕录制")) { Self.openPrivacy("Privacy_ScreenCapture") }
                 }
+            }
+            switch helperPermissions {
+            case .given:
+                Text(tr("Jiuwen CUA has both permissions.", "Jiuwen CUA 已获得两项权限。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .missing:
+                Text(tr("Turn on Jiuwen CUA in both lists, then press Set up… again to check.",
+                        "请在两个列表中都打开 Jiuwen CUA，然后再按一次「设置…」检查。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .failed:
+                Text(tr("The computer-use engine didn't start. If Engine Python names one of your own, check it.",
+                        "电脑操作引擎未能启动。如果「引擎 Python」填写的是你自己的引擎，请检查它。"))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            case nil:
+                EmptyView()
             }
             Text(tr("The model it uses is chosen in the Model tab.", "它使用的模型在「模型」标签页中选择。"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        Text(tr("Experimental. Needs OpenVoice's host to start with the engine installed at the path above.",
-                "实验功能。需要 OpenVoice 的 host 以上述路径中已安装的引擎启动。"))
+        Text(HostSupervisor.bundledEngine == nil
+             ? tr("Experimental. This build has no engine inside: build one and give its Python above.",
+                  "实验功能。这个构建没有内置引擎：请自行构建，并在上方填写它的 Python。")
+             : tr("Experimental. Leave Engine Python empty to use the engine in this app.",
+                  "实验功能。引擎 Python 留空即使用本 app 内置的引擎。"))
             .font(.caption)
             .foregroundStyle(.secondary)
     }
