@@ -32,6 +32,7 @@ use super::{
     silero::Silero,
 };
 use crate::{
+    diarizer::{self, Labeller},
     noise,
     polish::chinese,
     respond::{self, Turn},
@@ -77,6 +78,16 @@ const GATE_MAX: usize = 3000;
 const ENOUGH: usize = 5;
 /// Chunks (15 s) of long speech that are read again when it ends.
 const LONGEST: usize = 15_000 / CHUNK_MS;
+/// Chunks of new speech the speaker labeller is asked about: 0.35 s. Its
+/// answer comes 0.9 s after the speech began, at most 1.5 s, the longest it
+/// is waited for; asked about 0.7 s, it came up to 1.8 s after.
+const WHO: usize = 11;
+/// Chunks (2 s) after which speech is too old to be answered.
+const GOES_STALE: usize = 2000 / CHUNK_MS;
+/// A voice we do not know is background when it is this many decibels
+/// below the last person who talked to us: about three times as far away.
+/// Not by the label alone, which took a user for someone new 3 times in 60.
+const FAR: f64 = 10.0;
 /// Milliseconds of quiet before something is let go as not for us. Between
 /// two sentences there is 0.2 to 0.3 s, and the second is noticed up to
 /// 0.45 s after the first.
@@ -138,6 +149,30 @@ struct State {
     turn: usize,
     /// The turn that stopped the voice: its words were found to be for us.
     ours: usize,
+    /// Who has talked to us, by the labeller's names, and how loud the last
+    /// of them was. Who began the speech being heard, once that is known.
+    people: Vec<String>,
+    loudness: Option<f64>,
+    who: Option<String>,
+    /// The people before someone much louder took over: perhaps the TV, or
+    /// the user further away. Judged as someone new, but never background.
+    earlier: Vec<String>,
+    /// The labeller has yet to say who that is, and which speech (by
+    /// `begun`) was found to be for us before it did.
+    asked_who: bool,
+    welcome: u64,
+    /// It is a voice we do not know: judged by its whole sentence, and in
+    /// doubt not for us. Or one we do not know that is much louder than the
+    /// people so far: they were the TV, and this is the user.
+    new: bool,
+    takes_over: bool,
+    /// How often speech began, and whether what is heard now is background.
+    begun: u64,
+    background: bool,
+    /// Where that was noticed.
+    left_at: usize,
+    /// Background was heard before in this talk.
+    noisy: bool,
     generation: u64,
     task: Option<Task>,
     /// A tool is running (what the user says waits for it); one ran in
@@ -188,6 +223,35 @@ struct State {
     jobs: Vec<AbortHandle>,
 }
 
+/// How loud the speech in `pcm` is, in decibels: only the 32 ms pieces
+/// within 30 dB of the loudest count, so pauses do not.
+fn loudness(pcm: &[u8]) -> f64 {
+    let power = |chunk: &[u8]| {
+        let samples = chunk.as_chunks::<2>().0;
+        let sum: f64 = samples
+            .iter()
+            .map(|b| f64::from(i16::from_le_bytes(*b)).powi(2))
+            .sum();
+        sum / samples.len().max(1) as f64
+    };
+    let powers: Vec<f64> = pcm.chunks(CHUNK).map(power).collect();
+    let loudest = powers.iter().copied().fold(0.0, f64::max);
+    let speech: Vec<f64> = powers
+        .into_iter()
+        .filter(|p| *p >= loudest / 1000.0)
+        .collect();
+    10.0 * (speech.iter().sum::<f64>() / speech.len().max(1) as f64)
+        .max(1.0)
+        .log10()
+}
+
+/// Whether a label names one of `people`, perhaps with others behind them.
+fn named(label: &Value, people: &[String]) -> bool {
+    let also = label["also"].as_array().into_iter().flatten();
+    let mut names = std::iter::once(&label["id"]).chain(also);
+    names.any(|name| people.iter().any(|known| name == known.as_str()))
+}
+
 fn ms(samples: u64) -> f64 {
     samples as f64 / (RATE as f64 / 1000.0)
 }
@@ -217,6 +281,18 @@ impl State {
             last_loud: Instant::now(),
             turn: 0,
             ours: 0,
+            people: Vec::new(),
+            earlier: Vec::new(),
+            loudness: None,
+            who: None,
+            asked_who: false,
+            welcome: 0,
+            new: false,
+            takes_over: false,
+            begun: 0,
+            background: false,
+            left_at: 0,
+            noisy: false,
             generation: 0,
             task: None,
             acting: false,
@@ -269,12 +345,48 @@ impl State {
     }
 
     fn cut(&self, start: usize) -> Vec<u8> {
+        self.between(start, self.n)
+    }
+
+    fn between(&self, start: usize, end: usize) -> Vec<u8> {
+        let start = start.max(self.base);
         self.audio
             .iter()
-            .skip(start.saturating_sub(self.base))
+            .skip(start - self.base)
+            .take(end.saturating_sub(start))
             .flatten()
             .copied()
             .collect()
+    }
+
+    /// Whether a voice this loud is so much louder than the people so far
+    /// that they were the TV.
+    fn takes_over_at(&self, loudness: f64) -> bool {
+        self.loudness.is_some_and(|known| loudness > known + FAR)
+    }
+
+    /// Who is speaking is one of the people from now on.
+    fn join(&mut self) {
+        if let Some(who) = self.who.take().filter(|who| !self.people.contains(who)) {
+            if self.takes_over {
+                self.earlier.append(&mut self.people);
+            }
+            self.earlier.retain(|earlier| *earlier != who);
+            self.people.push(who);
+        }
+    }
+
+    /// Whether what was heard between two chunks is much quieter than the
+    /// last person who talked to us.
+    fn far(&self, start: usize, end: usize) -> bool {
+        self.loudness
+            .is_some_and(|known| loudness(&self.between(start, end)) < known - FAR)
+    }
+
+    /// Whether nobody named in a label has talked to us. Never before the
+    /// first of the people is known.
+    fn stranger(&self, label: &Value) -> bool {
+        !self.people.is_empty() && !named(label, &self.people) && !named(label, &self.earlier)
     }
 
     fn cancel(&mut self) {
@@ -438,6 +550,8 @@ impl Commit {
 /// One conversation.
 struct Talk {
     engine: Engine,
+    /// Tells voices apart, when this host has a speaker model.
+    labeller: Option<Labeller>,
     out: Out,
     /// False while the user talks over the voice: it waits.
     flowing: watch::Sender<bool>,
@@ -495,6 +609,9 @@ impl Talk {
 
     // --- the microphone
     fn feed(self: &Arc<Self>, chunk: Vec<u8>, probability: f32) {
+        if let Some(labeller) = &self.labeller {
+            labeller.feed(&chunk);
+        }
         let mut guard = self.lock();
         let s = &mut *guard;
         s.audio.push_back(chunk);
@@ -518,10 +635,16 @@ impl Talk {
         }
         if !s.talking && s.loud >= ONSET {
             s.talking = true;
-            self.speech_start(s);
+            self.speech_start(s, s.n);
         } else if s.talking && s.quiet * CHUNK_MS >= THINK_MS as usize {
             s.talking = false;
-            self.speech_end(s);
+            if std::mem::take(&mut s.background) {
+                let (at, end) = (s.left_at, s.n);
+                let look = self.clone().was_it_one_of_us(at, end);
+                self.spawn(s, look);
+            } else {
+                self.speech_end(s);
+            }
         }
         if s.overlap.is_some() {
             self.read_overlap(s);
@@ -559,8 +682,20 @@ impl Talk {
         }
     }
 
-    fn speech_start(self: &Arc<Self>, s: &mut State) {
-        let start = s.base.max(s.n.saturating_sub(PRE_ROLL));
+    /// `at`: the chunk at which the speech was noticed.
+    fn speech_start(self: &Arc<Self>, s: &mut State, at: usize) {
+        let start = s.base.max(at.saturating_sub(PRE_ROLL));
+        if s.noisy && s.far(start, at) {
+            // The TV again, most likely: ours does not wait for its every
+            // sentence. If it is one of the people, that is heard below.
+            self.leave_to_background(s, at);
+            return;
+        }
+        // After a short pause in what is said over the voice, the answer
+        // about its beginning still counts.
+        if s.overlap.is_none() || !s.asked_who {
+            self.ask_who(s, start, at);
+        }
         // Whatever was being read as an answer to a question is read again
         // with what comes now ("Yes," ... "but only this once"), or is no
         // answer any more: it must not end this new speech when it is done.
@@ -582,7 +717,7 @@ impl Talk {
                 s.overlap = Some(Overlap {
                     id: s.overlaps,
                     start,
-                    fired: s.n,
+                    fired: at,
                     next: GATE,
                     asked: false,
                     resumed: false,
@@ -623,12 +758,227 @@ impl Talk {
         self.send(json!({"type":"speech_start","utterance":s.turn,"start_ms":start_ms}));
     }
 
-    /// Whether the user stopped for good, not at a short pause.
+    /// Asks the labeller who began to speak at `start`.
+    fn ask_who(self: &Arc<Self>, s: &mut State, start: usize, at: usize) {
+        s.begun += 1;
+        (s.who, s.asked_who) = (None, false);
+        (s.new, s.takes_over) = (false, false);
+        if self.labeller.is_none() {
+            return;
+        }
+        let (talk, begun) = (self.clone(), s.begun);
+        s.asked_who = true;
+        self.spawn(s, async move {
+            // Asked once that much was said: the labeller's time limit
+            // counts from here, and a busy Mac needs all of it.
+            sleep(Duration::from_millis((WHO * CHUNK_MS) as u64)).await;
+            let since = Instant::now();
+            let mut label = match talk.label(at.saturating_sub(ONSET), at + WHO) {
+                Some(mut asked) => asked.get().await,
+                None => None,
+            };
+            // It answered, but with no name: it is slower to notice quiet
+            // speech.
+            if label.is_none()
+                && since.elapsed() < diarizer::WAIT
+                && talk.lock().far(start, at + WHO)
+                && let Some(mut again) = talk.label(at + WHO, at + 2 * WHO)
+            {
+                label = again.get().await;
+            }
+            {
+                let mut s = talk.lock();
+                if s.begun != begun {
+                    return;
+                }
+                s.asked_who = false;
+            }
+            if let Some(label) = label {
+                talk.heard_who(begun, start, at, &label);
+            }
+        });
+    }
+
+    /// What is heard from `at` until the next quiet is not for us.
+    fn leave_to_background(self: &Arc<Self>, s: &mut State, at: usize) {
+        s.begun += 1;
+        (s.background, s.asked_who, s.left_at) = (true, false, at);
+        let watch = self.clone().wait_for_people(s.begun);
+        self.spawn(s, watch);
+    }
+
+    /// Waits until it is known who began to speak at `start` and said
+    /// `text`. "Stop" and "yeah" wait only while they may be background.
+    /// The labeller has a time limit of its own.
+    async fn know_who(&self, start: usize, text: &str) {
+        let quick = is_stop(text) || is_backchannel(text);
+        loop {
+            {
+                let s = self.lock();
+                let may_go = s.people.is_empty() || quick && !s.far(start, s.n);
+                if !s.asked_who || !s.talking && may_go {
+                    return;
+                }
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Whether the user stopped for good: a new voice is judged by its
+    /// whole sentence, not at a short pause in it.
     async fn stopped(&self, ms: u64) -> bool {
         let last = self.lock().last_loud;
         sleep_until(last + Duration::from_millis(ms)).await;
         let s = self.lock();
         !s.talking && s.last_loud == last
+    }
+
+    /// Looks once more at speech that was left to background, now that it
+    /// has ended: a short "stop" from one of the people is over before
+    /// `wait_for_people` can find them.
+    async fn was_it_one_of_us(self: Arc<Self>, at: usize, end: usize) {
+        let mut label = self.label(at.saturating_sub(ONSET), end);
+        while label.is_none() && self.labelling() && self.lock().n < end + GOES_STALE {
+            sleep(Duration::from_millis(100)).await; // busy
+            label = self.label(at.saturating_sub(ONSET), end);
+        }
+        let Some(label) = (match label {
+            Some(mut label) => label.get().await,
+            None => None,
+        }) else {
+            return;
+        };
+        let mut guard = self.lock();
+        let s = &mut *guard;
+        let ours = named(&label, &s.people);
+        if !ours && !named(&label, &s.earlier) || s.overlap.is_some() || s.utt.is_some() {
+            return;
+        }
+        // As if it had just been heard. More background may have begun.
+        s.background = false;
+        let noisy = std::mem::take(&mut s.noisy);
+        self.speech_start(s, at);
+        (s.noisy, s.asked_who, s.new) = (noisy, false, !ours);
+        if !s.talking {
+            self.speech_end(s);
+        }
+    }
+
+    /// Whether the labeller still answers.
+    fn labelling(&self) -> bool {
+        self.labeller.as_ref().is_some_and(|l| !l.stopped())
+    }
+
+    /// The labeller's name for who spoke between two chunks, when it has
+    /// heard that far.
+    fn label(&self, from: usize, to: usize) -> Option<diarizer::Pending> {
+        let seconds = |chunk: usize| (chunk * CHUNK_MS) as f64 / 1000.0;
+        self.labeller.as_ref()?.label((seconds(from), seconds(to)))
+    }
+
+    /// Who began the speech at `start`, which was noticed at `at`. A voice
+    /// we do not know, and far away, is background: the voice goes on, or
+    /// nothing is answered.
+    fn heard_who(self: &Arc<Self>, begun: u64, start: usize, at: usize, label: &Value) {
+        let end = at + WHO;
+        let mut guard = self.lock();
+        let s = &mut *guard;
+        if s.begun != begun {
+            return;
+        }
+        if named(label, &s.people) {
+            return; // perhaps with the TV behind them
+        }
+        s.who = label["id"].as_str().map(str::to_owned);
+        if s.welcome == begun {
+            s.join(); // their request was quicker than their name
+            return;
+        }
+        if named(label, &s.earlier) {
+            s.new = true;
+            return;
+        }
+        s.takes_over = s.takes_over_at(loudness(&s.between(start, end)));
+        if s.people.is_empty() {
+            return;
+        }
+        if !s.far(start, end) {
+            s.new = !s.takes_over;
+            return;
+        }
+        s.noisy = true;
+        s.who = None; // not who is answered next
+        // The user may have spoken until just before it.
+        let onset = at.saturating_sub(ONSET);
+        if let Some(o) = s.overlap.take() {
+            if !o.resumed {
+                self.flowing.send_replace(true);
+                self.send(json!({"type":"voice_resume","heard":""}));
+            }
+        } else if let Some(id) = s.confirming() {
+            // It is no answer to the question, which keeps waiting.
+            if let Some(judging) = s.judging.take() {
+                judging.abort();
+            }
+            match s.utt.take() {
+                None => return,
+                Some(utt) if utt < start => {
+                    let pcm = s.between(utt, onset);
+                    let job = self.clone().judge(id, pcm, s.last_loud, (utt, onset));
+                    s.judging = Some(self.spawn(s, job).abort_handle());
+                }
+                Some(_) => {}
+            }
+        } else if let Some(utt) = s.utt {
+            s.cancel();
+            if utt < start {
+                // The user had just spoken: that is answered, without this.
+                self.send(json!({"type":"speech_end","utterance":s.turn,
+                                 "start_ms":utt * CHUNK_MS,"end_ms":onset * CHUNK_MS}));
+                let pcm = s.between(utt, onset);
+                self.begin(s, pcm);
+            } else {
+                s.utt = None;
+                self.send(json!({"type":"speech_dropped","utterance":s.turn}));
+            }
+        } else {
+            return;
+        }
+        if s.talking {
+            self.leave_to_background(s, at);
+        }
+    }
+
+    /// While background goes on, the voice detector hears no new speech
+    /// begin: looks for one of the people in it.
+    async fn wait_for_people(self: Arc<Self>, begun: u64) {
+        loop {
+            let from = self.lock().n;
+            // As in `ask_who`; it also keeps this from asking all the time.
+            sleep(Duration::from_millis((WHO * CHUNK_MS) as u64)).await;
+            let label = match self.label(from, from + WHO) {
+                Some(mut label) => Some(label.get().await),
+                None if self.labelling() => Some(None), // busy: ask again
+                None => None,
+            };
+            let mut guard = self.lock();
+            let s = &mut *guard;
+            if !s.background || s.begun != begun {
+                return;
+            }
+            let person = match label {
+                Some(Some(label)) => !s.stranger(&label),
+                Some(None) => false, // nobody, or not known in time
+                None => true,        // the labeller has stopped: anyone may be meant
+            };
+            if person {
+                s.background = false;
+                let noisy = std::mem::take(&mut s.noisy);
+                self.speech_start(s, s.n.min(from + PRE_ROLL));
+                s.noisy = noisy;
+                return;
+            }
+        }
     }
 
     fn speech_end(self: &Arc<Self>, s: &mut State) {
@@ -661,6 +1011,7 @@ impl Talk {
         span: (usize, usize),
     ) {
         let text = self.engine.hear(pcm.clone()).await;
+        self.know_who(span.0, &text).await;
         let hold = if sounds_unfinished(&text) {
             HOLD_LONG_MS
         } else {
@@ -745,14 +1096,17 @@ impl Talk {
         let pcm = s.cut(start);
         self.spawn(s, async move {
             let text = talk.engine.hear(pcm).await;
+            talk.know_who(start, &text).await;
+            let new = talk.lock().new;
+            let talking = talking || new && !talk.stopped(HOLD_MS).await;
             let mut over = !talking;
             let stop = match talk.words_over(id, &text) {
                 None => false,
-                Some(_) if is_stop(&text) || is_opener(&text) => true,
-                Some(_) if talking && age < GATE_MAX && length(&text) < ENOUGH => false,
+                Some(_) if is_stop(&text) || is_opener(&text) && !new => true,
+                Some(_) if talking && age < GATE_MAX && (new || length(&text) < ENOUGH) => false,
                 // Half sentences do not leave this machine.
                 Some(_) if talking && !talk.engine.text_is_local() => false,
-                Some(so_far) => talk.engine.for_us(&so_far, &text).await,
+                Some(so_far) => talk.engine.for_us(&so_far, &text, new).await,
             };
             if !stop && over && !is_backchannel(&text) {
                 // Not for us, or our own voice: the next sentence may
@@ -765,7 +1119,7 @@ impl Talk {
 
     /// The conversation as heard so far, when `text`, said over the voice,
     /// is more than a "yeah" or the voice itself caught by the microphone.
-    /// None too when it is no longer waited for.
+    /// None too when that speech was found to be background meanwhile.
     fn words_over(&self, id: u64, text: &str) -> Option<Vec<Value>> {
         let s = self.lock();
         s.overlap.as_ref().filter(|o| o.id == id)?;
@@ -914,6 +1268,7 @@ impl Answer {
             talk: talk.clone(),
             generation,
             turn,
+            loudness: loudness(&self.pcm),
             quiet_since: self.quiet_since,
             done: self.done.clone(),
             history,
@@ -968,6 +1323,7 @@ pub(crate) struct Answering {
     talk: Arc<Talk>,
     generation: u64,
     turn: usize,
+    loudness: f64,
     quiet_since: Instant,
     done: watch::Receiver<()>,
     /// The conversation before this turn, for the text model: what was
@@ -1028,9 +1384,17 @@ impl Answering {
         {
             return Err(NOTHING);
         }
-        let ours = self.talk.lock().ours == self.turn;
+        // Said to us, to someone else in the room, or by no person at all?
+        let from = self.talk.lock().utt;
+        if let Some(from) = from {
+            self.talk.know_who(from, raw).await;
+        }
+        let (ours, new) = {
+            let s = self.talk.lock();
+            (s.ours == self.turn, s.new)
+        };
         let ours = ours || is_stop(raw) || is_opener(raw);
-        if !ours && !self.talk.engine.for_us(&self.past, raw).await {
+        if !ours && !self.talk.engine.for_us(&self.past, raw, new).await {
             // Until then this turn is open: if the user goes on, `speech_start`
             // drops this answer, and both parts are heard as one.
             self.talk.stopped(LET_GO_MS).await;
@@ -1046,6 +1410,13 @@ impl Answering {
             s.trace.clear();
             s.chunks.clear();
             s.start = s.sent;
+            // Whoever talks to us is one of the people from now on.
+            if s.turn == self.turn {
+                s.takes_over = s.takes_over_at(self.loudness);
+                s.loudness = Some(self.loudness);
+                s.welcome = s.begun;
+                s.join();
+            }
         }
         let event =
             json!({"type":"transcript","utterance":self.turn,"raw":raw,"language":language});
@@ -1228,7 +1599,14 @@ pub(super) async fn converse(ws: &mut WebSocket, worker: &Worker, options: Optio
     let id = options.id.clone();
     let (queue, mut outgoing) = mpsc::channel(QUEUED);
     let behind = Arc::new(Notify::new());
+    // Without it a talk goes by the words alone.
+    let labeller = if diarizer::available() {
+        Labeller::open().await.ok()
+    } else {
+        None
+    };
     let talk = Arc::new(Talk {
+        labeller,
         out: Out {
             queue,
             voice: Arc::new(Semaphore::new(VOICE_QUEUED)),

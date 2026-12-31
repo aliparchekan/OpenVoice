@@ -79,9 +79,10 @@ impl Engine {
         heard.map(|(raw, ..)| options.replacements.apply(&noise::without_noise(&raw)))
     }
 
-    /// Whether what was heard during `talk` was said to the assistant.
-    pub(super) async fn for_us(&self, talk: &[Value], heard: &str) -> bool {
-        respond::for_us(&self.worker, talk, heard).await
+    /// Whether what was heard during `talk` was said to the assistant;
+    /// `new`: by a voice that has not talked to it before.
+    pub(super) async fn for_us(&self, talk: &[Value], heard: &str, new: bool) -> bool {
+        respond::for_us(&self.worker, talk, heard, new).await
     }
 
     /// Whether what is said stays on this machine when the text model reads it.
@@ -139,7 +140,7 @@ impl Engine {
         });
         respond::respond(&self.worker, &hello, &[], None).await;
         // And the question the first words are asked about.
-        self.for_us(&[], "Hello").await;
+        self.for_us(&[], "Hello", false).await;
     }
 
     /// The text model reads the conversation and what the user has said of

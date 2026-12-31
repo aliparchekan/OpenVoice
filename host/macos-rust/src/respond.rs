@@ -371,6 +371,7 @@ nearby, a phone call, other people talking, TV or radio, or the user muttering t
 assistant is only a voice, with no body, family, office or day of its own: asking it to fetch, hold, open \
 or come, or what it did or will do, is meant for a person. So is speech that starts by calling someone by \
 name.\nIf it could be either, reply. Answer with one word: reply or ignore.";
+const DOUBT: &str = "If it could be either, reply.";
 // Without the conversation: for the first words of a talk, and once more
 // for what would be ignored in one. In a talk the 4B took "Skip this song"
 // or "Text Marcus that the parcel came" for speech to someone else.
@@ -395,9 +396,10 @@ const SURE: f64 = 9.0;
 /// Whether `heard`, picked up by a microphone that stays open during
 /// `talk` (user and assistant messages, the latest last), was said to the
 /// assistant, rather than to someone in the room, on the phone or on TV.
-/// True when the model does not say within a second: the user is never
-/// ignored because a model failed.
-pub async fn for_us(worker: &Worker, talk: &[Value], heard: &str) -> bool {
+/// `new`: by a voice that has not talked to us before, so in doubt it was
+/// not. True when the model does not say within a second: the user is
+/// never ignored because a model failed.
+pub async fn for_us(worker: &Worker, talk: &[Value], heard: &str, new: bool) -> bool {
     let said: Vec<String> = talk
         .iter()
         .filter_map(|m| {
@@ -419,15 +421,26 @@ If it could be either, ignore."
         );
         leaning(worker, ALONE, question)
     };
-    let question = format!("{recent}\n\nHeard next: \"{heard}\"");
+    let question = if new {
+        format!(
+            "{recent}\n\nHeard next, in a voice that has not talked to the assistant before: \"{heard}\""
+        )
+    } else {
+        format!("{recent}\n\nHeard next: \"{heard}\"")
+    };
+    let system = if new {
+        FOR_US.replace(DOUBT, "If it could be either, ignore.")
+    } else {
+        FOR_US.to_owned()
+    };
     let ours = async {
         if said.is_empty() {
             return alone().await.is_none_or(|sure| sure > FIRST);
         }
-        leaning(worker, FOR_US, question)
+        leaning(worker, &system, question)
             .await
             .is_none_or(|sure| sure > 0.0)
-            || alone().await.is_none_or(|sure| sure > SURE)
+            || !new && alone().await.is_none_or(|sure| sure > SURE)
     };
     tokio::time::timeout(Duration::from_secs(1), ours)
         .await

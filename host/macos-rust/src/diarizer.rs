@@ -29,7 +29,7 @@ pub const MODEL_ID: &str = "nemotron-3-diarization-q8_0";
 const MODEL_SHA256: &str = "08456d9e22cd9a323c0364d98375f3746d6e68507ebb705cd46438c534c7a3a1";
 // The longest a sentence waits for its label: the measured lag at most
 // 1.12 s, plus one 0.16 s model step.
-const WAIT: Duration = Duration::from_millis(1500);
+pub const WAIT: Duration = Duration::from_millis(1500);
 // Someone else counts as "also speaking" after this much talk inside the
 // sentence, and this share of it.
 const ALSO_S: f64 = 0.3;
@@ -412,6 +412,12 @@ impl Labeller {
             return;
         }
         let _ = self.jobs.send(Job::Audio(pcm.to_vec()));
+    }
+
+    /// Whether it has stopped, so `label` will not answer again. It also
+    /// gives `None` when too many labels are waited for.
+    pub fn stopped(&self) -> bool {
+        self.state.dead.load(Ordering::Acquire)
     }
 
     /// Labels the sentence spoken over `span` (session seconds), while it is

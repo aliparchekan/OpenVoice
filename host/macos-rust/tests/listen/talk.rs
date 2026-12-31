@@ -13,10 +13,15 @@ struct Talk {
 
 impl Talk {
     fn launch(mcp: bool, labs: bool) -> Self {
+        Self::launch_with(mcp, labs, None)
+    }
+
+    /// `labeller`: a test labeller that tells voices apart.
+    fn launch_with(mcp: bool, labs: bool, labeller: Option<&'static str>) -> Self {
         let tts = TcpListener::bind("127.0.0.1:0").unwrap();
         tts.set_nonblocking(true).unwrap();
         let url = format!("http://{}", tts.local_addr().unwrap());
-        let agent = Agent::launch_configured(mcp, None, |cmd| {
+        let agent = Agent::launch_configured(mcp, labeller, |cmd| {
             cmd.env("OPENVOICE_TTS_URL", url);
             if labs {
                 cmd.env("OPENVOICE_LABS", "1");
@@ -352,8 +357,12 @@ fn an_interruption_ends_the_pause_when_all_of_the_voice_was_played() {
     event(&mut ws, "interrupted");
 }
 
-fn mic(ws: &mut Socket, pcm: &[u8]) {
-    for part in pcm.chunks(3200) {
+fn hush(chunks: usize) -> Vec<u8> {
+    vec![0; chunks * 1024]
+}
+
+fn mic(ws: &mut Socket, parts: &[Vec<u8>]) {
+    for part in parts.concat().chunks(3200) {
         ws.send(Message::binary(part.to_vec())).unwrap();
     }
 }
@@ -396,7 +405,7 @@ fn a_request_late_in_long_speech_is_heard() {
     let long = "So my sister is coming over on Friday";
     let all = "So my sister is coming over on Friday, can you find a recipe for six?";
     let speech = babble(150);
-    mic(&mut ws, &speech[..100 * 1024]);
+    mic(&mut ws, &[speech[..100 * 1024].to_vec()]);
     event(&mut ws, "voice_pause");
     let ignored = || {
         t.hears(long);
@@ -405,10 +414,10 @@ fn a_request_late_in_long_speech_is_heard() {
     };
     ignored();
     sleep(Duration::from_millis(100));
-    mic(&mut ws, &speech[100 * 1024..110 * 1024]);
+    mic(&mut ws, &[speech[100 * 1024..110 * 1024].to_vec()]);
     ignored();
     assert_eq!(event(&mut ws, "voice_resume")["heard"], long);
-    mic(&mut ws, &speech[110 * 1024..]);
+    mic(&mut ws, &[speech[110 * 1024..].to_vec()]);
     quiet(&mut ws);
     t.hears(all);
     t.is_for_us(all, "reply");
@@ -632,6 +641,268 @@ fn what_is_said_to_someone_else_gets_no_answer() {
     sent(&mut ws, |seen| has(seen, "final") && voice(seen) == 200);
     stop(&mut ws);
     done(&mut ws);
+}
+
+/// `chunks` of speech by S1 (`voice` 1) or S2 (-1), as the test labeller
+/// takes them, turned down by `quieter`.
+fn said_by(voice: i16, quieter: i16, chunks: usize) -> Vec<u8> {
+    // From its quiet beginning on, or Silero hears no speech in it.
+    let pcm = signal(12).into_iter().cycle().take(chunks * 1024);
+    in_voice(&pcm.collect::<Vec<u8>>(), voice, quieter)
+}
+
+fn in_voice(pcm: &[u8], voice: i16, quieter: i16) -> Vec<u8> {
+    let samples = pcm.as_chunks::<2>().0.iter().enumerate();
+    samples
+        .flat_map(|(i, b)| {
+            match i % 512 {
+                0 => voice,
+                _ => i16::from_le_bytes(*b) / quieter,
+            }
+            .to_le_bytes()
+        })
+        .collect()
+}
+
+/// A question by S1, and 6 s of answer, of which nothing was played yet
+/// but the first 1.5 s.
+fn answered(t: &Talk) -> Socket {
+    let mut ws = t.open();
+    mic(&mut ws, &[said_by(1, 1, 16), hush(20)]);
+    t.hears("What is the capital of France?");
+    t.writes(&["The capital of France is Paris."]);
+    t.speaks("The capital of France is Paris.", 6000);
+    sent(&mut ws, |seen| has(seen, "final") && voice(seen) == 6000);
+    ws.send(Message::text(r#"{"type":"played","ms":1500}"#))
+        .unwrap();
+    // This speech came faster than real time: the labeller has yet to name
+    // who it was.
+    sleep(Duration::from_millis(600));
+    ws
+}
+
+// A voice we do not know, much quieter than the person who asked: the TV.
+#[test]
+fn background_neither_stops_the_voice_nor_gets_an_answer() {
+    let t = Talk::launch_with(false, true, Some("fake"));
+    let mut ws = answered(&t);
+    // Long enough for the labeller, not yet for a look at the words: no
+    // model is asked about it.
+    mic(&mut ws, &[said_by(-1, 5, 20)]);
+    event(&mut ws, "voice_pause");
+    assert_eq!(
+        event(&mut ws, "voice_resume"),
+        json!({"type":"voice_resume","heard":""})
+    );
+    mic(&mut ws, &[hush(20)]);
+    // Its next sentence does not even turn the voice down; the user does.
+    mic(&mut ws, &[said_by(-1, 5, 16), hush(20)]);
+    mic(&mut ws, &[said_by(1, 1, 16), hush(20)]);
+    event(&mut ws, "voice_pause");
+    t.hears("Tell me about Spain.");
+    t.is_for_us("Tell me about Spain.", "reply");
+    event(&mut ws, "voice_stop");
+    assert_eq!(event(&mut ws, "interrupted")["utterance"], 2);
+    event(&mut ws, "speech_end");
+    t.hears("Tell me about Spain.");
+    t.writes(&["Its capital is Madrid."]);
+    t.speaks("Its capital is Madrid.", 300);
+    sent(&mut ws, |seen| has(seen, "final") && voice(seen) == 300);
+    stop(&mut ws);
+    done(&mut ws);
+}
+
+#[test]
+fn the_user_is_heard_while_background_goes_on() {
+    let t = Talk::launch_with(false, true, Some("fake"));
+    let mut ws = answered(&t);
+    mic(&mut ws, &[said_by(-1, 5, 20)]);
+    event(&mut ws, "voice_pause");
+    event(&mut ws, "voice_resume");
+    // No quiet in between: the voice detector hears no new speech begin.
+    for part in said_by(1, 1, 80).chunks(4 * 1024) {
+        mic(&mut ws, &[part.to_vec()]);
+        sleep(Duration::from_millis(60));
+    }
+    event(&mut ws, "voice_pause");
+    stop(&mut ws);
+    done(&mut ws);
+}
+
+// Someone else at the table: as loud as the user, so their words decide,
+// and once they have asked something they are one of the people.
+#[test]
+fn someone_new_nearby_can_join() {
+    let t = Talk::launch_with(false, true, Some("fake"));
+    let mut ws = answered(&t);
+    mic(&mut ws, &[said_by(-1, 1, 16), hush(20)]);
+    event(&mut ws, "voice_pause");
+    t.hears("And what about Spain?");
+    let question = t.is_for_us("And what about Spain?", "reply");
+    assert!(
+        question.contains("a voice that has not talked"),
+        "{question}"
+    );
+    event(&mut ws, "voice_stop");
+    event(&mut ws, "interrupted");
+    event(&mut ws, "speech_end");
+    t.hears("And what about Spain?");
+    t.writes(&["Madrid."]);
+    t.speaks("Madrid.", 200);
+    sent(&mut ws, |seen| has(seen, "final") && voice(seen) == 200);
+    ws.send(Message::text(r#"{"type":"played","ms":1700}"#))
+        .unwrap();
+    // Now also from further away.
+    mic(&mut ws, &[said_by(-1, 5, 16), hush(20)]);
+    assert_eq!(event(&mut ws, "speech_start")["utterance"], 3);
+    event(&mut ws, "speech_end");
+    t.hears("And Portugal?");
+    t.is_for_us("And Portugal?", "reply");
+    t.writes(&["Lisbon."]);
+    t.speaks("Lisbon.", 200);
+    sent(&mut ws, |seen| has(seen, "final") && voice(seen) == 200);
+    stop(&mut ws);
+    done(&mut ws);
+}
+
+/// S2 asks, quietly. Then S1, 10 dB louder, asks and takes over: S2 was the
+/// TV, or S2 is the user and S1 the TV. Nothing says which.
+fn taken_over(t: &Talk) -> Socket {
+    let mut ws = t.open();
+    mic(&mut ws, &[said_by(-1, 5, 16), hush(20)]);
+    t.hears("What is the capital of France?");
+    t.writes(&["The capital of France is Paris."]);
+    t.speaks("The capital of France is Paris.", 6000);
+    sent(&mut ws, |seen| has(seen, "final") && voice(seen) == 6000);
+    ws.send(Message::text(r#"{"type":"played","ms":1500}"#))
+        .unwrap();
+    // The labeller names it 0.35 s after it began to speak.
+    sleep(Duration::from_millis(600));
+    mic(&mut ws, &[said_by(1, 1, 16), hush(20)]);
+    event(&mut ws, "voice_pause");
+    t.hears("Tell me about Spain.");
+    t.is_for_us("Tell me about Spain.", "reply");
+    event(&mut ws, "voice_stop");
+    event(&mut ws, "interrupted");
+    event(&mut ws, "speech_end");
+    t.hears("Tell me about Spain.");
+    t.writes(&["Its capital is Madrid."]);
+    t.speaks("Its capital is Madrid.", 6000);
+    sent(&mut ws, |seen| has(seen, "final") && voice(seen) == 6000);
+    ws.send(Message::text(r#"{"type":"played","ms":3000}"#))
+        .unwrap();
+    sleep(Duration::from_millis(600));
+    ws
+}
+
+#[test]
+fn who_was_there_before_a_louder_voice_is_judged_as_someone_new() {
+    let t = Talk::launch_with(false, true, Some("fake"));
+    let mut ws = taken_over(&t);
+    mic(&mut ws, &[said_by(-1, 5, 16), hush(20)]);
+    event(&mut ws, "voice_pause");
+    t.hears("And now the weather for the weekend.");
+    let question = t.is_for_us("And now the weather for the weekend.", "ignore");
+    assert!(
+        question.contains("a voice that has not talked"),
+        "{question}"
+    );
+    event(&mut ws, "voice_resume");
+    stop(&mut ws);
+    done(&mut ws);
+}
+
+// The user further away, and a TV near the Mac that got an answer.
+#[test]
+fn a_louder_voice_does_not_lock_the_user_out() {
+    let t = Talk::launch_with(false, true, Some("fake"));
+    let mut ws = taken_over(&t);
+    mic(&mut ws, &[said_by(-1, 5, 16), hush(20)]);
+    event(&mut ws, "voice_pause");
+    t.hears("Stop.");
+    event(&mut ws, "voice_stop");
+    stop(&mut ws);
+    sent(&mut ws, |seen| has(seen, "done"));
+}
+
+// Over before anyone could find them in the background.
+#[test]
+fn a_short_stop_from_further_away_is_heard_after_background() {
+    let t = Talk::launch_with(false, true, Some("fake"));
+    let mut ws = answered(&t);
+    mic(&mut ws, &[said_by(-1, 5, 20)]);
+    event(&mut ws, "voice_pause");
+    event(&mut ws, "voice_resume");
+    mic(&mut ws, &[hush(20)]);
+    mic(&mut ws, &[said_by(1, 5, 16), hush(20)]);
+    event(&mut ws, "voice_pause");
+    mic(&mut ws, &[hush(5)]);
+    t.hears("Stop.");
+    event(&mut ws, "voice_stop");
+    stop(&mut ws);
+    sent(&mut ws, |seen| has(seen, "done"));
+}
+
+#[test]
+fn background_is_no_answer_to_a_question() {
+    let t = Talk::launch_with(true, true, Some("fake"));
+    let mut ws = t.open();
+    asked_to_ring(&t, &mut ws, true);
+    sleep(Duration::from_millis(600));
+    mic(&mut ws, &[said_by(-1, 5, 16), hush(20)]);
+    t.hears("And now the weather for the weekend.");
+    sleep(Duration::from_millis(1200));
+    mic(&mut ws, &[said_by(1, 1, 16), hush(20)]);
+    t.hears("Yes.");
+    let seen = sent(&mut ws, |seen| has(seen, "transcript"));
+    assert_eq!(seen.last().unwrap()["answer"], "yes", "{}", json!(seen));
+    stop(&mut ws);
+    sent(&mut ws, |seen| has(seen, "done"));
+}
+
+// The TV begins just after the user has spoken: they get their answer, and
+// the TV does not become one of the people by it.
+#[test]
+fn background_right_after_the_user_stays_background() {
+    let t = Talk::launch_with(false, true, Some("fake"));
+    let mut ws = answered(&t);
+    ws.send(Message::text(r#"{"type":"played","ms":6000}"#))
+        .unwrap();
+    sleep(Duration::from_millis(600));
+    mic(&mut ws, &[said_by(1, 1, 16), hush(20)]);
+    event(&mut ws, "speech_start");
+    event(&mut ws, "speech_end");
+    let (_early, _) = request(&t.agent.host.stub, "/v1/audio/transcriptions", 1 << 22);
+    // Without a gap in it, and short of its first live text.
+    mic(&mut ws, &[in_voice(&babble(20), -1, 5)]);
+    event(&mut ws, "speech_start"); // it seemed that they went on
+    event(&mut ws, "speech_end");
+    t.hears("And of Spain?");
+    t.is_for_us("And of Spain?", "reply");
+    t.writes(&["Madrid."]);
+    t.speaks("Madrid.", 6000);
+    sent(&mut ws, |seen| has(seen, "final") && voice(seen) == 6000);
+    mic(&mut ws, &[hush(20), said_by(-1, 5, 20), hush(20)]);
+    sleep(Duration::from_millis(1500));
+    stop(&mut ws);
+    let seen = sent(&mut ws, |seen| has(seen, "done"));
+    assert!(!has(&seen, "voice_pause"), "{}", json!(seen));
+}
+
+// The labeller fails or never answers: a talk goes by the words alone.
+#[test]
+fn a_talk_does_without_the_labeller() {
+    for labeller in ["stuck", "broken"] {
+        let t = Talk::launch_with(false, true, Some(labeller));
+        let mut ws = answered(&t);
+        mic(&mut ws, &[said_by(-1, 5, 16), hush(20)]);
+        event(&mut ws, "voice_pause");
+        t.hears("And of Spain?");
+        t.is_for_us("And of Spain?", "reply");
+        event(&mut ws, "voice_stop");
+        stop(&mut ws);
+        sent(&mut ws, |seen| has(seen, "done"));
+    }
 }
 
 #[test]
@@ -885,7 +1156,7 @@ fn a_text_model_on_another_machine_gets_no_half_sentence() {
     sent(&mut ws, |seen| has(seen, "final") && voice(seen) == 3000);
     ws.send(Message::text(r#"{"type":"played","ms":1500}"#))
         .unwrap();
-    mic(&mut ws, &babble(40));
+    mic(&mut ws, &[babble(40)]);
     event(&mut ws, "voice_pause");
     hears("Could you tell me how many");
     sleep(Duration::from_millis(500));
@@ -904,7 +1175,7 @@ fn a_text_model_on_another_machine_gets_no_half_sentence() {
 /// "Ring Sam." is asked for, the model calls `ring`, and the voice asks.
 /// `played`: the client has played the whole question. Its id.
 fn asked_to_ring(t: &Talk, ws: &mut Socket, played: bool) -> Value {
-    speech(ws);
+    mic(ws, &[said_by(1, 1, 16), hush(20)]);
     event(ws, "speech_start");
     event(ws, "speech_end");
     t.hears("Ring Sam.");
