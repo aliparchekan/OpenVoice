@@ -221,12 +221,16 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             TextField(tr("Engine Python", "引擎 Python"), text: $settings.computerUse.enginePython,
-                      prompt: Text("/path/to/computer-use/.venv/bin/python"))
+                      prompt: HostSupervisor.bundledEngine == nil ? Text("/path/to/computer-use/.venv/bin/python")
+                          : Text(tr("The engine in this app", "本 app 内置的引擎")))
                 .focused($editingEngine)
                 .onSubmit { supervisor.applyNotesAndTools() }
                 .onChange(of: editingEngine) { _, now in if !now { supervisor.applyNotesAndTools() } }
             LabeledContent(tr("The computer-use helper app needs", "电脑操作辅助应用需要")) {
                 HStack {
+                    if let python = settings.computerUse.engine(bundled: HostSupervisor.bundledEngine) {
+                        Button(tr("Set up…", "设置…")) { ComputerUseSettings.askForPermissions(python: python) }
+                    }
                     Button(tr("Accessibility", "辅助功能")) { Self.openPrivacy("Privacy_Accessibility") }
                     Button(tr("Screen Recording", "屏幕录制")) { Self.openPrivacy("Privacy_ScreenCapture") }
                 }
@@ -235,8 +239,11 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        Text(tr("Experimental. Needs OpenVoice's host to start with the engine installed at the path above.",
-                "实验功能。需要 OpenVoice 的 host 以上述路径中已安装的引擎启动。"))
+        Text(HostSupervisor.bundledEngine == nil
+             ? tr("Experimental. This build has no engine inside: build one and give its Python above.",
+                  "实验功能。这个构建没有内置引擎：请自行构建，并在上方填写它的 Python。")
+             : tr("Experimental. Leave Engine Python empty to use the engine in this app.",
+                  "实验功能。引擎 Python 留空即使用本 app 内置的引擎。"))
             .font(.caption)
             .foregroundStyle(.secondary)
     }

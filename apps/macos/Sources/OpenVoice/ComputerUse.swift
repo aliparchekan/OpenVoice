@@ -10,7 +10,7 @@ struct ComputerUseSettings: Codable, Equatable {
     var input = CUAInput.background
     /// Bundle ids the user approved for every task.
     var alwaysApps: [String] = []
-    /// The engine venv's python; the host runs the engine with it.
+    /// The python of an engine the user built; empty for the one in the app (HostSupervisor.bundledEngine).
     var enginePython = ""
 
     /// `options.computer` for the host: exactly these three keys (it rejects others). Only ids the host accepts, at
@@ -48,11 +48,27 @@ struct ComputerUseSettings: Codable, Equatable {
         }
     }
 
-    /// The host's switches: both only when on and the engine's python exists.
-    var hostEnvironment: [String: String] {
+    /// The python that runs the engine: the user's, else the app's own. A path that names no file is none, not the
+    /// app's: another engine than the one named would run.
+    func engine(bundled: String?) -> String? {
+        guard !enginePython.isEmpty else { return bundled }
         var isDirectory: ObjCBool = false
-        guard enabled, FileManager.default.fileExists(atPath: enginePython, isDirectory: &isDirectory), !isDirectory.boolValue
-        else { return [:] }
-        return ["OPENVOICE_LABS": "1", "OPENVOICE_CUA_PYTHON": enginePython]
+        return FileManager.default.fileExists(atPath: enginePython, isDirectory: &isDirectory) && !isDirectory.boolValue
+            ? enginePython : nil
+    }
+
+    /// The host's switches: both only when on and there is an engine.
+    func hostEnvironment(bundled: String?) -> [String: String] {
+        guard enabled, let python = engine(bundled: bundled) else { return [:] }
+        return ["OPENVOICE_LABS": "1", "OPENVOICE_CUA_PYTHON": python]
+    }
+
+    /// Asks for the helper app's permissions with the engine's own guide, which also puts the app in the lists of
+    /// System Settings. `-I` as the host runs it: only that python's own packages.
+    static func askForPermissions(python: String) {
+        let process = Process()
+        process.executableURL = URL(filePath: python)
+        process.arguments = ["-I", "-c", "from computer_use_native_tools.native import permissions_cli; permissions_cli()", "--request"]
+        try? process.run()
     }
 }

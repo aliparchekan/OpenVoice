@@ -6,10 +6,58 @@ Status: See milestone, behind Labs, on the Rust host only. Code: `host/macos-rus
 
 ## The engine
 
-- **openJiuwen Computer Use, branch `develop`, pinned at `3c059e2`.** It is not bundled. A Labs user builds it from source at that commit, and the host runs it with that build's Python (`OPENVOICE_CUA_PYTHON`).
+- **[openJiuwen Computer Use](https://github.com/openJiuwen-ai/computer-use), release [`v0.1.1-beta.1`](https://github.com/openJiuwen-ai/computer-use/releases/tag/v0.1.1-beta.1).** The app carries its wheel, unchanged, in the bundled Python (`apps/macos/scripts/bundle-host.sh`), and the host runs it with that Python (`OPENVOICE_CUA_PYTHON`). **Engine Python** in Settings names another build ([Setup](#setup)).
 - **Its own process, in Python.** The host is Rust; the worker stays Python, because the engine is. The host carries `desktop_worker.py` inside its binary and hands it to the engine's Python on the command line, so there is no script to ship or to find. The worker talks JSON lines over stdin and stdout, with none of the host's `PYTHON*` or `OPENVOICE_*` settings (the host token and API keys) in its environment. A stuck or crashed engine call can't block the host: the call times out, the worker is killed, and the next call starts a fresh one.
 - **A fixed action list.** Model output maps only to the actions the system prompt lists (`src/desktop/prompt.rs`): reading an app, clicks, keys and text, menus, forms, links, and file, mail-draft and shortcut actions that stay in the home folder and never send, overwrite or delete. A file it opens is a document, picture, sound or video, never a script or program: a double-click would run those. No code from a model is ever run.
 - **Checked, not assumed.** A form is sent only when every field, looked up again by its label, shows what was asked. An action that was carried out, or may have been, but could not be read back is told to the model as unclear, never as failed, and the app is read again. File actions never write over a file or through a link.
+
+## Setup
+
+For an Apple silicon Mac with macOS 15 or later. The engine and its helper app are inside OpenVoice, from the first release after `macos-v0.1.369` (24 December 2026). Until that release, build the app from `dev`, in `apps/macos` of this repository ([Build and run](../../apps/macos/README.md#build-and-run)):
+
+```bash
+OPENVOICE_WITH_RUNTIME=1 ./scripts/build-app.sh release
+```
+
+### 1. Turn it on
+
+1. In the **Model** tab, download the speech and text models if they are not there yet.
+2. In Settings, **Run the host with** has to be **Rust** (the default). The Python host has no computer use.
+3. In Settings → Labs, turn on **Let the agent use apps on this Mac**. The host then restarts.
+
+### 2. Give the helper app its permissions
+
+A helper app, **Jiuwen CUA**, reads and operates your apps, not OpenVoice itself, so macOS asks for its permissions. There is nothing to install: the engine keeps a copy in `~/.computer-use/runtime` and starts it.
+
+In Settings → Labs, press **Set up…**. It opens System Settings and a guide. In Privacy & Security, turn on **Jiuwen CUA** under **Accessibility** and under **Screen Recording**. If it is not in a list, drag it there from the guide. If dragging does nothing, press **Copy App Path** in the guide, then **+** under the list, and paste the path after Shift-Command-G.
+
+### 3. The model
+
+**Computer use model (Labs)** in the Model tab is the built-in text model (Qwen3 4B) unless you choose another. It does short tasks; it loses its way in long ones more often than a larger model does. Another server can be named in that row. What the screen shows then goes to that server.
+
+Only for a host you start by hand: `OPENVOICE_LABS=1` and `OPENVOICE_CUA_PYTHON` turn computer use on, `OPENVOICE_CUA_URL`, `OPENVOICE_CUA_MODEL` and `OPENVOICE_CUA_KEY` name another model, and `OPENVOICE_CUA_IMAGES=1` sends it screenshots as well as text. The app has no setting for screenshots.
+
+### 4. A first task
+
+Open the Agent window and ask: "Open Calculator and work out 23 times 47."
+
+- It first asks about its plan, then whether it may use Calculator. **This session** is enough.
+- The window shows the task and its latest step, and **Stop**.
+- Calculator shows 1,081, and Agent says so.
+
+### If it doesn't work
+
+| What you see | What to do |
+|---|---|
+| Settings: "The host running now does not offer this, so Agent only answers." | The Python host runs: check **Run the host with**. Or **Engine Python** names no file: empty it to use the engine in the app. A host you started yourself needs the variables under [The model](#3-the-model). |
+| Settings: "Agent only answers for now." | The text model is still loading or not downloaded. Its state is in the Model tab. |
+| Agent answers, but does nothing on the Mac | The request has to ask for something to be done now: "What is 23 times 47?" is only answered. Selected text and passages from your notes also keep a request from becoming a task. No task runs inside a talk. |
+| Every task fails at its first look at an app | Turn both permissions of **Jiuwen CUA** off and on again. Another program can bring its own copy of that helper app; one that is signed differently takes the permissions over. |
+| Text typed in the background does not arrive | Set **Input** to **Foreground** and leave the keyboard and mouse alone meanwhile. Some apps, Notes for one, take no new item in the background. |
+
+### An engine of your own
+
+To work on the engine, [build it from source](https://github.com/openJiuwen-ai/computer-use/blob/v0.1.1-beta.1/docs/build-from-source/macos.en.md) and put the full path of its Python in **Engine Python**, for example `/Users/you/computer-use/.venv/bin/python`. It then runs instead of the one in the app. Its helper app is signed ad hoc, so macOS asks for the permissions again after every build.
 
 ## When it is on
 

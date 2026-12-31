@@ -63,6 +63,32 @@ struct ComputerUseTests {
         #expect(env(settings)["OPENVOICE_CUA_PYTHON"] == file.path)
     }
 
+    /// A release has the engine inside: no path is needed. A path that is given wins, and one that is wrong
+    /// turns computer use off rather than running another engine than the one named.
+    @Test func theBundledEngineIsUsedUnlessAPathIsGiven() throws {
+        var settings = ComputerUseSettings()
+        #expect(settings.hostEnvironment(bundled: "/app/python3").isEmpty)  // off
+        settings.enabled = true
+        #expect(settings.hostEnvironment(bundled: "/app/python3") == ["OPENVOICE_LABS": "1", "OPENVOICE_CUA_PYTHON": "/app/python3"])
+        #expect(settings.hostEnvironment(bundled: nil).isEmpty)
+        settings.enginePython = "/bin/sh"
+        #expect(settings.hostEnvironment(bundled: "/app/python3")["OPENVOICE_CUA_PYTHON"] == "/bin/sh")
+        settings.enginePython = "/nonexistent/python"
+        #expect(settings.hostEnvironment(bundled: "/app/python3").isEmpty)
+    }
+
+    /// Builds without the engine (Rust host only, or from before it was bundled) don't claim to have it.
+    @Test func theBundledEngineIsFoundInTheHostsPython() throws {
+        let host = FileManager.default.temporaryDirectory.appending(path: "host-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: host) }
+        let packages = host.appending(path: "python/lib/python3.12/site-packages")
+        try FileManager.default.createDirectory(at: packages, withIntermediateDirectories: true)
+        #expect(HostSupervisor.engine(in: host) == nil)
+        try FileManager.default.createDirectory(at: packages.appending(path: "computer_use"), withIntermediateDirectories: true)
+        #expect(HostSupervisor.engine(in: host) == host.appending(path: "python/bin/python3").path)
+        #expect(HostSupervisor.engine(in: nil) == nil)
+    }
+
     @MainActor @Test func listenStartOptionsIncludeComputer() throws {
         var settings = ComputerUseSettings()
         settings.enabled = true
