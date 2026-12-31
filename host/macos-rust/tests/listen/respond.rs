@@ -31,10 +31,13 @@ for line in sys.stdin:
 
 pub(super) struct Agent {
     pub(super) host: Host,
-    llm: TcpListener,
+    pub(super) llm: TcpListener,
     _dir: Option<std::path::PathBuf>,
     /// Whether the model's context was looked up: once per host.
     discovered: std::cell::Cell<bool>,
+    /// A talk asks whether its first words were for it, before anything
+    /// else: they were.
+    pub(super) talks: std::cell::Cell<bool>,
 }
 
 impl Agent {
@@ -90,6 +93,7 @@ impl Agent {
             llm,
             _dir: dir,
             discovered: Default::default(),
+            talks: Default::default(),
         }
     }
 
@@ -108,6 +112,9 @@ impl Agent {
 
     /// The next chat request, which must be streamed.
     pub(super) fn chat(&self) -> (TcpStream, Value) {
+        if self.talks.take() {
+            is_for_us(&self.llm, "reply");
+        }
         if !self.discovered.replace(true) {
             self.models(r#"{"data":[{"id":"experimental-polish-stub","max_model_len":32768}]}"#);
         }
@@ -118,6 +125,17 @@ impl Agent {
         assert_eq!(payload["model"], "experimental-polish-stub");
         (stream, payload)
     }
+}
+
+/// The text model is asked whether something was said to the assistant, and
+/// answers `word`: the question it got.
+pub(super) fn is_for_us(llm: &TcpListener, word: &str) -> String {
+    let (chat, body) = request(llm, "/v1/chat/completions", 1 << 20);
+    let asked: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(asked["max_tokens"], 3);
+    let answer = json!({"choices":[{"message":{"content":word},"finish_reason":"stop"}]});
+    reply(chat, 200, &answer.to_string());
+    asked["messages"][1]["content"].as_str().unwrap().to_owned()
 }
 
 /// A streamed chat completion: content pieces, or one tool call.

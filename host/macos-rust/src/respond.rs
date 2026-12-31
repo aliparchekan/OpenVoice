@@ -340,11 +340,7 @@ async fn asks_for_mac(worker: &Worker, raw: &str) -> Option<bool> {
     let question = format!(
         "Does this request ask for something to be done on the user's Mac now, in an app (opening, quitting or using one; searching, writing, filling in or sending something there), rather than asking a question or making a remark? Answer yes or no.\n\nRequest: {raw}"
     );
-    let body = json!({"model": worker.models().llm, "temperature": 0, "max_tokens": 3,
-                      "messages": [{"role": "user", "content": question}]});
-    let reply = worker.chat_once(body).await?;
-    let said = reply["choices"][0]["message"]["content"].as_str()?;
-    let said = said.trim_matches(crate::noise::space).to_lowercase();
+    let said = word(worker, json!([{"role": "user", "content": question}])).await?;
     if said.starts_with("yes") {
         Some(true)
     } else if said.starts_with("no") {
@@ -352,6 +348,62 @@ async fn asks_for_mac(worker: &Worker, raw: &str) -> Option<bool> {
     } else {
         None
     }
+}
+
+/// The text model's answer to a question that takes one word.
+async fn word(worker: &Worker, messages: Value) -> Option<String> {
+    let body = json!({"model": worker.models().llm, "temperature": 0, "max_tokens": 3,
+                      "messages": messages});
+    let reply = worker.chat_once(body).await?;
+    let said = reply["choices"][0]["message"]["content"].as_str()?;
+    Some(said.trim_matches(crate::noise::space).to_lowercase())
+}
+
+// "Was that said to the assistant?" got a no for most requests that were;
+// "reply or ignore" does not.
+const FOR_US: &str = "A voice assistant's microphone stays on during a conversation. You get the conversation and what was \
+heard next. Should the assistant reply to it, or ignore it?\nreply: anything the user could be saying to \
+a voice assistant. Telling the voice what to do: stop, hang on, wait while I do something, say that \
+again, speak up. A question or request about any topic, also one that has nothing to do with the \
+conversation so far, such as a reminder. An answer, a correction, or a remark about what it said or about \
+the user's own situation.\nignore: speech meant for someone else. The user talking to a person or a pet \
+nearby, a phone call, other people talking, TV or radio, or the user muttering to themselves. The \
+assistant is only a voice, with no body, family, office or day of its own: asking it to fetch, hold, open \
+or come, or what it did or will do, is meant for a person. So is speech that starts by calling someone by \
+name.\nIf it could be either, reply. Answer with one word: reply or ignore.";
+
+/// Whether `heard`, picked up by a microphone that stays open during
+/// `talk` (user and assistant messages, the latest last), was said to the
+/// assistant, rather than to someone in the room, on the phone or on TV.
+/// True when the model does not say within a second: the user is never
+/// ignored because a model failed.
+pub async fn for_us(worker: &Worker, talk: &[Value], heard: &str) -> bool {
+    let said: Vec<String> = talk
+        .iter()
+        .filter_map(|m| {
+            let who = match m["role"].as_str()? {
+                "user" => "User",
+                "assistant" => "Assistant",
+                _ => return None,
+            };
+            let text = m["content"].as_str().filter(|text| !text.is_empty())?;
+            Some(format!("{who}: {text}"))
+        })
+        .collect();
+    // The last three exchanges say what it is about.
+    let recent = said[said.len().saturating_sub(6)..].join("\n");
+    let question = if said.is_empty() {
+        format!(
+            "(The user has just turned the assistant on. Nothing was said to it yet.)\n\nHeard next: \"{heard}\"\n\
+If it could be either, ignore."
+        )
+    } else {
+        format!("{recent}\n\nHeard next: \"{heard}\"")
+    };
+    let messages = json!([{"role": "system", "content": FOR_US},
+                          {"role": "user", "content": question}]);
+    let answer = tokio::time::timeout(Duration::from_secs(1), word(worker, messages));
+    !matches!(answer.await, Ok(Some(said)) if said.starts_with("ignore"))
 }
 
 /// Python's `respond`: the answer to the request (or the rewrite of the
