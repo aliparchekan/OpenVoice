@@ -52,7 +52,23 @@ The microphone stays open, so it also hears the user talking to someone in the r
 - **After the voice:** if it was for someone else, there is no answer (`speech_dropped`), and it is not kept in the conversation.
 - **Not before 0.6 s of quiet:** a remark of two sentences is judged whole. "Yeah" and "okay" let the voice go on at once.
 - **"Stop", "wait", "hang on"** and the like always stop the voice, without asking the model.
-- **When in doubt, it is for us,** unless it is the first words of a talk. Also when the model fails or takes over a second. It goes by the words alone, so a remark that could be a request ("What time are we leaving?") can still get an answer.
+- **When in doubt, it is for us,** unless it is a voice that has not talked to us (below) or the first words of a talk. Also when the model fails or takes over a second. It goes by the words alone, so a remark that could be a request ("What time are we leaving?") can still get an answer.
+
+### Background voices
+
+With the speaker labeller installed ([speaker-labels](speaker-labels.md)), the host also knows whose voice it is. Whoever got an answer is one of the people of this talk; the label comes about 0.9 s after someone begins to speak, 1.5 s at most.
+
+| The voice | What happens |
+|---|---|
+| one of the people | the rules above |
+| new, about as loud as they are | someone else at the table, or a loud TV: their whole sentence is judged, in doubt it is not for us, and once they get an answer they are one of the people |
+| new, and 10 dB or more louder | the user: whoever was taken for the user before was the TV, and is forgotten |
+| new, and 10 dB or more quieter | background, such as a TV: the voice goes on, nothing is answered, and no model is asked |
+
+- After background was heard once, its next sentences do not turn the voice down either.
+- While background goes on, the host keeps looking for one of the people in it, so they can talk over the TV; that takes up to about 2 s.
+- The label alone never silences anyone, since it sometimes takes the user for someone new. Without the labeller, or when it fails, a talk goes by the words.
+- Nothing is stored: who is who is forgotten when the talk ends.
 
 ## The voice
 
